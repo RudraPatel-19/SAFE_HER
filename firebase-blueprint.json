@@ -1,0 +1,177 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated SafeHer user profile, emergency info, and preferences (strictly owner-private PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "fullName": { "type": "string", "description": "Full display name." },
+        "email": { "type": "string", "description": "Email address." },
+        "phone": { "type": "string", "description": "Mobile number with country code." },
+        "dob": { "type": "string", "description": "Date of birth." },
+        "address": { "type": "string", "description": "Residential city/address." },
+        "bloodGroup": { "type": "string", "description": "Blood group for medical emergency." },
+        "medicalNotes": { "type": "string", "description": "Allergies or emergency medical notes." },
+        "photoUri": { "type": "string", "description": "Optional profile avatar URI." },
+        "language": { "type": "string", "enum": ["en", "hi"], "description": "Preferred app language." },
+        "twoFactorEnabled": { "type": "boolean", "description": "Whether 6-digit PIN/2FA app lock is enabled." },
+        "volunteerMode": { "type": "boolean", "description": "Whether user opted in as community helper." },
+        "shakeSosEnabled": { "type": "boolean", "description": "Whether shake-to-SOS is enabled." },
+        "silentSosDefault": { "type": "boolean", "description": "Whether silent SOS mode is preferred." },
+        "autoAudioRecord": { "type": "boolean", "description": "Consent flag for automatic SOS audio recording." },
+        "trustedDevicesCount": { "type": "integer", "description": "Number of trusted devices." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "fullName", "email", "createdAt", "updatedAt"]
+    },
+    "TrustedGuardian": {
+      "title": "TrustedGuardian",
+      "description": "Priority emergency contact and trusted guardian under a user's private subcollection.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Guardian full name." },
+        "phone": { "type": "string", "description": "Guardian phone number." },
+        "relation": { "type": "string", "description": "Relationship label." },
+        "priority": { "type": "integer", "description": "Escalation priority from 1 to 10." },
+        "verified": { "type": "boolean", "description": "Guardian verification status." },
+        "liveShareEnabled": { "type": "boolean", "description": "Whether live journey sharing is enabled for this guardian." },
+        "inviteStatus": { "type": "string", "enum": ["INVITED", "VERIFIED", "PENDING"], "description": "Invitation state." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["name", "phone", "relation", "priority", "verified", "liveShareEnabled", "inviteStatus", "createdAt", "updatedAt"]
+    },
+    "SosIncident": {
+      "title": "SosIncident",
+      "description": "Emergency SOS event history record with mesh relay status and optional AI summary.",
+      "type": "object",
+      "properties": {
+        "triggerType": { "type": "string", "enum": ["BUTTON", "SHAKE", "SILENT", "JOURNEY_ESCALATION", "VOICE_DISTRESS", "POWER_SHORTCUT", "TEST_MODE"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "RESOLVED", "CANCELLED"] },
+        "silentMode": { "type": "boolean" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationLabel": { "type": "string" },
+        "deliveryStatus": { "type": "string", "enum": ["QUEUED_OFFLINE", "RELAYED_MESH", "SYNCED_CLOUD", "DELIVERED"] },
+        "meshHops": { "type": "integer" },
+        "aiSummary": { "type": "string" },
+        "audioEvidenceId": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["triggerType", "status", "silentMode", "latitude", "longitude", "locationLabel", "deliveryStatus", "meshHops", "createdAt", "updatedAt"]
+    },
+    "SafeJourneyRecord": {
+      "title": "SafeJourneyRecord",
+      "description": "Safe Journey tracking record with ETA, check-in timer, and escalation rules.",
+      "type": "object",
+      "properties": {
+        "originLabel": { "type": "string" },
+        "destinationLabel": { "type": "string" },
+        "routeType": { "type": "string", "enum": ["SAFEST_LIT", "MAIN_ROAD", "FASTEST"] },
+        "etaMinutes": { "type": "integer" },
+        "checkInMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "DELAYED", "DEVIATED", "ESCALATED"] },
+        "sharedWithGuardians": { "type": "boolean" },
+        "autoSosEnabled": { "type": "boolean" },
+        "missedCheckIns": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["originLabel", "destinationLabel", "routeType", "etaMinutes", "checkInMinutes", "status", "sharedWithGuardians", "autoSosEnabled", "missedCheckIns", "createdAt", "updatedAt"]
+    },
+    "EvidenceMetadata": {
+      "title": "EvidenceMetadata",
+      "description": "Cloud metadata backup for locally encrypted audio, photo, and video evidence items.",
+      "type": "object",
+      "properties": {
+        "mediaType": { "type": "string", "enum": ["AUDIO", "PHOTO", "VIDEO"] },
+        "title": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "checksum": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationLabel": { "type": "string" },
+        "localFileName": { "type": "string" },
+        "incidentId": { "type": "string" },
+        "durationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["mediaType", "title", "encrypted", "checksum", "latitude", "longitude", "locationLabel", "localFileName", "createdAt", "updatedAt"]
+    },
+    "CommunityReport": {
+      "title": "CommunityReport",
+      "description": "Non-PII community safety incident or unsafe location report visible on the safety map.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["COMMUNITY"] },
+        "anonymous": { "type": "boolean" },
+        "reporterLabel": { "type": "string" },
+        "category": { "type": "string", "enum": ["HARASSMENT", "UNSAFE_LOCATION", "POOR_LIGHTING", "SUSPICIOUS_ACTIVITY", "SAFE_HAVEN"] },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "locationLabel": { "type": "string" },
+        "mapX": { "type": "number" },
+        "mapY": { "type": "number" },
+        "description": { "type": "string" },
+        "hasEvidencePhoto": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "RESOLVED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["authorUid", "visibility", "anonymous", "reporterLabel", "category", "severity", "locationLabel", "mapX", "mapY", "description", "hasEvidencePhoto", "status", "createdAt", "updatedAt"]
+    },
+    "VolunteerProfile": {
+      "title": "VolunteerProfile",
+      "description": "Non-PII public community safety helper card for nearby volunteer discovery.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC"] },
+        "displayName": { "type": "string" },
+        "areaLabel": { "type": "string" },
+        "available": { "type": "boolean" },
+        "radiusKm": { "type": "integer" },
+        "skills": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["SELF_REGISTERED", "COMMUNITY_VERIFIED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "visibility", "displayName", "areaLabel", "available", "radiusKm", "skills", "verificationStatus", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, emergency info, and preferences."
+    },
+    "/users/{userId}/guardians/{guardianId}": {
+      "schema": { "$ref": "#/entities/TrustedGuardian" },
+      "description": "Owner-private trusted emergency contacts and guardians."
+    },
+    "/users/{userId}/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/SosIncident" },
+      "description": "Owner-private SOS incident history."
+    },
+    "/users/{userId}/journeys/{journeyId}": {
+      "schema": { "$ref": "#/entities/SafeJourneyRecord" },
+      "description": "Owner-private Safe Journey tracking records."
+    },
+    "/users/{userId}/evidence/{evidenceId}": {
+      "schema": { "$ref": "#/entities/EvidenceMetadata" },
+      "description": "Owner-private encrypted evidence vault metadata backups."
+    },
+    "/community_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/CommunityReport" },
+      "description": "Shared non-PII community safety map reports."
+    },
+    "/volunteers/{volunteerId}": {
+      "schema": { "$ref": "#/entities/VolunteerProfile" },
+      "description": "Shared non-PII verified volunteer discovery directory."
+    }
+  }
+}

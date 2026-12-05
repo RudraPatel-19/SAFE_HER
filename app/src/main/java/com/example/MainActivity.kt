@@ -1,0 +1,824 @@
+package com.example
+
+import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.performSafeSignOut
+import com.example.core.DeepLinkValidationResult
+import com.example.core.DeepLinkValidator
+import com.example.core.SafeDeepLinkTarget
+import com.example.core.SafeHerSecurityLogger
+import com.example.core.configureAppCheck
+import com.example.data.local.IndiaSafetyDirectory
+import com.example.data.local.SecurityPreferences
+import com.example.data.local.SecurityPrefsStore
+import com.example.ui.components.SafeHerBottomBar
+import com.example.ui.components.SafeHerNavigationRail
+import com.example.ui.components.SafeHerTab
+import com.example.ui.screens.AiSafetyAssistantScreen
+import com.example.ui.screens.AlertsCommunityScreen
+import com.example.ui.screens.EmailVerificationRequiredScreen
+import com.example.ui.screens.EvidenceVaultScreen
+import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.IdentityPinVerificationScreen
+import com.example.ui.screens.PinVerificationMode
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.SafeHerAuthScreen
+import com.example.ui.screens.SafeHerOnboardingScreen
+import com.example.ui.screens.SafeHerSplashScreen
+import com.example.ui.screens.SafeMapNavigatorScreen
+import com.example.ui.screens.SafetyGuidesAndHelplinesScreen
+import com.example.ui.screens.SosCommandScreen
+import com.example.ui.screens.TrustedGuardiansScreen
+import com.example.ui.theme.LavenderCanvas
+import com.example.ui.theme.SafeHerTheme
+import com.example.viewmodel.SafeHerViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+
+private enum class SubOverlayScreen {
+    NONE,
+    GUARDIANS,
+    VAULT,
+    GUIDES,
+    AI_ASSISTANT,
+    ONBOARDING_TOUR
+}
+
+class MainActivity : ComponentActivity() {
+    private val pendingDeepLink = mutableStateOf<SafeDeepLinkTarget?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure Firebase App Check with launch intent BEFORE Compose UI, ViewModels, or Firebase calls
+        configureAppCheck(this, intent)
+        handleIncomingIntent(intent)
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                AndroidColor.TRANSPARENT,
+                AndroidColor.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                AndroidColor.TRANSPARENT,
+                AndroidColor.TRANSPARENT
+            )
+        )
+
+        setContent {
+            SafeHerRootApp(
+                pendingDeepLink = pendingDeepLink.value,
+                onDeepLinkConsumed = { pendingDeepLink.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        when (val result = DeepLinkValidator.parseAndValidate(intent)) {
+            is DeepLinkValidationResult.Allowed -> {
+                pendingDeepLink.value = result.target
+            }
+            is DeepLinkValidationResult.Rejected -> {
+                pendingDeepLink.value = null
+            }
+            DeepLinkValidationResult.None -> Unit
+        }
+    }
+}
+
+@Composable
+private fun SafeHerRootApp(
+    pendingDeepLink: SafeDeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val rootPrefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
+    val rootPrefs by rootPrefsStore.prefsFlow.collectAsStateWithLifecycle(initialValue = SecurityPreferences())
+    var showSplash by remember { mutableStateOf(true) }
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose {
+            Firebase.auth.removeAuthStateListener(listener)
+        }
+    }
+
+    val scope = rememberCoroutineScope()
+    val rootCredentialManager = remember(context) { CredentialManager.create(context) }
+    var emailVerifyNotice by remember { mutableStateOf<String?>(null) }
+    var emailVerifyChecking by remember { mutableStateOf(false) }
+
+    SafeHerTheme(
+        darkTheme = rootPrefs.darkModeEnabled,
+        highContrast = rootPrefs.highContrastEnabled
+    ) {
+        when {
+            showSplash -> {
+                SafeHerSplashScreen(onFinished = { showSplash = false })
+            }
+
+            currentUser == null && !rootPrefs.onboardingCompleted -> {
+                SafeHerOnboardingScreen(
+                    selectedLanguage = rootPrefs.language,
+                    onSelectLanguage = { lang ->
+                        scope.launch { rootPrefsStore.setLanguage(lang) }
+                    },
+                    onFinishOnboarding = {
+                        scope.launch { rootPrefsStore.setOnboardingCompleted(true) }
+                    },
+                    onEmergency112Click = {
+                        val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))
+                        context.startActivity(dial)
+                    }
+                )
+            }
+
+            currentUser == null -> {
+                SafeHerAuthScreen(
+                    onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                    onEmergency112Click = {
+                        val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))
+                        context.startActivity(dial)
+                    }
+                )
+            }
+
+            !currentUser!!.email.isNullOrBlank() && !currentUser!!.isEmailVerified -> {
+                val unverifiedUser = currentUser!!
+                EmailVerificationRequiredScreen(
+                    emailDisplay = unverifiedUser.email.orEmpty(),
+                    statusMessage = emailVerifyNotice,
+                    isRefreshing = emailVerifyChecking,
+                    onResendVerificationEmail = {
+                        scope.launch {
+                            runCatching { unverifiedUser.sendEmailVerification().await() }
+                            emailVerifyNotice = "If that email is registered, you'll receive a verification link."
+                        }
+                    },
+                    onRefreshVerificationStatus = {
+                        scope.launch {
+                            emailVerifyChecking = true
+                            runCatching { unverifiedUser.reload().await() }
+                            val refreshed = Firebase.auth.currentUser
+                            currentUser = refreshed
+                            emailVerifyChecking = false
+                            if (refreshed != null && !refreshed.isEmailVerified) {
+                                emailVerifyNotice = "Email not verified yet. Please check your inbox and try again."
+                            }
+                        }
+                    },
+                    onSignOut = {
+                        performSafeSignOut(
+                            credentialManager = rootCredentialManager,
+                            scope = scope
+                        )
+                    }
+                )
+            }
+
+            else -> {
+                val uid = currentUser!!.uid
+                key(uid) {
+                    AuthenticatedSafeHerShell(
+                        currentUserId = uid,
+                        pendingDeepLink = pendingDeepLink,
+                        onDeepLinkConsumed = onDeepLinkConsumed
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedSafeHerShell(
+    currentUserId: String,
+    pendingDeepLink: SafeDeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: SafeHerViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                SafeHerViewModel(
+                    appContext = context.applicationContext,
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val profile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val guardians by viewModel.guardians.collectAsStateWithLifecycle()
+    val incidents by viewModel.incidents.collectAsStateWithLifecycle()
+    val journeys by viewModel.journeys.collectAsStateWithLifecycle()
+    val communityReports by viewModel.communityReports.collectAsStateWithLifecycle()
+    val volunteers by viewModel.volunteers.collectAsStateWithLifecycle()
+    val offlinePackets by viewModel.offlinePackets.collectAsStateWithLifecycle()
+    val localEvidence by viewModel.localEvidence.collectAsStateWithLifecycle()
+    val breadcrumbs by viewModel.breadcrumbs.collectAsStateWithLifecycle()
+    val alerts by viewModel.alerts.collectAsStateWithLifecycle()
+    val prefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
+    val hardware by viewModel.hardwareStatus.collectAsStateWithLifecycle()
+    val meshState by viewModel.meshState.collectAsStateWithLifecycle()
+    val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val aiAssistantMessages by viewModel.aiAssistantMessages.collectAsStateWithLifecycle()
+    val aiAssistantLoading by viewModel.aiAssistantLoading.collectAsStateWithLifecycle()
+    val activeSos by viewModel.activeSos.collectAsStateWithLifecycle()
+    val activeJourney by viewModel.activeJourney.collectAsStateWithLifecycle()
+    val simulatedOffline by viewModel.simulatedOffline.collectAsStateWithLifecycle()
+    val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+    val cloudError by viewModel.cloudError.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var selectedTab by remember { mutableStateOf(SafeHerTab.HOME) }
+    var alertsInitialSection by remember { mutableIntStateOf(0) }
+    var reportPrefillCoords by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var subScreen by remember { mutableStateOf(SubOverlayScreen.NONE) }
+
+    // 6-digit PIN / Identity verification modal state
+    var pinModalMode by remember { mutableStateOf<PinVerificationMode?>(null) }
+    var pinErrorText by remember { mutableStateOf<String?>(null) }
+    var vaultUnlockedSession by remember { mutableStateOf(false) }
+
+    // Apply validated read-only deep link target ONLY after auth + email verification succeeded
+    LaunchedEffect(pendingDeepLink, currentUserId) {
+        val target = pendingDeepLink ?: return@LaunchedEffect
+        when (target) {
+            SafeDeepLinkTarget.HOME -> {
+                subScreen = SubOverlayScreen.NONE
+                selectedTab = SafeHerTab.HOME
+            }
+            SafeDeepLinkTarget.MAP -> {
+                subScreen = SubOverlayScreen.NONE
+                selectedTab = SafeHerTab.MAP
+            }
+            SafeDeepLinkTarget.ALERTS -> {
+                subScreen = SubOverlayScreen.NONE
+                selectedTab = SafeHerTab.ALERTS
+            }
+            SafeDeepLinkTarget.PROFILE -> {
+                subScreen = SubOverlayScreen.NONE
+                selectedTab = SafeHerTab.PROFILE
+            }
+            SafeDeepLinkTarget.GUARDIANS -> {
+                subScreen = SubOverlayScreen.GUARDIANS
+            }
+        }
+        onDeepLinkConsumed()
+    }
+
+    LaunchedEffect(bannerMessage) {
+        bannerMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearBanner()
+        }
+    }
+
+    LaunchedEffect(cloudError) {
+        cloudError?.let {
+            snackbarHostState.showSnackbar("Cloud sync notice: $it")
+            viewModel.clearCloudError()
+        }
+    }
+
+    val isHindi = prefs.language == "hi"
+    val unreadAlerts = alerts.count { !it.read }
+    val pendingOfflineCount = offlinePackets.count { !it.syncedToCloud }
+
+    // Fullscreen PIN Verification Overlay when active (matches Reference Image 2)
+    val activePinMode = pinModalMode
+    if (activePinMode != null) {
+        IdentityPinVerificationScreen(
+            mode = activePinMode,
+            phoneNumberDisplay = profile?.phone?.ifBlank { prefs.cachedPhone } ?: prefs.cachedPhone,
+            biometricEnabled = prefs.biometricEnabled,
+            errorText = pinErrorText,
+            onVerifyPin = { enteredPin ->
+                when (activePinMode) {
+                    PinVerificationMode.SETUP_NEW_PIN -> {
+                        val strengthErr = viewModel.validateAndSaveSafetyPin(enteredPin)
+                        if (strengthErr == null) {
+                            pinErrorText = null
+                            pinModalMode = null
+                        } else {
+                            pinErrorText = strengthErr
+                        }
+                    }
+
+                    PinVerificationMode.CANCEL_SOS_VERIFICATION -> {
+                        val err = viewModel.verifySafetyPinWithThrottle(enteredPin)
+                        if (err == null) {
+                            viewModel.cancelOrResolveActiveSos(resolvedSafely = true)
+                            pinErrorText = null
+                            pinModalMode = null
+                        } else {
+                            pinErrorText = err
+                        }
+                    }
+
+                    PinVerificationMode.VAULT_UNLOCK -> {
+                        val err = viewModel.verifySafetyPinWithThrottle(enteredPin)
+                        if (err == null) {
+                            vaultUnlockedSession = true
+                            subScreen = SubOverlayScreen.VAULT
+                            pinErrorText = null
+                            pinModalMode = null
+                        } else {
+                            pinErrorText = err
+                        }
+                    }
+
+                    PinVerificationMode.APP_UNLOCK,
+                    PinVerificationMode.OTP_LOGIN -> {
+                        val err = if (activePinMode == PinVerificationMode.OTP_LOGIN) {
+                            null
+                        } else {
+                            viewModel.verifySafetyPinWithThrottle(enteredPin)
+                        }
+                        if (err == null) {
+                            pinErrorText = null
+                            pinModalMode = null
+                        } else {
+                            pinErrorText = err
+                        }
+                    }
+                }
+            },
+            onBiometricFallback = if (prefs.biometricEnabled && activePinMode != PinVerificationMode.CANCEL_SOS_VERIFICATION) {
+                {
+                    // Biometrics strictly control local device access (vault/app unlock);
+                    // all cloud operations still re-verify Firebase Auth tokens server-side in firestore.rules.
+                    scope.launch {
+                        val user = Firebase.auth.currentUser
+                        val tokenValid = runCatching { user?.getIdToken(false)?.await()?.token != null }
+                            .getOrDefault(false)
+                        if (!tokenValid) {
+                            SafeHerSecurityLogger.logEvent(
+                                category = "AUTH",
+                                message = "Blocked local biometric unlock without active server auth session",
+                                severity = "WARN"
+                            )
+                            pinErrorText = "Please sign in again to verify your account."
+                            return@launch
+                        }
+                        when (activePinMode) {
+                            PinVerificationMode.VAULT_UNLOCK -> {
+                                vaultUnlockedSession = true
+                                subScreen = SubOverlayScreen.VAULT
+                            }
+                            else -> Unit
+                        }
+                        pinErrorText = null
+                        pinModalMode = null
+                    }
+                }
+            } else null,
+            onDismiss = {
+                pinErrorText = null
+                pinModalMode = null
+            }
+        )
+        return
+    }
+
+    // Dedicated sub-screens (with BackHandler)
+    when (subScreen) {
+        SubOverlayScreen.GUARDIANS -> {
+            Scaffold(
+                containerColor = LavenderCanvas,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets(0, 0, 0, 0)
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    TrustedGuardiansScreen(
+                        guardians = guardians,
+                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onAddGuardian = viewModel::addGuardian,
+                        onToggleVerified = viewModel::toggleGuardianVerified,
+                        onToggleLiveShare = viewModel::toggleGuardianLiveShare,
+                        onDeleteGuardian = viewModel::removeGuardian,
+                        onCallGuardian = viewModel::dialEmergency,
+                        onUpdateGuardian = viewModel::updateGuardianDetails,
+                        onSaveGuardiansBatch = viewModel::saveGuardiansBatch
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.VAULT -> {
+            Scaffold(
+                containerColor = LavenderCanvas,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    EvidenceVaultScreen(
+                        hardware = hardware,
+                        localEvidence = localEvidence,
+                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onToggleAudioRecord = viewModel::toggleManualAudioCapture,
+                        onCaptureEncryptedMedia = { type, title, bytes ->
+                            viewModel.saveEncryptedMediaEvidence(type, title, bytes)
+                        },
+                        onExportShare = { item ->
+                            val shareIntent = viewModel.buildEvidenceShareIntent(item)
+                            if (shareIntent != null) {
+                                context.startActivity(Intent.createChooser(shareIntent, "Authorized Evidence Export"))
+                            } else {
+                                viewModel.showMessage("Encrypted file not found on device.")
+                            }
+                        },
+                        onDeleteItem = viewModel::deleteLocalEvidence,
+                        onUploadRejected = viewModel::showMessage
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.GUIDES -> {
+            Scaffold(
+                containerColor = LavenderCanvas,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    SafetyGuidesAndHelplinesScreen(
+                        isHindi = isHindi,
+                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onDialNumber = viewModel::dialEmergency,
+                        onNavigateToPlace = { placeName ->
+                            val best = IndiaSafetyDirectory.buildRoutesForDestination(placeName).first()
+                            viewModel.selectRouteAndDestination(placeName, best)
+                            subScreen = SubOverlayScreen.NONE
+                            selectedTab = SafeHerTab.MAP
+                        }
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.AI_ASSISTANT -> {
+            Scaffold(
+                containerColor = LavenderCanvas,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    AiSafetyAssistantScreen(
+                        isHindi = isHindi,
+                        hardware = hardware,
+                        messages = aiAssistantMessages,
+                        isLoading = aiAssistantLoading,
+                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onSendQuestion = viewModel::askAiSafetyAssistant,
+                        onClearChat = viewModel::clearAiAssistantHistory,
+                        onSpeakText = viewModel::speakGuidance,
+                        onDialEmergency = viewModel::dialEmergency
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.ONBOARDING_TOUR -> {
+            Scaffold(
+                containerColor = LavenderCanvas,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    SafeHerOnboardingScreen(
+                        selectedLanguage = prefs.language,
+                        onSelectLanguage = viewModel::setLanguage,
+                        onFinishOnboarding = { subScreen = SubOverlayScreen.NONE },
+                        onEmergency112Click = { viewModel.dialEmergency("112") },
+                        isReplay = true
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.NONE -> Unit
+    }
+
+    val openVaultAction: () -> Unit = {
+        if (prefs.pinLockEnabled && prefs.hasPinConfigured && !vaultUnlockedSession) {
+            pinErrorText = null
+            pinModalMode = PinVerificationMode.VAULT_UNLOCK
+        } else {
+            subScreen = SubOverlayScreen.VAULT
+        }
+    }
+
+    // Adaptive Layout: BottomBar on Compact/Medium, NavigationRail on Expanded tablets/foldables
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 840.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useNavRail) {
+                SafeHerNavigationRail(
+                    selectedTab = selectedTab,
+                    isHindi = isHindi,
+                    sosActive = activeSos.active,
+                    onSelectTab = { selectedTab = it }
+                )
+            }
+
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                containerColor = LavenderCanvas,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    if (!useNavRail) {
+                        SafeHerBottomBar(
+                            selectedTab = selectedTab,
+                            isHindi = isHindi,
+                            sosActive = activeSos.active,
+                            unreadAlertsCount = unreadAlerts,
+                            onSelectTab = { selectedTab = it }
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(bottom = innerPadding.calculateBottomPadding())
+                ) {
+                    when (selectedTab) {
+                        SafeHerTab.HOME -> HomeDashboardScreen(
+                            isHindi = isHindi,
+                            languageCode = prefs.language,
+                            prefs = prefs,
+                            journeys = journeys,
+                            profile = profile,
+                            hardware = hardware,
+                            meshState = meshState,
+                            activeSos = activeSos,
+                            activeJourney = activeJourney,
+                            aiState = aiState,
+                            guardians = guardians,
+                            communityReports = communityReports,
+                            unreadAlertsCount = unreadAlerts,
+                            pendingOfflineCount = pendingOfflineCount,
+                            evidenceCount = localEvidence.size,
+                            simulatedOffline = simulatedOffline,
+                            onToggleSimulatedOffline = viewModel::toggleSimulatedOffline,
+                            onRefreshLocation = viewModel::refreshLiveLocation,
+                            onRunAiCheck = viewModel::runAiSafetyAssessment,
+                            onDismissFalseAlarm = viewModel::confirmFalseAlarmClear,
+                            onOpenMapJourney = { selectedTab = SafeHerTab.MAP },
+                            onQuickNavigateDestination = { dest ->
+                                val best = IndiaSafetyDirectory.buildRoutesForDestination(dest).first()
+                                viewModel.selectRouteAndDestination(dest, best)
+                                selectedTab = SafeHerTab.MAP
+                            },
+                            onVoiceCommandReceived = { spoken ->
+                                viewModel.handleVoiceResult(spoken) {
+                                    selectedTab = SafeHerTab.MAP
+                                }
+                            },
+                            onSpeakGuidance = viewModel::speakGuidance,
+                            onConfirmCheckIn = viewModel::confirmJourneyCheckIn,
+                            onOpenSos = { selectedTab = SafeHerTab.SOS },
+                            onDialNumber = viewModel::dialEmergency,
+                            onOpenAlerts = {
+                                alertsInitialSection = 0
+                                selectedTab = SafeHerTab.ALERTS
+                            },
+                            onOpenMeshRadar = {
+                                alertsInitialSection = 1
+                                selectedTab = SafeHerTab.ALERTS
+                            },
+                            onOpenReportsHub = {
+                                alertsInitialSection = 2
+                                selectedTab = SafeHerTab.ALERTS
+                            },
+                            onOpenVault = openVaultAction,
+                            onOpenGuardians = { subScreen = SubOverlayScreen.GUARDIANS },
+                            onOpenGuides = { subScreen = SubOverlayScreen.GUIDES },
+                            onOpenProfile = { selectedTab = SafeHerTab.PROFILE },
+                            onOpenAiAssistant = { subScreen = SubOverlayScreen.AI_ASSISTANT }
+                        )
+
+                        SafeHerTab.MAP -> SafeMapNavigatorScreen(
+                            isHindi = isHindi,
+                            languageCode = prefs.language,
+                            prefs = prefs,
+                            journeys = journeys,
+                            hardware = hardware,
+                            activeJourney = activeJourney,
+                            guardians = guardians,
+                            communityReports = communityReports,
+                            breadcrumbs = breadcrumbs,
+                            unreadAlertsCount = unreadAlerts,
+                            onSelectRoute = viewModel::selectRouteAndDestination,
+                            onStartJourney = viewModel::startSafeJourney,
+                            onConfirmCheckIn = viewModel::confirmJourneyCheckIn,
+                            onTogglePauseJourney = viewModel::togglePauseJourney,
+                            onAdvanceTurnStep = viewModel::advanceTurnStep,
+                            onRecalculateSafestRoute = viewModel::recalculateSafestRoute,
+                            onTriggerLongStop = viewModel::triggerLongStopWarning,
+                            onSimulateDeviation = viewModel::simulateRouteDeviationOrDelay,
+                            onEmergencyReroute = viewModel::emergencyRerouteToSafeHaven,
+                            onCompleteJourney = viewModel::completeSafeJourneyArrived,
+                            onSubmitJourneyFeedback = viewModel::submitJourneyFeedback,
+                            onToggleFavoriteRoute = viewModel::toggleFavoriteRoute,
+                            onDownloadOfflineMap = viewModel::downloadOfflineMapArea,
+                            onSpeakGuidance = viewModel::speakGuidance,
+                            onVoiceDestinationSpoken = { spoken ->
+                                viewModel.handleVoiceResult(spoken) {}
+                            },
+                            onDialPlace = viewModel::dialEmergency,
+                            onQuickDropReport = { px, py ->
+                                reportPrefillCoords = px to py
+                                alertsInitialSection = 2
+                                selectedTab = SafeHerTab.ALERTS
+                            },
+                            onRefreshLocation = viewModel::refreshLiveLocation,
+                            onShareLiveLocation = {
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        viewModel.buildLiveLocationShareIntent(),
+                                        "Share Live Location"
+                                    )
+                                )
+                            },
+                            onOpenGuardians = { subScreen = SubOverlayScreen.GUARDIANS },
+                            onOpenSos = { selectedTab = SafeHerTab.SOS },
+                            onOpenAlerts = {
+                                alertsInitialSection = 0
+                                selectedTab = SafeHerTab.ALERTS
+                            }
+                        )
+
+                        SafeHerTab.SOS -> SosCommandScreen(
+                            isHindi = isHindi,
+                            hardware = hardware,
+                            meshState = meshState,
+                            prefs = prefs,
+                            activeSos = activeSos,
+                            offlinePackets = offlinePackets,
+                            incidentHistory = incidents,
+                            onTriggerSos = viewModel::triggerSos,
+                            onRequestCancelSos = {
+                                if (prefs.pinLockEnabled && prefs.hasPinConfigured) {
+                                    pinErrorText = null
+                                    pinModalMode = PinVerificationMode.CANCEL_SOS_VERIFICATION
+                                } else {
+                                    viewModel.cancelOrResolveActiveSos(resolvedSafely = true)
+                                }
+                            },
+                            onDial112 = { viewModel.dialEmergency("112") },
+                            onSendEmergencySms = viewModel::sendEmergencySmsToGuardians,
+                            onToggleShakeSos = viewModel::setShakeSosEnabled,
+                            onToggleSilentDefault = viewModel::setSilentSosDefault,
+                            onToggleAutoAudio = viewModel::setAutoAudioConsent,
+                            onFlushOfflineQueue = viewModel::syncPendingOfflineData,
+                            onShareIncident = { inc ->
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        viewModel.buildIncidentSummaryShareIntent(inc),
+                                        "Share Incident Summary"
+                                    )
+                                )
+                            }
+                        )
+
+                        SafeHerTab.ALERTS -> AlertsCommunityScreen(
+                            initialSection = alertsInitialSection,
+                            prefillPinCoords = reportPrefillCoords,
+                            currentLocationLabel = hardware.locationLabel,
+                            isHindi = isHindi,
+                            prefs = prefs,
+                            meshState = meshState,
+                            alerts = alerts,
+                            volunteers = volunteers,
+                            communityReports = communityReports,
+                            onMarkAllRead = viewModel::markAllAlertsRead,
+                            onSetFieldTestMode = viewModel::setFieldTestMode,
+                            onScanMeshPeers = viewModel::scanOfflineMeshPeers,
+                            onStopMeshScan = viewModel::stopOfflineMesh,
+                            onRegisterVolunteer = viewModel::registerAsVolunteer,
+                            onSubmitReport = viewModel::submitCommunityReport,
+                            onOpenMapForLocation = { selectedTab = SafeHerTab.MAP },
+                            onRefreshCurrentLocation = viewModel::refreshLiveLocation,
+                            onClearPrefillPin = { reportPrefillCoords = null },
+                            confirmedReportIds = prefs.confirmedReportIds,
+                            onConfirmReport = viewModel::confirmCommunityReport,
+                            isOnline = hardware.online,
+                            offlinePackets = offlinePackets,
+                            onFlushOfflineQueue = viewModel::syncPendingOfflineData,
+                            onConnectMeshPeer = viewModel::connectToMeshPeer,
+                            onDisconnectMeshPeer = viewModel::disconnectMeshPeer
+                        )
+
+                        SafeHerTab.PROFILE -> ProfileScreen(
+                            isHindi = isHindi,
+                            languageCode = prefs.language,
+                            profile = profile,
+                            prefs = prefs,
+                            guardiansCount = guardians.size,
+                            evidenceCount = localEvidence.size,
+                            onUpdateProfile = viewModel::updateProfileFields,
+                            onUpdatePhotoUri = viewModel::updateProfilePhoto,
+                            onOpenGuardians = { subScreen = SubOverlayScreen.GUARDIANS },
+                            onOpenSosTab = { selectedTab = SafeHerTab.SOS },
+                            onOpenVault = openVaultAction,
+                            onOpenGuides = { subScreen = SubOverlayScreen.GUIDES },
+                            onOpenPinSetup = {
+                                pinErrorText = null
+                                pinModalMode = PinVerificationMode.SETUP_NEW_PIN
+                            },
+                            onToggleBiometric = viewModel::setBiometricEnabled,
+                            onToggleLanguage = {
+                                viewModel.setLanguage(if (isHindi) "en" else "hi")
+                            },
+                            onSelectLanguage = viewModel::setLanguage,
+                            onToggleNotifications = viewModel::setNotificationsEnabled,
+                            onToggleDarkMode = viewModel::setDarkModeEnabled,
+                            onToggleHighContrast = viewModel::setHighContrastEnabled,
+                            onSaveHomeWork = viewModel::saveHomeWorkLocations,
+                            onUpdateSmartNotifications = viewModel::updateSmartNotificationPrefs,
+                            onSignOut = {
+                                performSafeSignOut(
+                                    credentialManager = credentialManager,
+                                    scope = scope
+                                )
+                            },
+                            onDeleteAccount = {
+                                performSafeSignOut(
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    beforeSignOut = { viewModel.clearAllLocalAndCloudAccountData() }
+                                )
+                            },
+                            onUploadRejected = viewModel::showMessage,
+                            onReplayOnboarding = { subScreen = SubOverlayScreen.ONBOARDING_TOUR },
+                            onDialEmergency = viewModel::dialEmergency
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

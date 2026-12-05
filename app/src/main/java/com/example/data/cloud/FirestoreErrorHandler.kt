@@ -1,0 +1,66 @@
+package com.example.data.cloud
+
+import android.util.Log
+import com.example.core.SafeHerSecurityLogger
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class OperationType(val value: String) {
+    CREATE("create"),
+    UPDATE("update"),
+    DELETE("delete"),
+    LIST("list"),
+    GET("get"),
+    WRITE("write"),
+}
+
+fun handleFirestoreError(
+    exception: Throwable,
+    operationType: OperationType,
+    path: String?
+): String {
+    val causes = generateSequence(exception) { it.cause }
+    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+        ?: causes.firstOrNull { it !is CancellationException }
+        ?: exception
+
+    val currentUser = try {
+        FirebaseAuth.getInstance().currentUser
+    } catch (_: Exception) {
+        null
+    }
+
+    val providerInfoList = currentUser?.providerData?.map { provider ->
+        JSONObject().apply {
+            put("providerId", provider.providerId)
+            put("emailMasked", SafeHerSecurityLogger.maskEmail(provider.email))
+        }
+    } ?: emptyList()
+
+    val authInfoJson = JSONObject().apply {
+        put("hasUid", !currentUser?.uid.isNullOrBlank())
+        put("emailMasked", SafeHerSecurityLogger.maskEmail(currentUser?.email))
+        put("emailVerified", currentUser?.isEmailVerified)
+        put("providerInfo", JSONArray(providerInfoList))
+    }
+
+    val safeErrorMsg = SafeHerSecurityLogger.redactSecrets(rootError.message ?: rootError::class.java.simpleName)
+    val errorInfoJson = JSONObject().apply {
+        put("error", safeErrorMsg)
+        put("operationType", operationType.value)
+        put("path", SafeHerSecurityLogger.redactSecrets(path.orEmpty()))
+        put("authInfo", authInfoJson)
+    }
+
+    val jsonString = errorInfoJson.toString()
+    SafeHerSecurityLogger.logEvent(
+        category = "FIRESTORE_ERROR",
+        message = "Cloud operation ${operationType.value} failed: $safeErrorMsg",
+        severity = "ERROR"
+    )
+    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    return jsonString
+}

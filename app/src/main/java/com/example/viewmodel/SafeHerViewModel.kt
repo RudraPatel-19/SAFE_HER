@@ -1,0 +1,1877 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.AiAssessmentState
+import com.example.core.AiSafetyEngine
+import com.example.core.AllowedMediaKind
+import com.example.core.AuthBruteForceProtector
+import com.example.core.CircuitHealthSnapshot
+import com.example.core.EvidenceVaultCrypto
+import com.example.core.HardwareStatus
+import com.example.core.MediaUploadValidator
+import com.example.core.MediaValidationResult
+import com.example.core.MeshEngineState
+import com.example.core.MeshPeerDevice
+import com.example.core.OfflineMeshController
+import com.example.core.RenderedFragmentCache
+import com.example.core.SafeHerSecurityLogger
+import com.example.core.SafetyHardwareMonitor
+import com.example.core.SecurityInputValidator
+import com.example.core.ThrottleDecision
+import com.example.core.ValidationResult
+import com.example.core.VoiceAndTtsAssistant
+import com.example.data.cloud.CommunityReport
+import com.example.data.cloud.EvidenceMetadata
+import com.example.data.cloud.GuardianBatchOp
+import com.example.data.cloud.OfflineEvidenceBatchItem
+import com.example.data.cloud.OfflineIncidentBatchItem
+import com.example.data.cloud.SafeHerCloudRepository
+import com.example.data.cloud.SafeJourneyRecord
+import com.example.data.cloud.SosIncident
+import com.example.data.cloud.TrustedGuardian
+import com.example.data.cloud.UserProfile
+import com.example.data.cloud.VolunteerProfile
+import com.example.data.local.IndiaSafetyDirectory
+import com.example.data.local.LocalEvidenceEntity
+import com.example.data.local.LocationBreadcrumbEntity
+import com.example.data.local.OfflineSosPacketEntity
+import com.example.data.local.SafeHerDatabase
+import com.example.data.local.SafetyAlertEntity
+import com.example.data.local.SecurityPreferences
+import com.example.data.local.SecurityPrefsStore
+import com.example.data.local.VectorRouteOption
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Calendar
+import java.util.UUID
+
+private const val VM_TAG = "SafeHerVM"
+
+data class ActiveSosState(
+    val active: Boolean = false,
+    val incidentId: String? = null,
+    val packetId: String = "",
+    val triggerType: String = "BUTTON",
+    val silentMode: Boolean = false,
+    val elapsedSeconds: Int = 0,
+    val deliveryStatus: String = "QUEUED_OFFLINE",
+    val meshHops: Int = 0,
+    val relayedPeers: List<String> = emptyList(),
+    val aiEmergencySummary: String = "",
+    val generatingSummary: Boolean = false,
+    val audioRecordingActive: Boolean = false
+)
+
+data class ActiveJourneyUiState(
+    val active: Boolean = false,
+    val paused: Boolean = false,
+    val journeyId: String? = null,
+    val originLabel: String = "Sector 7, Gandhinagar",
+    val destinationLabel: String = "Infocity Metro Station",
+    val selectedRoute: VectorRouteOption = IndiaSafetyDirectory.buildRoutesForDestination("Infocity Metro Station").first(),
+    val etaRemainingMin: Int = 18,
+    val checkInCountdownSec: Int = 120,
+    val checkInDue: Boolean = false,
+    val missedCheckIns: Int = 0,
+    val routeDeviated: Boolean = false,
+    val delayedWarning: Boolean = false,
+    val longStopDetected: Boolean = false,
+    val sharedWithGuardians: Boolean = true,
+    val autoSosEnabled: Boolean = true,
+    val progressFraction: Float = 0.08f,
+    val currentStepIndex: Int = 0,
+    val startedAtMillis: Long = 0L
+)
+
+data class AiAssistantMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val fromUser: Boolean,
+    val text: String,
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val offlineGenerated: Boolean = false
+)
+
+class SafeHerViewModel(
+    private val appContext: Context,
+    private val currentUserId: String
+) : ViewModel() {
+
+    private val cloudRepo = SafeHerCloudRepository(appContext)
+    private val dao = SafeHerDatabase.getInstance(appContext).safeHerDao()
+    private val prefsStore = SecurityPrefsStore(appContext)
+    private val aiEngine = AiSafetyEngine()
+    private val meshController = OfflineMeshController(appContext)
+    private val hardwareMonitor = SafetyHardwareMonitor(appContext)
+    private val voiceAssistant = VoiceAndTtsAssistant(appContext)
+    private val pinBruteForceProtector = AuthBruteForceProtector(
+        publicFailureMessage = ValidationResult.GENERIC_PIN_ERROR,
+        onAccountLocked = { _, _ ->
+            viewModelScope.launch {
+                logAlert(
+                    category = "SECURITY",
+                    title = "Safety PIN Temporarily Locked",
+                    message = "5 consecutive failed PIN attempts detected. Verification locked for 15 minutes to protect your vault and SOS controls.",
+                    severity = "WARNING"
+                )
+            }
+        }
+    )
+
+    private val _cloudError = MutableStateFlow<String?>(null)
+    val cloudError: StateFlow<String?> = _cloudError.asStateFlow()
+
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private val _aiState = MutableStateFlow<AiAssessmentState>(AiAssessmentState.Idle)
+    val aiState: StateFlow<AiAssessmentState> = _aiState.asStateFlow()
+
+    private val _aiAssistantMessages = MutableStateFlow(
+        listOf(
+            AiAssistantMessage(
+                fromUser = false,
+                text = "Hi, I am your SafeHer AI Safety Assistant. Ask me anything about safe late-night travel, cab deviation steps, nearby safe havens, or women's legal rights (Zero FIR, 181, 112).",
+                offlineGenerated = false
+            )
+        )
+    )
+    val aiAssistantMessages: StateFlow<List<AiAssistantMessage>> = _aiAssistantMessages.asStateFlow()
+
+    private val _aiAssistantLoading = MutableStateFlow(false)
+    val aiAssistantLoading: StateFlow<Boolean> = _aiAssistantLoading.asStateFlow()
+
+    private val _activeSos = MutableStateFlow(ActiveSosState())
+    val activeSos: StateFlow<ActiveSosState> = _activeSos.asStateFlow()
+
+    private val _activeJourney = MutableStateFlow(ActiveJourneyUiState())
+    val activeJourney: StateFlow<ActiveJourneyUiState> = _activeJourney.asStateFlow()
+
+    private val _simulatedOffline = MutableStateFlow(false)
+    val simulatedOffline: StateFlow<Boolean> = _simulatedOffline.asStateFlow()
+
+    private val _voiceDistressHeard = MutableStateFlow<String?>(null)
+    val voiceDistressHeard: StateFlow<String?> = _voiceDistressHeard.asStateFlow()
+
+    val hardwareStatus: StateFlow<HardwareStatus> = hardwareMonitor.status
+    val meshState: StateFlow<MeshEngineState> = meshController.state
+    val aiCircuitHealth: StateFlow<CircuitHealthSnapshot> = aiEngine.circuitHealth
+    val cloudCircuitHealth: StateFlow<CircuitHealthSnapshot> = cloudRepo.circuitHealth
+
+    // Optimistic UI overlays merged on top of live Firestore streams with instant rollback on failure
+    private val _optimisticProfile = MutableStateFlow(OptimisticProfileOverlay())
+    private val _optimisticGuardians = MutableStateFlow(OptimisticGuardiansOverlay())
+    private val _optimisticReports = MutableStateFlow(OptimisticReportsOverlay())
+    private val _optimisticVolunteers = MutableStateFlow(OptimisticVolunteersOverlay())
+
+    val securityPrefs: StateFlow<SecurityPreferences> = prefsStore.prefsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SecurityPreferences())
+
+    val offlinePackets: StateFlow<List<OfflineSosPacketEntity>> = dao.observeSosPackets()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val localEvidence: StateFlow<List<LocalEvidenceEntity>> = dao.observeLocalEvidence()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val breadcrumbs: StateFlow<List<LocationBreadcrumbEntity>> = dao.observeBreadcrumbs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val alerts: StateFlow<List<SafetyAlertEntity>> = dao.observeAlerts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val userProfile: StateFlow<UserProfile?> = combine(
+        cloudRepo.observeUserProfile().safeCloudFlow("Failed to sync user profile"),
+        _optimisticProfile
+    ) { server, overlay -> overlay.merge(server) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val guardians: StateFlow<List<TrustedGuardian>> = combine(
+        cloudRepo.observeGuardians().safeCloudFlow("Failed to sync guardians"),
+        _optimisticGuardians
+    ) { server, overlay -> overlay.merge(server) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val incidents: StateFlow<List<SosIncident>> = cloudRepo.observeIncidents()
+        .safeCloudFlow("Failed to sync incident history")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val journeys: StateFlow<List<SafeJourneyRecord>> = cloudRepo.observeJourneys()
+        .safeCloudFlow("Failed to sync journeys")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val cloudEvidence: StateFlow<List<EvidenceMetadata>> = cloudRepo.observeEvidenceCloud()
+        .safeCloudFlow("Failed to sync evidence backups")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val communityReports: StateFlow<List<CommunityReport>> = combine(
+        cloudRepo.observeCommunityReports().safeCloudFlow("Failed to sync community reports"),
+        _optimisticReports
+    ) { server, overlay -> overlay.merge(server) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val volunteers: StateFlow<List<VolunteerProfile>> = combine(
+        cloudRepo.observeVolunteers().safeCloudFlow("Failed to sync nearby volunteers"),
+        _optimisticVolunteers
+    ) { server, overlay -> overlay.merge(server) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private var sosTimerJob: Job? = null
+    private var journeyTimerJob: Job? = null
+
+    init {
+        bootstrapSession()
+    }
+
+    private fun <T> Flow<T>.safeCloudFlow(fallbackMessage: String): Flow<T> = catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val rootError = firestoreError ?: error
+        SafeHerSecurityLogger.logInternalError("CLOUD_SYNC", fallbackMessage, rootError)
+        _cloudError.value = SafeHerSecurityLogger.toPublicErrorMessage(rootError, fallbackMessage)
+    }
+
+    private fun bootstrapSession() {
+        viewModelScope.launch {
+            val prefs = prefsStore.prefsFlow.first()
+            val user = Firebase.auth.currentUser
+            if (user != null && user.uid == currentUserId) {
+                cloudRepo.ensureUserProfile(
+                    fullName = user.displayName ?: "Riya Sharma",
+                    email = user.email.orEmpty(),
+                    phone = prefs.cachedPhone,
+                    photoUri = user.photoUrl?.toString().orEmpty()
+                )
+            }
+
+            // Load last-known GPS breadcrumb from Room
+            val lastLoc = dao.getLastKnownLocation()
+            hardwareMonitor.refreshLocation(
+                fallbackLat = lastLoc?.latitude,
+                fallbackLng = lastLoc?.longitude,
+                fallbackLabel = lastLoc?.locationLabel
+            )
+
+            // Start real hardware monitoring (connectivity watchdog + shake sensor + battery)
+            hardwareMonitor.startMonitoring(
+                shakeEnabled = prefs.shakeSosEnabled,
+                onShakeDetected = {
+                    if (!_activeSos.value.active) {
+                        triggerSos(triggerType = "SHAKE", silentMode = prefs.silentSosDefault)
+                    }
+                },
+                onOnlineRestored = {
+                    syncPendingOfflineData()
+                }
+            )
+
+            // Check low battery alert
+            val battery = hardwareMonitor.refreshBattery()
+            if (battery <= 15 && prefs.lowBatteryWarningEnabled) {
+                logAlert(
+                    category = "BATTERY",
+                    title = "Low Battery Safety Warning ($battery%)",
+                    message = "Last known location cached offline. Enable Offline Mesh & inform Priority-1 guardian.",
+                    severity = "WARNING"
+                )
+            }
+
+            // Record initial breadcrumb if none exists
+            if (lastLoc == null) {
+                val hw = hardwareMonitor.status.value
+                dao.insertBreadcrumb(
+                    LocationBreadcrumbEntity(
+                        latitude = hw.latitude,
+                        longitude = hw.longitude,
+                        accuracyMeters = 18f,
+                        locationLabel = hw.locationLabel,
+                        source = hw.gpsSource
+                    )
+                )
+            }
+
+            // Sync any previously queued offline packets/evidence
+            syncPendingOfflineData()
+        }
+    }
+
+    fun clearBanner() {
+        _bannerMessage.value = null
+    }
+
+    fun clearCloudError() {
+        _cloudError.value = null
+    }
+
+    fun showMessage(msg: String) {
+        _bannerMessage.value = msg
+    }
+
+    // --- CONNECTIVITY & FIELD TEST CONTROLS ---
+    fun toggleSimulatedOffline(offline: Boolean) {
+        _simulatedOffline.value = offline
+        hardwareMonitor.simulateOfflineToggle(offline)
+        viewModelScope.launch {
+            logAlert(
+                category = "MESH",
+                title = if (offline) "Offline Mesh Mode Active" else "Internet Connectivity Restored",
+                message = if (offline) {
+                    "Cellular/internet paused. SOS alerts will broadcast via Bluetooth LE & Wi-Fi Direct and queue locally."
+                } else {
+                    "Reconnected to cloud. Flushing queued offline SOS packets & evidence metadata."
+                },
+                severity = if (offline) "WARNING" else "SUCCESS"
+            )
+            if (!offline) {
+                syncPendingOfflineData()
+            }
+        }
+    }
+
+    fun setFieldTestMode(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setFieldTestMode(enabled)
+            meshController.setFieldTestMode(enabled)
+            showMessage(
+                if (enabled) "Field Test / Relay Simulator enabled" else "Hardware-only BLE & Wi-Fi Direct mode"
+            )
+        }
+    }
+
+    fun scanOfflineMeshPeers() {
+        val testMode = securityPrefs.value.fieldTestMode
+        meshController.startNearbyDiscovery(fieldTestMode = testMode)
+        viewModelScope.launch {
+            logAlert(
+                category = "MESH",
+                title = "Offline Peer Discovery Started",
+                message = "Scanning Bluetooth LE & Wi-Fi Direct for nearby SafeHer relays and helpers.",
+                severity = "INFO"
+            )
+        }
+    }
+
+    fun stopOfflineMesh() {
+        meshController.stopMeshOperations()
+    }
+
+    fun connectToMeshPeer(peer: MeshPeerDevice) {
+        val newlyConnected = meshController.connectToPeer(peer)
+        viewModelScope.launch {
+            if (newlyConnected) {
+                logAlert(
+                    category = "MESH",
+                    title = "Nearby Mesh Relay Paired",
+                    message = "Connected to ${peer.name} (${peer.transport}, ${peer.distanceEstimate}) for offline SOS forwarding.",
+                    severity = "SUCCESS"
+                )
+            }
+            showMessage("Relay linked with ${peer.name} [${peer.transport}].")
+        }
+    }
+
+    fun disconnectMeshPeer(peer: MeshPeerDevice) {
+        meshController.disconnectFromPeer(peer)
+        showMessage("Disconnected from ${peer.name}.")
+    }
+
+    // --- MODULE 2 & 3: EMERGENCY SOS + OFFLINE MESH RELAY ---
+    fun triggerSos(
+        triggerType: String = "BUTTON",
+        silentMode: Boolean = securityPrefs.value.silentSosDefault
+    ) {
+        if (_activeSos.value.active) return
+        viewModelScope.launch {
+            val hw = hardwareMonitor.status.value
+            val prefs = securityPrefs.value
+            val packetId = "SOS-${UUID.randomUUID().toString().take(8).uppercase()}"
+            val sender = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
+
+            if (!silentMode) {
+                hardwareMonitor.vibrateAlert(400L)
+            }
+
+            // 1. Broadcast via Bluetooth LE + Wi-Fi Direct mesh (plus Field Test relays if enabled)
+            val (hops, relayedPeers) = meshController.broadcastSosBeacon(packetId, prefs.fieldTestMode)
+            val initialDelivery = when {
+                hw.online -> "SYNCED_CLOUD"
+                hops > 0 -> "RELAYED_MESH"
+                else -> "QUEUED_OFFLINE"
+            }
+
+            // 2. Always persist durably to local Room store-and-forward queue first (works at 0% signal!)
+            dao.upsertSosPacket(
+                OfflineSosPacketEntity(
+                    packetId = packetId,
+                    senderLabel = sender,
+                    triggerType = triggerType,
+                    silentMode = silentMode,
+                    latitude = hw.latitude,
+                    longitude = hw.longitude,
+                    locationLabel = hw.locationLabel,
+                    batteryPercent = hw.batteryPercent,
+                    transport = if (hops > 0) "BLE+WIFI_DIRECT" else "STORE_AND_FORWARD",
+                    hopCount = hops,
+                    maxHops = 5,
+                    deliveryStatus = initialDelivery,
+                    relayedPeers = relayedPeers.joinToString(", "),
+                    syncedToCloud = false
+                )
+            )
+
+            // 3. Consent-based automatic audio recording
+            val audioStarted = if (prefs.autoAudioRecordConsent) {
+                hardwareMonitor.startAudioRecording()
+            } else false
+
+            _activeSos.value = ActiveSosState(
+                active = true,
+                packetId = packetId,
+                triggerType = triggerType,
+                silentMode = silentMode,
+                elapsedSeconds = 0,
+                deliveryStatus = initialDelivery,
+                meshHops = hops,
+                relayedPeers = relayedPeers,
+                generatingSummary = true,
+                audioRecordingActive = audioStarted
+            )
+
+            logAlert(
+                category = "SOS",
+                title = if (silentMode) "Silent SOS Activated ($packetId)" else "Emergency SOS Activated ($packetId)",
+                message = "Trigger: $triggerType • Location: ${hw.locationLabel} • Mesh hops: $hops • Status: $initialDelivery",
+                severity = "CRITICAL"
+            )
+
+            // 4. Start elapsed counter
+            sosTimerJob?.cancel()
+            sosTimerJob = viewModelScope.launch {
+                while (_activeSos.value.active) {
+                    delay(1000L)
+                    _activeSos.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+                }
+            }
+
+            // 5. Generate AI Emergency Summary (Firebase AI Logic online or structured offline brief)
+            val summaryResult = aiEngine.generateEmergencySummary(
+                isOnline = hw.online,
+                userName = sender,
+                triggerType = triggerType,
+                locationLabel = hw.locationLabel,
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                batteryPercent = hw.batteryPercent,
+                meshHops = hops,
+                silentMode = silentMode,
+                enforcePerUserQuota = { cloudRepo.consumeDailyAiQuota() }
+            )
+            val summaryText = summaryResult.getOrElse {
+                "SOS $packetId triggered via $triggerType at ${hw.locationLabel}. Battery ${hw.batteryPercent}%. Mesh hops: $hops."
+            }
+            _activeSos.update { it.copy(aiEmergencySummary = summaryText, generatingSummary = false) }
+
+            // 6. If online, sync immediately to Firestore
+            if (hw.online) {
+                val created = cloudRepo.createIncident(
+                    triggerType = triggerType,
+                    silentMode = silentMode,
+                    latitude = hw.latitude,
+                    longitude = hw.longitude,
+                    locationLabel = hw.locationLabel,
+                    deliveryStatus = "SYNCED_CLOUD",
+                    meshHops = hops.toLong(),
+                    aiSummary = summaryText
+                )
+                created.onSuccess { docId ->
+                    dao.markPacketSynced(packetId)
+                    _activeSos.update { it.copy(incidentId = docId, deliveryStatus = "SYNCED_CLOUD") }
+                    logAlert(
+                        category = "DELIVERY",
+                        title = "SOS Synced & Guardians Notified",
+                        message = "Incident $packetId confirmed in cloud for ${guardians.value.size} trusted contact(s).",
+                        severity = "SUCCESS"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelOrResolveActiveSos(resolvedSafely: Boolean = true) {
+        val current = _activeSos.value
+        if (!current.active) return
+
+        viewModelScope.launch {
+            sosTimerJob?.cancel()
+            meshController.stopMeshOperations()
+
+            // Stop & AES-GCM encrypt SOS audio recording if active
+            if (current.audioRecordingActive || hardwareMonitor.status.value.recordingAudio) {
+                val fileName = "sos_audio_${System.currentTimeMillis()}.enc"
+                val encrypted = hardwareMonitor.stopAndEncryptAudioRecording(fileName)
+                if (encrypted != null) {
+                    val (file, checksum, duration) = encrypted
+                    saveEncryptedEvidenceRecord(
+                        mediaType = "AUDIO",
+                        title = "SOS Audio (${current.packetId})",
+                        file = file,
+                        checksum = checksum,
+                        durationSec = duration,
+                        incidentId = current.incidentId
+                    )
+                }
+            }
+
+            val terminal = if (resolvedSafely) "RESOLVED" else "CANCELLED"
+            current.incidentId?.let { id ->
+                cloudRepo.closeIncident(
+                    incidentId = id,
+                    terminalStatus = terminal,
+                    notes = "Closed after verified PIN/user confirmation.",
+                    aiSummary = current.aiEmergencySummary.takeIf { it.isNotBlank() }
+                )
+            }
+
+            _activeSos.value = ActiveSosState(active = false)
+            logAlert(
+                category = "SOS",
+                title = "SOS $terminal (Verified)",
+                message = "Emergency mode safely deactivated and incident logged to history.",
+                severity = "SUCCESS"
+            )
+            showMessage("SOS deactivated after verification.")
+        }
+    }
+
+    fun dialEmergency(number: String = "112") {
+        hardwareMonitor.launchEmergencyDial(number)
+    }
+
+    fun sendEmergencySmsToGuardians() {
+        val hw = hardwareMonitor.status.value
+        val phones = guardians.value.map { it.phone }.ifEmpty { listOf("112") }
+        val userName = userProfile.value?.fullName?.ifBlank { "SafeHer User" } ?: "SafeHer User"
+        val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
+        val smsBody = "SAFEHER EMERGENCY SOS! $userName needs urgent help. " +
+            "Location: ${hw.locationLabel} ($mapLink). Battery: ${hw.batteryPercent}%. " +
+            "Please call immediately or alert 112."
+        hardwareMonitor.launchEmergencySms(phones, smsBody)
+    }
+
+    fun buildLiveLocationShareIntent(): Intent {
+        val hw = hardwareMonitor.status.value
+        val userName = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
+        val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
+        val body = "SafeHer Live Location • $userName is currently near ${hw.locationLabel}. " +
+            "GPS: ${String.format("%.5f", hw.latitude)}, ${String.format("%.5f", hw.longitude)} ($mapLink). " +
+            "Battery: ${hw.batteryPercent}%."
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SafeHer Live Location")
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+    }
+
+    fun buildIncidentSummaryShareIntent(incident: SosIncident): Intent {
+        val mapLink = "https://maps.google.com/?q=${incident.latitude},${incident.longitude}"
+        val body = buildString {
+            appendLine("SafeHer SOS Incident Summary")
+            appendLine("Trigger: ${incident.triggerType}${if (incident.silentMode) " (Silent Mode)" else ""}")
+            appendLine("Status: ${incident.status} • Delivery: ${incident.deliveryStatus}")
+            appendLine("Location: ${incident.locationLabel} ($mapLink)")
+            if (incident.aiSummary.isNotBlank()) {
+                appendLine("AI Responder Brief: ${incident.aiSummary}")
+            }
+        }.trim()
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SafeHer Incident Summary")
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+    }
+
+    fun syncPendingOfflineData() {
+        if (!hardwareMonitor.status.value.online) return
+        viewModelScope.launch {
+            val unsyncedPackets = dao.getUnsyncedSosPackets()
+            val unsyncedEvidence = dao.getUnsyncedEvidence()
+            if (unsyncedPackets.isEmpty() && unsyncedEvidence.isEmpty()) return@launch
+
+            val incidentBatch = unsyncedPackets.map { pkt ->
+                OfflineIncidentBatchItem(
+                    packetId = pkt.packetId,
+                    triggerType = pkt.triggerType,
+                    silentMode = pkt.silentMode,
+                    latitude = pkt.latitude,
+                    longitude = pkt.longitude,
+                    locationLabel = pkt.locationLabel,
+                    deliveryStatus = "SYNCED_CLOUD",
+                    meshHops = pkt.hopCount.toLong(),
+                    notes = "Auto-synced from offline mesh packet ${pkt.packetId}"
+                )
+            }
+            val syncedPacketIds = if (incidentBatch.isNotEmpty()) {
+                cloudRepo.batchCreateIncidents(incidentBatch).getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            val evidenceBatch = unsyncedEvidence.map { ev ->
+                OfflineEvidenceBatchItem(
+                    evidenceId = ev.evidenceId,
+                    mediaType = ev.mediaType,
+                    title = ev.title,
+                    checksum = ev.checksumSha256,
+                    latitude = ev.latitude,
+                    longitude = ev.longitude,
+                    locationLabel = ev.locationLabel,
+                    localFileName = ev.fileName,
+                    durationSec = ev.durationSec,
+                    incidentId = ev.incidentId
+                )
+            }
+            val syncedEvidenceIds = if (evidenceBatch.isNotEmpty()) {
+                cloudRepo.batchSyncEvidenceMetadata(evidenceBatch).getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            if (syncedPacketIds.isNotEmpty() || syncedEvidenceIds.isNotEmpty()) {
+                // Single batched Room transaction instead of per-item UPDATE calls in a loop
+                dao.markSyncedBatch(
+                    packetIds = syncedPacketIds,
+                    evidenceIds = syncedEvidenceIds
+                )
+                val syncedCount = syncedPacketIds.size + syncedEvidenceIds.size
+                logAlert(
+                    category = "DELIVERY",
+                    title = "Offline Queue Synchronized",
+                    message = "$syncedCount offline item(s) batch-uploaded to cloud backup.",
+                    severity = "SUCCESS"
+                )
+            }
+        }
+    }
+
+    // --- MODULE 5: AI SAFETY MONITORING (Firebase AI Logic + Offline Heuristic) ---
+    fun runAiSafetyAssessment(distressKeyword: String? = null) {
+        viewModelScope.launch {
+            if (!distressKeyword.isNullOrBlank()) {
+                _voiceDistressHeard.value = distressKeyword
+            }
+            _aiState.value = AiAssessmentState.Loading
+            val hw = hardwareMonitor.status.value
+            val journey = _activeJourney.value
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val result = aiEngine.assessSafetyContext(
+                isOnline = hw.online,
+                locationLabel = hw.locationLabel,
+                hourOfDay = hour,
+                batteryPercent = hw.batteryPercent,
+                activeJourneyDestination = if (journey.active) journey.destinationLabel else null,
+                routeDeviated = journey.routeDeviated,
+                stationaryMinutes = if (journey.delayedWarning) 6 else 0,
+                distressKeywordHeard = distressKeyword ?: _voiceDistressHeard.value,
+                nearbyReportCount = communityReports.value.size,
+                language = securityPrefs.value.language,
+                enforcePerUserQuota = { cloudRepo.consumeDailyAiQuota() }
+            )
+            result.onSuccess { assessment ->
+                _aiState.value = AiAssessmentState.Success(assessment)
+                if (assessment.riskLevel == "ELEVATED") {
+                    logAlert(
+                        category = "JOURNEY",
+                        title = "AI Safety Advisory: Elevated Risk",
+                        message = assessment.advisorySummary,
+                        severity = "WARNING"
+                    )
+                }
+            }.onFailure { err ->
+                SafeHerSecurityLogger.logInternalError("AI_ENGINE", "AI safety assessment failed", err)
+                _aiState.value = AiAssessmentState.Error(
+                    SafeHerSecurityLogger.toPublicErrorMessage(
+                        err,
+                        "AI Safety Monitor is temporarily unavailable. Offline safety heuristics remain active."
+                    )
+                )
+            }
+        }
+    }
+
+    fun confirmFalseAlarmClear() {
+        _voiceDistressHeard.value = null
+        showMessage("Marked safe — false alarm dismissed.")
+    }
+
+    fun askAiSafetyAssistant(rawQuestion: String) {
+        val check = SecurityInputValidator.validateFreeText(
+            raw = rawQuestion,
+            fieldName = "aiQuestion",
+            minLen = 2,
+            maxLen = 280,
+            context = "ai_safety_assistant"
+        )
+        if (check is ValidationResult.Invalid) {
+            showMessage(check.publicMessage)
+            return
+        }
+        val cleanQuestion = (check as ValidationResult.Valid).sanitizedValue
+        _aiAssistantMessages.update { list ->
+            list + AiAssistantMessage(fromUser = true, text = cleanQuestion)
+        }
+        _aiAssistantLoading.value = true
+
+        viewModelScope.launch {
+            val hw = hardwareMonitor.status.value
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val result = aiEngine.askSafetyAssistant(
+                isOnline = hw.online,
+                userQuestion = cleanQuestion,
+                locationLabel = hw.locationLabel,
+                hourOfDay = hour,
+                batteryPercent = hw.batteryPercent,
+                language = securityPrefs.value.language,
+                enforcePerUserQuota = { cloudRepo.consumeDailyAiQuota() }
+            )
+            result.onSuccess { (reply, isOffline) ->
+                _aiAssistantMessages.update { list ->
+                    list + AiAssistantMessage(
+                        fromUser = false,
+                        text = reply,
+                        offlineGenerated = isOffline
+                    )
+                }
+            }.onFailure { err ->
+                SafeHerSecurityLogger.logInternalError("AI_ASSISTANT", "AI assistant query failed", err)
+                val msg = SafeHerSecurityLogger.toPublicErrorMessage(
+                    err,
+                    "AI Safety Assistant is temporarily unavailable. Please try again or dial 112 in an emergency."
+                )
+                _aiAssistantMessages.update { list ->
+                    list + AiAssistantMessage(fromUser = false, text = msg, offlineGenerated = true)
+                }
+            }
+            _aiAssistantLoading.value = false
+        }
+    }
+
+    fun clearAiAssistantHistory() {
+        _aiAssistantMessages.value = listOf(
+            AiAssistantMessage(
+                fromUser = false,
+                text = "Conversation cleared. Ask me anything about safe routes, cab precautions, nearby help, or emergency legal rights.",
+                offlineGenerated = false
+            )
+        )
+    }
+
+    fun setOnboardingCompleted(completed: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setOnboardingCompleted(completed)
+        }
+    }
+
+    // --- MODULE 6 & 7: SAFE ROUTE NAVIGATOR & SAFE JOURNEY ---
+    fun selectRouteAndDestination(destination: String, route: VectorRouteOption) {
+        _activeJourney.update {
+            it.copy(
+                destinationLabel = destination,
+                selectedRoute = route,
+                etaRemainingMin = route.etaMinutes
+            )
+        }
+    }
+
+    fun startSafeJourney(
+        destination: String,
+        route: VectorRouteOption,
+        checkInMinutes: Int,
+        sharedWithGuardians: Boolean,
+        autoSosEnabled: Boolean
+    ) {
+        viewModelScope.launch {
+            val hw = hardwareMonitor.status.value
+            val origin = hw.locationLabel
+            var journeyId: String? = null
+            if (hw.online) {
+                cloudRepo.startJourney(
+                    originLabel = origin,
+                    destinationLabel = destination,
+                    routeType = route.routeType,
+                    etaMinutes = route.etaMinutes.toLong(),
+                    checkInMinutes = checkInMinutes.toLong(),
+                    sharedWithGuardians = sharedWithGuardians,
+                    autoSosEnabled = autoSosEnabled
+                ).onSuccess { journeyId = it }
+            }
+
+            _activeJourney.value = ActiveJourneyUiState(
+                active = true,
+                paused = false,
+                journeyId = journeyId,
+                originLabel = origin,
+                destinationLabel = destination,
+                selectedRoute = route,
+                etaRemainingMin = route.etaMinutes,
+                checkInCountdownSec = (checkInMinutes * 60).coerceAtMost(90),
+                checkInDue = false,
+                missedCheckIns = 0,
+                routeDeviated = false,
+                delayedWarning = false,
+                longStopDetected = false,
+                sharedWithGuardians = sharedWithGuardians,
+                autoSosEnabled = autoSosEnabled,
+                progressFraction = 0.08f,
+                currentStepIndex = 0,
+                startedAtMillis = System.currentTimeMillis()
+            )
+
+            val firstStep = route.turnByTurnSteps.firstOrNull().orEmpty()
+            if (firstStep.isNotBlank()) {
+                voiceAssistant.speak("Safe journey started to $destination. $firstStep", securityPrefs.value.language)
+            }
+
+            logAlert(
+                category = "JOURNEY",
+                title = "Safe Journey Started",
+                message = "Tracking route to $destination (${route.titleEn}, ETA ${route.etaMinutes} min).",
+                severity = "INFO"
+            )
+
+            journeyTimerJob?.cancel()
+            journeyTimerJob = viewModelScope.launch {
+                while (_activeJourney.value.active) {
+                    delay(1000L)
+                    val cur = _activeJourney.value
+                    if (cur.paused) continue
+                    val nextCountdown = (cur.checkInCountdownSec - 1).coerceAtLeast(0)
+                    val nextProgress = (cur.progressFraction + 0.008f).coerceAtMost(0.95f)
+                    if (nextCountdown == 0 && !cur.checkInDue) {
+                        val missed = cur.missedCheckIns + 1
+                        _activeJourney.update {
+                            it.copy(
+                                checkInCountdownSec = 0,
+                                checkInDue = true,
+                                missedCheckIns = missed,
+                                progressFraction = nextProgress
+                            )
+                        }
+                        logAlert(
+                            category = "JOURNEY",
+                            title = "Safety Check-In Due",
+                            message = "Please confirm you are safe on your route to ${cur.destinationLabel}.",
+                            severity = "WARNING"
+                        )
+                        if (missed >= 2 && cur.autoSosEnabled && !_activeSos.value.active) {
+                            triggerSos(triggerType = "JOURNEY_ESCALATION", silentMode = false)
+                        }
+                    } else {
+                        _activeJourney.update {
+                            it.copy(
+                                checkInCountdownSec = nextCountdown,
+                                progressFraction = nextProgress
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun togglePauseJourney() {
+        val cur = _activeJourney.value
+        if (!cur.active) return
+        val nextPaused = !cur.paused
+        _activeJourney.update { it.copy(paused = nextPaused) }
+        showMessage(if (nextPaused) "Journey paused. Tap Resume when moving." else "Journey resumed.")
+    }
+
+    fun advanceTurnStep() {
+        val cur = _activeJourney.value
+        val steps = cur.selectedRoute.turnByTurnSteps
+        if (steps.isEmpty()) return
+        val nextIdx = (cur.currentStepIndex + 1).coerceAtMost(steps.lastIndex)
+        _activeJourney.update { it.copy(currentStepIndex = nextIdx) }
+        voiceAssistant.speak(steps[nextIdx], securityPrefs.value.language)
+    }
+
+    fun recalculateSafestRoute() {
+        val cur = _activeJourney.value
+        val best = IndiaSafetyDirectory.buildRoutesForDestination(
+            destination = cur.destinationLabel,
+            locale = securityPrefs.value.language
+        ).first()
+        _activeJourney.update {
+            it.copy(
+                selectedRoute = best,
+                etaRemainingMin = best.etaMinutes,
+                routeDeviated = false,
+                longStopDetected = false,
+                currentStepIndex = 0
+            )
+        }
+        val msg = "Route recalculated to ${best.titleEn} (Safety Score ${best.safetyScore}/100)."
+        voiceAssistant.speak(msg, securityPrefs.value.language)
+        showMessage(msg)
+    }
+
+    fun triggerLongStopWarning() {
+        val cur = _activeJourney.value
+        if (!cur.active) return
+        viewModelScope.launch {
+            _activeJourney.update { it.copy(longStopDetected = true) }
+            logAlert(
+                category = "LONG_STOP",
+                title = "Long-Stop Detection Alert",
+                message = "Stationary for over 5 minutes along ${cur.selectedRoute.titleEn}. Please confirm you are safe.",
+                severity = "WARNING"
+            )
+            voiceAssistant.speak("Long stop detected. Please confirm you are safe.", securityPrefs.value.language)
+            showMessage("Long-stop warning sent to safety feed.")
+        }
+    }
+
+    fun submitJourneyFeedback(rating: Int, note: String) {
+        viewModelScope.launch {
+            logAlert(
+                category = "JOURNEY",
+                title = "Journey Safety Feedback Saved ($rating/5)",
+                message = note.trim().ifBlank { "Thank you for helping improve AI route safety scores." },
+                severity = "SUCCESS"
+            )
+            showMessage("Thanks! Route safety rating ($rating/5) recorded.")
+        }
+    }
+
+    fun confirmJourneyCheckIn() {
+        _activeJourney.update {
+            it.copy(
+                checkInDue = false,
+                checkInCountdownSec = 60,
+                routeDeviated = false,
+                delayedWarning = false
+            )
+        }
+        showMessage("Check-in confirmed! Guardians updated.")
+    }
+
+    fun simulateRouteDeviationOrDelay(deviated: Boolean) {
+        val cur = _activeJourney.value
+        if (!cur.active) return
+        viewModelScope.launch {
+            _activeJourney.update {
+                it.copy(
+                    routeDeviated = deviated,
+                    delayedWarning = !deviated
+                )
+            }
+            cur.journeyId?.let { id ->
+                cloudRepo.updateJourney(
+                    journeyId = id,
+                    status = if (deviated) "DEVIATED" else "DELAYED",
+                    missedCheckIns = cur.missedCheckIns.toLong()
+                )
+            }
+            logAlert(
+                category = "DEVIATION",
+                title = if (deviated) "Unexpected Route Deviation Alert" else "Delayed Arrival Notification",
+                message = if (deviated) {
+                    "Movement diverged from ${cur.selectedRoute.titleEn}. Tap Emergency Reroute to navigate to the nearest Police Station."
+                } else {
+                    "ETA delayed on route to ${cur.destinationLabel}. Trusted guardians notified."
+                },
+                severity = "WARNING"
+            )
+        }
+    }
+
+    fun emergencyRerouteToSafeHaven() {
+        val nearestPolice = IndiaSafetyDirectory.nearbySafePlaces.first()
+        val safeRoute = VectorRouteOption(
+            id = "route_emergency_haven",
+            routeType = "SAFEST_LIT",
+            titleEn = "Emergency Reroute -> ${nearestPolice.name}",
+            titleHi = "आपातकालीन सुरक्षित मार्ग -> ${nearestPolice.name}",
+            etaMinutes = 4,
+            distanceKm = 0.6,
+            safetyScore = 99,
+            lightingLabel = "Direct to 24x7 Police Desk",
+            hotspotWarnings = 0,
+            waypoints = listOf(0.45f to 0.58f, 0.36f to 0.44f, nearestPolice.mapX to nearestPolice.mapY)
+        )
+        _activeJourney.update {
+            it.copy(
+                destinationLabel = nearestPolice.name,
+                selectedRoute = safeRoute,
+                etaRemainingMin = 4,
+                routeDeviated = false
+            )
+        }
+        showMessage("Rerouted to ${nearestPolice.name} (${nearestPolice.distanceLabel})")
+    }
+
+    fun completeSafeJourneyArrived() {
+        val cur = _activeJourney.value
+        if (!cur.active) return
+        viewModelScope.launch {
+            journeyTimerJob?.cancel()
+            cur.journeyId?.let { id ->
+                cloudRepo.updateJourney(journeyId = id, status = "COMPLETED")
+            }
+            _activeJourney.value = ActiveJourneyUiState(active = false)
+            logAlert(
+                category = "JOURNEY",
+                title = "Safe Arrival Confirmed",
+                message = "Arrived safely at ${cur.destinationLabel}. Trusted guardians notified.",
+                severity = "SUCCESS"
+            )
+            showMessage("Safe arrival shared with guardians.")
+        }
+    }
+
+    // --- MODULE 8: TRUSTED GUARDIANS (Optimistic UI + Batched Writes) ---
+    fun addGuardian(name: String, phone: String, relation: String, priority: Long) {
+        val cleanName = name.trim().take(80)
+        val cleanPhone = phone.trim().take(24)
+        val cleanRelation = relation.trim().ifBlank { "Family" }.take(40)
+        val clampedPriority = priority.coerceIn(1L, 10L)
+        if (cleanName.isEmpty() || cleanPhone.length < 3) {
+            showMessage("Guardian name and valid phone are required.")
+            return
+        }
+        val opId = "op_g_add_${UUID.randomUUID()}"
+        val optimisticGuardian = TrustedGuardian(
+            id = "pending_$opId",
+            name = cleanName,
+            phone = cleanPhone,
+            relation = cleanRelation,
+            priority = clampedPriority,
+            verified = false,
+            liveShareEnabled = true,
+            inviteStatus = "INVITED"
+        )
+        _optimisticGuardians.update { it.addOptimistic(opId, optimisticGuardian) }
+
+        viewModelScope.launch {
+            cloudRepo.addGuardian(cleanName, cleanPhone, cleanRelation, clampedPriority)
+                .onSuccess { serverId ->
+                    _optimisticGuardians.update { it.confirmAdd(opId, serverId) }
+                    logAlert(
+                        category = "GUARDIAN",
+                        title = "Guardian Invited",
+                        message = "$cleanName ($cleanRelation) added at Priority $clampedPriority.",
+                        severity = "INFO"
+                    )
+                    showMessage("Added $cleanName to Trusted Guardians.")
+                    delay(450L)
+                    _optimisticGuardians.update { it.clearOperation(opId) }
+                }
+                .onFailure { err ->
+                    // Instant rollback of optimistic guardian on failure
+                    _optimisticGuardians.update { it.clearOperation(opId) }
+                    SafeHerSecurityLogger.logInternalError("GUARDIANS", "Add guardian failed", err)
+                    showMessage(SafeHerSecurityLogger.toPublicErrorMessage(err, "Could not add guardian. Changes were reverted."))
+                }
+        }
+    }
+
+    fun saveGuardiansBatch(ops: List<GuardianBatchOp>) {
+        if (ops.isEmpty()) return
+        val opId = "op_g_batch_${UUID.randomUUID()}"
+        val validOps = ops.filter { it.name.trim().isNotEmpty() && it.phone.trim().length >= 3 }
+        if (validOps.isEmpty()) return
+
+        // Apply all guardian additions & edits optimistically in one UI frame
+        _optimisticGuardians.update { current ->
+            var next = current
+            validOps.forEachIndexed { idx, op ->
+                val cleanName = op.name.trim().take(80)
+                val cleanPhone = op.phone.trim().take(24)
+                val cleanRelation = op.relation.trim().ifBlank { "Family" }.take(40)
+                val clampedPriority = op.priority.coerceIn(1L, 10L)
+                if (op.existingId.isNullOrBlank()) {
+                    next = next.addOptimistic(
+                        opId = opId,
+                        guardian = TrustedGuardian(
+                            id = "pending_${opId}_$idx",
+                            name = cleanName,
+                            phone = cleanPhone,
+                            relation = cleanRelation,
+                            priority = clampedPriority,
+                            verified = false,
+                            liveShareEnabled = op.liveShareEnabled,
+                            inviteStatus = "INVITED"
+                        )
+                    )
+                } else {
+                    next = next.addUpdate(
+                        OptimisticGuardianUpdate(
+                            opId = opId,
+                            guardianId = op.existingId,
+                            name = cleanName,
+                            phone = cleanPhone,
+                            relation = cleanRelation,
+                            priority = clampedPriority
+                        )
+                    )
+                }
+            }
+            next
+        }
+
+        viewModelScope.launch {
+            cloudRepo.saveGuardiansBatch(validOps)
+                .onSuccess {
+                    showMessage("Saved ${validOps.size} trusted guardian(s) in batch.")
+                    delay(450L)
+                    _optimisticGuardians.update { it.clearOperation(opId) }
+                }
+                .onFailure { err ->
+                    _optimisticGuardians.update { it.clearOperation(opId) }
+                    SafeHerSecurityLogger.logInternalError("GUARDIANS", "Batch save guardians failed", err)
+                    showMessage(SafeHerSecurityLogger.toPublicErrorMessage(err, "Could not save guardian changes."))
+                }
+        }
+    }
+
+    fun toggleGuardianVerified(guardian: TrustedGuardian) {
+        val nextVerified = !guardian.verified
+        val nextStatus = if (nextVerified) "VERIFIED" else "INVITED"
+        val opId = "op_g_ver_${UUID.randomUUID()}"
+        _optimisticGuardians.update {
+            it.addUpdate(
+                OptimisticGuardianUpdate(
+                    opId = opId,
+                    guardianId = guardian.id,
+                    verified = nextVerified,
+                    inviteStatus = nextStatus
+                )
+            )
+        }
+        viewModelScope.launch {
+            cloudRepo.updateGuardian(
+                guardian.id,
+                mapOf(
+                    "verified" to nextVerified,
+                    "inviteStatus" to nextStatus
+                )
+            ).onSuccess {
+                showMessage(if (nextVerified) "${guardian.name} marked Verified." else "Verification reset.")
+                delay(350L)
+                _optimisticGuardians.update { it.clearOperation(opId) }
+            }.onFailure { err ->
+                _optimisticGuardians.update { it.clearOperation(opId) }
+                SafeHerSecurityLogger.logInternalError("GUARDIANS", "Toggle verification failed", err)
+                showMessage(SafeHerSecurityLogger.toPublicErrorMessage(err, "Could not update guardian verification."))
+            }
+        }
+    }
+
+    fun toggleGuardianLiveShare(guardian: TrustedGuardian) {
+        val nextShare = !guardian.liveShareEnabled
+        val opId = "op_g_share_${UUID.randomUUID()}"
+        _optimisticGuardians.update {
+            it.addUpdate(
+                OptimisticGuardianUpdate(
+                    opId = opId,
+                    guardianId = guardian.id,
+                    liveShareEnabled = nextShare
+                )
+            )
+        }
+        viewModelScope.launch {
+            cloudRepo.updateGuardian(
+                guardian.id,
+                mapOf("liveShareEnabled" to nextShare)
+            ).onSuccess {
+                delay(350L)
+                _optimisticGuardians.update { it.clearOperation(opId) }
+            }.onFailure { err ->
+                _optimisticGuardians.update { it.clearOperation(opId) }
+                showMessage("Reverted live share toggle: ${err.localizedMessage ?: "Update failed."}")
+            }
+        }
+    }
+
+    fun updateGuardianDetails(
+        guardianId: String,
+        name: String,
+        phone: String,
+        relation: String,
+        priority: Long
+    ) {
+        val cleanName = name.trim().take(80)
+        val cleanPhone = phone.trim().take(24)
+        val cleanRelation = relation.trim().ifBlank { "Family" }.take(40)
+        val clampedPriority = priority.coerceIn(1L, 10L)
+        val opId = "op_g_edit_${UUID.randomUUID()}"
+
+        _optimisticGuardians.update {
+            it.addUpdate(
+                OptimisticGuardianUpdate(
+                    opId = opId,
+                    guardianId = guardianId,
+                    name = cleanName,
+                    phone = cleanPhone,
+                    relation = cleanRelation,
+                    priority = clampedPriority
+                )
+            )
+        }
+        viewModelScope.launch {
+            cloudRepo.updateGuardian(
+                guardianId,
+                mapOf(
+                    "name" to cleanName,
+                    "phone" to cleanPhone,
+                    "relation" to cleanRelation,
+                    "priority" to clampedPriority
+                )
+            ).onSuccess {
+                showMessage("Updated $cleanName in Trusted Guardians.")
+                delay(350L)
+                _optimisticGuardians.update { it.clearOperation(opId) }
+            }.onFailure { err ->
+                _optimisticGuardians.update { it.clearOperation(opId) }
+                showMessage("Reverted edit: ${err.localizedMessage ?: "Update failed."}")
+            }
+        }
+    }
+
+    fun removeGuardian(guardianId: String) {
+        val opId = "op_g_del_${UUID.randomUUID()}"
+        _optimisticGuardians.update { it.addDelete(opId, guardianId) }
+        viewModelScope.launch {
+            cloudRepo.deleteGuardian(guardianId)
+                .onSuccess {
+                    showMessage("Guardian removed.")
+                    delay(350L)
+                    _optimisticGuardians.update { it.clearOperation(opId) }
+                }
+                .onFailure { err ->
+                    _optimisticGuardians.update { it.clearOperation(opId) }
+                    showMessage("Restored guardian: ${err.localizedMessage ?: "Delete failed."}")
+                }
+        }
+    }
+
+    // --- MODULE 9 & 12: COMMUNITY SAFETY & REPORTING (Optimistic UI + Cache Invalidation) ---
+    fun submitCommunityReport(
+        category: String,
+        severity: String,
+        locationLabel: String,
+        description: String,
+        anonymous: Boolean,
+        mapX: Double,
+        mapY: Double,
+        hasEvidencePhoto: Boolean
+    ) {
+        viewModelScope.launch {
+            // Duplicate report detection against existing nearby reports
+            val cleanLoc = locationLabel.trim().lowercase()
+            val duplicate = communityReports.value.firstOrNull { existing ->
+                existing.category.equals(category, ignoreCase = true) &&
+                    (existing.locationLabel.trim().lowercase() == cleanLoc ||
+                        (kotlin.math.abs(existing.mapX - mapX) < 0.04 && kotlin.math.abs(existing.mapY - mapY) < 0.04))
+            }
+            if (duplicate != null) {
+                prefsStore.markReportConfirmed(duplicate.id)
+                showMessage("Similar report already exists at ${duplicate.locationLabel} — confirmed to boost credibility!")
+                return@launch
+            }
+
+            val cleanDesc = description.trim().take(600)
+            if (cleanDesc.length < 3) {
+                showMessage("Please provide at least a brief description.")
+                return@launch
+            }
+
+            val reporter = userProfile.value?.fullName ?: "SafeHer Member"
+            val opId = "op_rep_${UUID.randomUUID()}"
+            val optimisticReport = CommunityReport(
+                id = "pending_$opId",
+                authorUid = currentUserId,
+                visibility = "COMMUNITY",
+                anonymous = anonymous,
+                reporterLabel = if (anonymous) "Anonymous Member" else reporter.trim().ifBlank { "SafeHer Member" }.take(60),
+                category = category,
+                severity = severity,
+                locationLabel = locationLabel.trim().ifBlank { "Marked Map Spot" }.take(140),
+                mapX = mapX.coerceIn(0.0, 1.0),
+                mapY = mapY.coerceIn(0.0, 1.0),
+                description = cleanDesc,
+                hasEvidencePhoto = hasEvidencePhoto,
+                status = "OPEN",
+                createdAt = Timestamp.now()
+            )
+            _optimisticReports.update { it.addOptimistic(opId, optimisticReport) }
+
+            cloudRepo.submitCommunityReport(
+                anonymous = anonymous,
+                reporterLabel = reporter,
+                category = category,
+                severity = severity,
+                locationLabel = locationLabel,
+                mapX = mapX,
+                mapY = mapY,
+                description = cleanDesc,
+                hasEvidencePhoto = hasEvidencePhoto
+            ).onSuccess { serverId ->
+                _optimisticReports.update { it.confirmAdd(opId, serverId) }
+                // Invalidate cached regional AI briefings & route scores on new community report
+                RenderedFragmentCache.shared.invalidateFragment(RenderedFragmentCache.FRAGMENT_AI_REGIONAL_BRIEF)
+                RenderedFragmentCache.shared.invalidateFragment(RenderedFragmentCache.FRAGMENT_VECTOR_ROUTES)
+                logAlert(
+                    category = "COMMUNITY",
+                    title = "Safety Report Published",
+                    message = "Marked $locationLabel ($category) on the Community Safety Map.",
+                    severity = "INFO"
+                )
+                showMessage("Community report submitted.")
+                delay(450L)
+                _optimisticReports.update { it.clearOperation(opId) }
+            }.onFailure { err ->
+                _optimisticReports.update { it.clearOperation(opId) }
+                showMessage("Reverted report: ${err.localizedMessage ?: "Could not submit report."}")
+            }
+        }
+    }
+
+    fun confirmCommunityReport(report: CommunityReport) {
+        viewModelScope.launch {
+            prefsStore.markReportConfirmed(report.id)
+            logAlert(
+                category = "COMMUNITY",
+                title = "Report Verified by Community",
+                message = "You confirmed ${report.category} near ${report.locationLabel}. Credibility score increased.",
+                severity = "INFO"
+            )
+            showMessage("Confirmed report at ${report.locationLabel}.")
+        }
+    }
+
+    fun registerAsVolunteer(areaLabel: String, radiusKm: Long, skills: String, available: Boolean) {
+        val name = userProfile.value?.fullName?.ifBlank { "SafeHer Helper" } ?: "SafeHer Helper"
+        val cleanArea = areaLabel.trim().ifBlank { "Gandhinagar Sector" }.take(120)
+        val cleanSkills = skills.trim().ifBlank { "First Response & Safe Escort" }.take(160)
+        val clampedRadius = radiusKm.coerceIn(1L, 25L)
+        val opId = "op_vol_${UUID.randomUUID()}"
+
+        // Optimistically update both the public volunteers list and user profile volunteer badge
+        _optimisticVolunteers.update {
+            it.addUpsert(
+                opId,
+                VolunteerProfile(
+                    id = currentUserId,
+                    userId = currentUserId,
+                    visibility = "PUBLIC",
+                    displayName = name,
+                    areaLabel = cleanArea,
+                    available = available,
+                    radiusKm = clampedRadius,
+                    skills = cleanSkills,
+                    verificationStatus = "SELF_REGISTERED"
+                )
+            )
+        }
+        _optimisticProfile.update {
+            it.addPatch(OptimisticProfilePatch(opId = opId, volunteerMode = available))
+        }
+
+        viewModelScope.launch {
+            // Commits both volunteer profile & user volunteerMode in a single Firestore WriteBatch
+            cloudRepo.upsertVolunteerProfile(
+                displayName = name,
+                areaLabel = cleanArea,
+                available = available,
+                radiusKm = clampedRadius,
+                skills = cleanSkills,
+                alsoUpdateUserVolunteerMode = true
+            ).onSuccess {
+                showMessage("Volunteer helper profile saved!")
+                delay(450L)
+                _optimisticVolunteers.update { it.clearOperation(opId) }
+                _optimisticProfile.update { it.clearPatch(opId) }
+            }.onFailure { err ->
+                _optimisticVolunteers.update { it.clearOperation(opId) }
+                _optimisticProfile.update { it.clearPatch(opId) }
+                showMessage("Reverted volunteer update: ${err.localizedMessage ?: "Could not save volunteer profile."}")
+            }
+        }
+    }
+
+    // --- MODULE 10: ENCRYPTED EVIDENCE VAULT ---
+    fun toggleManualAudioCapture() {
+        viewModelScope.launch {
+            if (hardwareMonitor.status.value.recordingAudio) {
+                val fileName = "vault_audio_${System.currentTimeMillis()}.enc"
+                val rec = hardwareMonitor.stopAndEncryptAudioRecording(fileName)
+                if (rec != null) {
+                    saveEncryptedEvidenceRecord(
+                        mediaType = "AUDIO",
+                        title = "Encrypted Voice Evidence",
+                        file = rec.first,
+                        checksum = rec.second,
+                        durationSec = rec.third,
+                        incidentId = _activeSos.value.incidentId
+                    )
+                    showMessage("Audio encrypted & saved to Evidence Vault.")
+                }
+            } else {
+                val started = hardwareMonitor.startAudioRecording()
+                showMessage(
+                    if (started) "Recording encrypted audio..." else "Grant Microphone permission to record audio."
+                )
+            }
+        }
+    }
+
+    fun saveEncryptedMediaEvidence(
+        mediaType: String,
+        title: String,
+        payloadBytes: ByteArray,
+        durationSec: Long = 0L
+    ) {
+        val kind = when (mediaType.uppercase()) {
+            "VIDEO" -> AllowedMediaKind.VIDEO
+            "AUDIO" -> AllowedMediaKind.AUDIO
+            else -> AllowedMediaKind.PHOTO
+        }
+        when (val validation = MediaUploadValidator.validateBytes(payloadBytes, kind)) {
+            is MediaValidationResult.Rejected -> {
+                showMessage(validation.reason)
+                return
+            }
+            is MediaValidationResult.Accepted -> Unit
+        }
+        viewModelScope.launch {
+            val ext = mediaType.lowercase()
+            val fileName = "vault_${ext}_${System.currentTimeMillis()}.enc"
+            val (encFile, checksum) = EvidenceVaultCrypto.encryptBytesToVault(
+                appContext, fileName, payloadBytes
+            )
+            saveEncryptedEvidenceRecord(
+                mediaType = mediaType,
+                title = SecurityInputValidator.stripHtmlTags(title).ifBlank { "Encrypted Evidence" },
+                file = encFile,
+                checksum = checksum,
+                durationSec = durationSec,
+                incidentId = _activeSos.value.incidentId
+            )
+            showMessage("$mediaType evidence encrypted & vaulted.")
+        }
+    }
+
+    private suspend fun saveEncryptedEvidenceRecord(
+        mediaType: String,
+        title: String,
+        file: File,
+        checksum: String,
+        durationSec: Long,
+        incidentId: String?
+    ) {
+        val hw = hardwareMonitor.status.value
+        val evidenceId = "EV-${UUID.randomUUID().toString().take(8).uppercase()}"
+        dao.upsertEvidence(
+            LocalEvidenceEntity(
+                evidenceId = evidenceId,
+                mediaType = mediaType,
+                title = title,
+                filePath = file.absolutePath,
+                fileName = file.name,
+                checksumSha256 = checksum,
+                encrypted = true,
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                locationLabel = hw.locationLabel,
+                durationSec = durationSec,
+                incidentId = incidentId,
+                syncedToCloud = false
+            )
+        )
+        if (hw.online) {
+            cloudRepo.syncEvidenceMetadata(
+                mediaType = mediaType,
+                title = title,
+                checksum = checksum,
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                locationLabel = hw.locationLabel,
+                localFileName = file.name,
+                durationSec = durationSec,
+                incidentId = incidentId
+            ).onSuccess {
+                dao.markEvidenceSynced(evidenceId)
+            }
+        }
+    }
+
+    fun buildEvidenceShareIntent(item: LocalEvidenceEntity): Intent? {
+        val file = File(item.filePath)
+        if (!file.exists()) return null
+        return EvidenceVaultCrypto.createAuthorizedShareIntent(appContext, file, item.title)
+    }
+
+    fun deleteLocalEvidence(item: LocalEvidenceEntity) {
+        viewModelScope.launch {
+            File(item.filePath).delete()
+            dao.deleteEvidence(item.evidenceId)
+            showMessage("Evidence item deleted from device vault.")
+        }
+    }
+
+    // --- MODULE 1 & 15: PROFILE, SECURITY PIN & SETTINGS (Optimistic UI + Security Validation) ---
+    fun updateProfileFields(
+        fullName: String,
+        phone: String,
+        dob: String,
+        address: String,
+        bloodGroup: String,
+        medicalNotes: String
+    ) {
+        val nameCheck = SecurityInputValidator.validateName(fullName, "fullName", "profile_update")
+        val phoneCheck = SecurityInputValidator.validatePhone(phone, "phone", "profile_update")
+        val dobCheck = SecurityInputValidator.validateFreeText(dob, "dob", 0, 32, "profile_update")
+        val addrCheck = SecurityInputValidator.validateFreeText(address, "address", 0, 200, "profile_update")
+        val bloodCheck = SecurityInputValidator.validateFreeText(bloodGroup, "bloodGroup", 0, 16, "profile_update")
+        val notesCheck = SecurityInputValidator.validateFreeText(medicalNotes, "medicalNotes", 0, 300, "profile_update")
+
+        val invalid = listOf(nameCheck, phoneCheck, dobCheck, addrCheck, bloodCheck, notesCheck)
+            .filterIsInstance<ValidationResult.Invalid>()
+            .firstOrNull()
+        if (invalid != null) {
+            showMessage(invalid.publicMessage)
+            return
+        }
+
+        val cleanName = (nameCheck as ValidationResult.Valid).sanitizedValue
+        val cleanPhone = (phoneCheck as ValidationResult.Valid).sanitizedValue
+        val cleanDob = (dobCheck as ValidationResult.Valid).sanitizedValue
+        val cleanAddress = (addrCheck as ValidationResult.Valid).sanitizedValue
+        val cleanBlood = (bloodCheck as ValidationResult.Valid).sanitizedValue
+        val cleanNotes = (notesCheck as ValidationResult.Valid).sanitizedValue
+        val previousPhone = securityPrefs.value.cachedPhone
+        val opId = "op_prof_${UUID.randomUUID()}"
+
+        _optimisticProfile.update {
+            it.addPatch(
+                OptimisticProfilePatch(
+                    opId = opId,
+                    fullName = cleanName,
+                    phone = cleanPhone,
+                    dob = cleanDob,
+                    address = cleanAddress,
+                    bloodGroup = cleanBlood,
+                    medicalNotes = cleanNotes
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            prefsStore.setCachedPhone(cleanPhone)
+            cloudRepo.updateUserProfile(
+                mapOf(
+                    "fullName" to cleanName,
+                    "phone" to cleanPhone,
+                    "dob" to cleanDob,
+                    "address" to cleanAddress,
+                    "bloodGroup" to cleanBlood,
+                    "medicalNotes" to cleanNotes
+                )
+            ).onSuccess {
+                showMessage("Profile updated & synced.")
+                delay(400L)
+                _optimisticProfile.update { it.clearPatch(opId) }
+            }.onFailure { err ->
+                _optimisticProfile.update { it.clearPatch(opId) }
+                prefsStore.setCachedPhone(previousPhone)
+                SafeHerSecurityLogger.logInternalError("PROFILE", "Profile update failed", err)
+                showMessage(SafeHerSecurityLogger.toPublicErrorMessage(err, "Could not save profile changes."))
+            }
+        }
+    }
+
+    fun updateProfilePhoto(uriString: String) {
+        val uriCheck = SecurityInputValidator.validatePhotoUri(uriString, "profile_photo")
+        if (uriCheck is ValidationResult.Invalid) {
+            showMessage("Selected photo could not be verified.")
+            return
+        }
+        val cleanUri = (uriCheck as ValidationResult.Valid).sanitizedValue
+        val opId = "op_photo_${UUID.randomUUID()}"
+        _optimisticProfile.update {
+            it.addPatch(OptimisticProfilePatch(opId = opId, photoUri = cleanUri))
+        }
+        viewModelScope.launch {
+            cloudRepo.updateUserProfile(mapOf("photoUri" to cleanUri))
+                .onSuccess {
+                    showMessage("Profile photo updated.")
+                    delay(400L)
+                    _optimisticProfile.update { it.clearPatch(opId) }
+                }
+                .onFailure { err ->
+                    _optimisticProfile.update { it.clearPatch(opId) }
+                    SafeHerSecurityLogger.logInternalError("PROFILE", "Profile photo update failed", err)
+                    showMessage(SafeHerSecurityLogger.toPublicErrorMessage(err, "Could not update profile photo."))
+                }
+        }
+    }
+
+    fun validateAndSaveSafetyPin(pin: String): String? {
+        val check = SecurityInputValidator.validateSafetyPinStrength(pin)
+        if (check is ValidationResult.Invalid) {
+            return check.publicMessage
+        }
+        saveSafetyPin(pin)
+        return null
+    }
+
+    fun saveSafetyPin(pin: String) {
+        if (SecurityInputValidator.validateSafetyPinStrength(pin) is ValidationResult.Invalid) {
+            showMessage("Please choose a stronger 6-digit Safety PIN.")
+            return
+        }
+        viewModelScope.launch {
+            prefsStore.savePin(pin, enableLock = true)
+            pinBruteForceProtector.recordSuccess(currentUserId)
+            cloudRepo.updateUserProfile(mapOf("twoFactorEnabled" to true))
+            showMessage("6-digit Safety PIN enabled.")
+        }
+    }
+
+    /**
+     * Verifies the Safety PIN with two-layer brute-force protection, constant-time PBKDF2 matching,
+     * transparent legacy SHA-256 -> PBKDF2 migration, and uniform generic error responses.
+     * Returns null on success or a generic error message on failure/throttle/lockout.
+     */
+    fun verifySafetyPinWithThrottle(pin: String): String? {
+        when (val decision = pinBruteForceProtector.checkAllowed(currentUserId)) {
+            is ThrottleDecision.Blocked -> return decision.publicMessage
+            ThrottleDecision.Allowed -> Unit
+        }
+        val storedHash = securityPrefs.value.pinHash
+        val valid = prefsStore.verifyPin(pin, storedHash)
+        return if (valid) {
+            pinBruteForceProtector.recordSuccess(currentUserId)
+            viewModelScope.launch {
+                // Transparently upgrade any legacy SHA-256 hash to PBKDF2-HMAC-SHA256
+                prefsStore.verifyAndMigratePin(pin, storedHash)
+            }
+            null
+        } else {
+            pinBruteForceProtector.recordFailure(currentUserId).publicMessage
+        }
+    }
+
+    fun verifySafetyPin(pin: String): Boolean {
+        return verifySafetyPinWithThrottle(pin) == null
+    }
+
+    fun setPinLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setPinLockEnabled(enabled)
+            cloudRepo.updateUserProfile(mapOf("twoFactorEnabled" to enabled))
+        }
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setBiometricEnabled(enabled) }
+    }
+
+    fun setLanguage(lang: String) {
+        viewModelScope.launch {
+            prefsStore.setLanguage(lang)
+            voiceAssistant.applyLanguage(lang)
+            if (lang == "en" || lang == "hi") {
+                cloudRepo.updateUserProfile(mapOf("language" to lang))
+            }
+            val msg = when (lang) {
+                "hi" -> "भाषा हिन्दी चुनी गई"
+                "gu" -> "ભાષા ગુજરાતી પસંદ કરવામાં આવી"
+                else -> "Language set to English"
+            }
+            showMessage(msg)
+        }
+    }
+
+    fun setDarkModeEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setDarkModeEnabled(enabled) }
+    }
+
+    fun setHighContrastEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHighContrastEnabled(enabled) }
+    }
+
+    fun saveHomeWorkLocations(home: String, work: String) {
+        viewModelScope.launch {
+            prefsStore.setSavedPlaces(home, work)
+            showMessage("Home & Work safe destinations saved.")
+        }
+    }
+
+    fun toggleFavoriteRoute(destination: String) {
+        viewModelScope.launch {
+            val existed = securityPrefs.value.favoriteRoutes.contains(destination.trim())
+            prefsStore.toggleFavoriteRoute(destination)
+            showMessage(if (existed) "Removed from favorite routes." else "Saved '$destination' to favorites.")
+        }
+    }
+
+    fun downloadOfflineMapArea() {
+        viewModelScope.launch {
+            prefsStore.setOfflineMapCached(true)
+            logAlert(
+                category = "OFFLINE_MAP",
+                title = "Offline Safety Map Updated",
+                message = "City vector grid & all 8 nearby Safe Zone categories cached for zero-internet navigation.",
+                severity = "SUCCESS"
+            )
+            showMessage("Offline Safety Map & 8 Safe Zones cached locally.")
+        }
+    }
+
+    fun updateSmartNotificationPrefs(
+        nightTravel: Boolean,
+        weather: Boolean,
+        longStop: Boolean,
+        shareLocation: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsStore.updateSmartNotificationPrefs(nightTravel, weather, longStop, shareLocation)
+            showMessage("Smart notification & privacy settings updated.")
+        }
+    }
+
+    fun speakGuidance(text: String) {
+        voiceAssistant.speak(text, securityPrefs.value.language)
+    }
+
+    fun handleVoiceResult(spokenText: String, onNavigateToDestination: (String) -> Unit) {
+        val clean = spokenText.trim()
+        if (clean.isEmpty()) return
+        if (VoiceAndTtsAssistant.isDistressVoiceCommand(clean)) {
+            voiceAssistant.speak("Emergency SOS triggered via voice command. Alerting guardians now.", securityPrefs.value.language)
+            triggerSos(triggerType = "VOICE", silentMode = false)
+        } else {
+            val dest = clean
+                .removePrefix("navigate to ")
+                .removePrefix("go to ")
+                .removePrefix("take me to ")
+                .trim()
+                .ifBlank { clean }
+            val best = IndiaSafetyDirectory.buildRoutesForDestination(
+                destination = dest,
+                locale = securityPrefs.value.language
+            ).first()
+            selectRouteAndDestination(dest, best)
+            voiceAssistant.speak("Safest route found to $dest. Safety score ${best.safetyScore} out of 100.", securityPrefs.value.language)
+            onNavigateToDestination(dest)
+        }
+    }
+
+    fun setShakeSosEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setShakeSosEnabled(enabled)
+            hardwareMonitor.updateShakeListener(enabled)
+            cloudRepo.updateUserProfile(mapOf("shakeSosEnabled" to enabled))
+        }
+    }
+
+    fun setSilentSosDefault(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setSilentSosDefault(enabled)
+            cloudRepo.updateUserProfile(mapOf("silentSosDefault" to enabled))
+        }
+    }
+
+    fun setAutoAudioConsent(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoAudioConsent(enabled)
+            cloudRepo.updateUserProfile(mapOf("autoAudioRecord" to enabled))
+        }
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setNotificationsEnabled(enabled) }
+    }
+
+    fun setVoiceGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setVoiceGuardEnabled(enabled) }
+    }
+
+    fun markAllAlertsRead() {
+        viewModelScope.launch { dao.markAllAlertsRead() }
+    }
+
+    fun refreshLiveLocation() {
+        viewModelScope.launch {
+            val last = dao.getLastKnownLocation()
+            hardwareMonitor.refreshLocation(last?.latitude, last?.longitude, last?.locationLabel)
+            val hw = hardwareMonitor.status.value
+            dao.insertBreadcrumb(
+                LocationBreadcrumbEntity(
+                    latitude = hw.latitude,
+                    longitude = hw.longitude,
+                    accuracyMeters = 12f,
+                    locationLabel = hw.locationLabel,
+                    source = hw.gpsSource
+                )
+            )
+            showMessage("Location refreshed (${hw.gpsSource}).")
+        }
+    }
+
+    suspend fun clearAllLocalAndCloudAccountData(): Result<Unit> {
+        val cloudRes = cloudRepo.deleteAccountData()
+        dao.clearAllTablesInTransaction()
+        prefsStore.clearAll()
+        RenderedFragmentCache.shared.invalidateAll()
+        return cloudRes
+    }
+
+    private suspend fun logAlert(
+        category: String,
+        title: String,
+        message: String,
+        severity: String
+    ) {
+        dao.insertAlert(
+            SafetyAlertEntity(
+                category = category,
+                title = title,
+                message = message,
+                severity = severity
+            )
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        sosTimerJob?.cancel()
+        journeyTimerJob?.cancel()
+        hardwareMonitor.stopMonitoring()
+        meshController.stopMeshOperations()
+        voiceAssistant.shutdown()
+    }
+}

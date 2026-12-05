@@ -1,0 +1,6 @@
+{
+  "name": "SafeHer",
+  "description": "Offline-capable women's safety Android app with SOS mesh relay, Safe Route Navigator, Safe Journey tracking, AI safety monitoring, and encrypted Evidence Vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

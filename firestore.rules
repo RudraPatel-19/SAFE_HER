@@ -1,0 +1,423 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedIdentity() {
+      return isSignedIn() &&
+        (!('email' in request.auth.token) ||
+         request.auth.token.email == '' ||
+         request.auth.token.email_verified == true);
+    }
+
+    function isOwner(userId) {
+      return hasVerifiedIdentity() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasNoMarkup(val) {
+      return val is string &&
+        !val.matches('.*<[^>]*>.*') &&
+        !val.matches('.*(?i)javascript:.*') &&
+        !val.matches('.*(?i)vbscript:.*') &&
+        !val.matches('.*(?i)data:text/html.*');
+    }
+
+    function isValidEmailOrEmpty(val) {
+      return val is string && val.size() <= 120 &&
+        (val == '' || val.matches('^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,24}$'));
+    }
+
+    function isValidPhotoUri(val) {
+      return val is string && val.size() <= 500 &&
+        hasNoMarkup(val) &&
+        (val == '' || val.matches('^https://[^\\s<>"\']{4,492}$') || val.matches('^content://[^\\s<>"\']{4,490}$'));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data, expectedUid) {
+      return data.userId == expectedUid &&
+        hasNoMarkup(data.fullName) && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+        isValidEmailOrEmpty(data.email) &&
+        (!('phone' in data) || (hasNoMarkup(data.phone) && data.phone.size() <= 24)) &&
+        (!('dob' in data) || (hasNoMarkup(data.dob) && data.dob.size() <= 32)) &&
+        (!('address' in data) || (hasNoMarkup(data.address) && data.address.size() <= 200)) &&
+        (!('bloodGroup' in data) || (hasNoMarkup(data.bloodGroup) && data.bloodGroup.size() <= 16)) &&
+        (!('medicalNotes' in data) || (hasNoMarkup(data.medicalNotes) && data.medicalNotes.size() <= 300)) &&
+        (!('photoUri' in data) || isValidPhotoUri(data.photoUri)) &&
+        (!('language' in data) || (data.language is string && data.language in ['en', 'hi', 'gu'])) &&
+        (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool) &&
+        (!('volunteerMode' in data) || data.volunteerMode is bool) &&
+        (!('shakeSosEnabled' in data) || data.shakeSosEnabled is bool) &&
+        (!('silentSosDefault' in data) || data.silentSosDefault is bool) &&
+        (!('autoAudioRecord' in data) || data.autoAudioRecord is bool) &&
+        (!('trustedDevicesCount' in data) || (data.trustedDevicesCount is int && data.trustedDevicesCount >= 0 && data.trustedDevicesCount <= 20)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGuardian(data) {
+      return hasNoMarkup(data.name) && data.name.size() >= 1 && data.name.size() <= 80 &&
+        hasNoMarkup(data.phone) && data.phone.size() >= 3 && data.phone.size() <= 24 &&
+        hasNoMarkup(data.relation) && data.relation.size() >= 1 && data.relation.size() <= 40 &&
+        data.priority is int && data.priority >= 1 && data.priority <= 10 &&
+        data.verified is bool &&
+        data.liveShareEnabled is bool &&
+        data.inviteStatus is string && data.inviteStatus in ['INVITED', 'VERIFIED', 'PENDING'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIncident(data) {
+      return data.triggerType is string && data.triggerType in ['BUTTON', 'SHAKE', 'SILENT', 'JOURNEY_ESCALATION', 'VOICE', 'VOICE_DISTRESS', 'POWER_SHORTCUT', 'TEST_MODE'] &&
+        data.status is string && data.status in ['ACTIVE', 'RESOLVED', 'CANCELLED'] &&
+        data.silentMode is bool &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160 &&
+        data.deliveryStatus is string && data.deliveryStatus in ['QUEUED_OFFLINE', 'RELAYED_MESH', 'SYNCED_CLOUD', 'DELIVERED'] &&
+        data.meshHops is int && data.meshHops >= 0 && data.meshHops <= 50 &&
+        (!('aiSummary' in data) || (hasNoMarkup(data.aiSummary) && data.aiSummary.size() <= 1500)) &&
+        (!('audioEvidenceId' in data) || (data.audioEvidenceId is string && data.audioEvidenceId.size() <= 128)) &&
+        (!('notes' in data) || (hasNoMarkup(data.notes) && data.notes.size() <= 500)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidJourney(data) {
+      return hasNoMarkup(data.originLabel) && data.originLabel.size() >= 1 && data.originLabel.size() <= 120 &&
+        hasNoMarkup(data.destinationLabel) && data.destinationLabel.size() >= 1 && data.destinationLabel.size() <= 120 &&
+        data.routeType is string && data.routeType in ['SAFEST_LIT', 'BALANCED', 'MAIN_ROAD', 'SHORTEST', 'FASTEST'] &&
+        data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 600 &&
+        data.checkInMinutes is int && data.checkInMinutes >= 1 && data.checkInMinutes <= 120 &&
+        data.status is string && data.status in ['ACTIVE', 'COMPLETED', 'DELAYED', 'DEVIATED', 'ESCALATED'] &&
+        data.sharedWithGuardians is bool &&
+        data.autoSosEnabled is bool &&
+        data.missedCheckIns is int && data.missedCheckIns >= 0 && data.missedCheckIns <= 50 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEvidence(data) {
+      return data.mediaType is string && data.mediaType in ['AUDIO', 'PHOTO', 'VIDEO'] &&
+        hasNoMarkup(data.title) && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.encrypted is bool &&
+        data.checksum is string && data.checksum.size() >= 1 && data.checksum.size() <= 128 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160 &&
+        data.localFileName is string && data.localFileName.size() >= 1 && data.localFileName.size() <= 160 &&
+        data.localFileName.matches('^[a-zA-Z0-9._\\-]+$') &&
+        (!('incidentId' in data) || (data.incidentId is string && data.incidentId.size() <= 128)) &&
+        (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommunityReport(data, expectedAuthorUid) {
+      return data.authorUid == expectedAuthorUid &&
+        data.visibility == 'COMMUNITY' &&
+        data.anonymous is bool &&
+        hasNoMarkup(data.reporterLabel) && data.reporterLabel.size() >= 1 && data.reporterLabel.size() <= 60 &&
+        data.category is string && data.category in ['HARASSMENT', 'UNSAFE_LOCATION', 'POOR_LIGHTING', 'SUSPICIOUS_ACTIVITY', 'SAFE_HAVEN'] &&
+        data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH'] &&
+        hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 140 &&
+        data.mapX is number && data.mapX >= 0 && data.mapX <= 1 &&
+        data.mapY is number && data.mapY >= 0 && data.mapY <= 1 &&
+        hasNoMarkup(data.description) && data.description.size() >= 3 && data.description.size() <= 600 &&
+        data.hasEvidencePhoto is bool &&
+        data.status is string && data.status in ['OPEN', 'REVIEWED', 'RESOLVED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVolunteer(data, expectedUid) {
+      return data.userId == expectedUid &&
+        data.visibility == 'PUBLIC' &&
+        hasNoMarkup(data.displayName) && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        hasNoMarkup(data.areaLabel) && data.areaLabel.size() >= 1 && data.areaLabel.size() <= 120 &&
+        data.available is bool &&
+        data.radiusKm is int && data.radiusKm >= 1 && data.radiusKm <= 25 &&
+        hasNoMarkup(data.skills) && data.skills.size() >= 1 && data.skills.size() <= 160 &&
+        data.verificationStatus is string && data.verificationStatus in ['SELF_REGISTERED', 'COMMUNITY_VERIFIED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- 1. OWNER-PRIVATE USER PROFILE & SUBCOLLECTIONS ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'fullName', 'email', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'fullName', 'email', 'phone', 'dob', 'address', 'bloodGroup',
+          'medicalNotes', 'photoUri', 'language', 'twoFactorEnabled', 'volunteerMode',
+          'shakeSosEnabled', 'silentSosDefault', 'autoAudioRecord', 'trustedDevicesCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'email', 'phone', 'dob', 'address', 'bloodGroup',
+          'medicalNotes', 'photoUri', 'language', 'twoFactorEnabled', 'volunteerMode',
+          'shakeSosEnabled', 'silentSosDefault', 'autoAudioRecord', 'trustedDevicesCount',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 1a. Trusted Contacts & Guardians
+      match /guardians/{guardianId} {
+        allow get: if isOwner(userId) && isValidId(guardianId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(guardianId) &&
+          incoming().keys().hasAll([
+            'name', 'phone', 'relation', 'priority', 'verified', 'liveShareEnabled',
+            'inviteStatus', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'name', 'phone', 'relation', 'priority', 'verified', 'liveShareEnabled',
+            'inviteStatus', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidGuardian(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(guardianId) &&
+          isValidGuardian(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'relation', 'priority', 'verified', 'liveShareEnabled',
+            'inviteStatus', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(guardianId);
+      }
+
+      // 1b. SOS Incident History (Terminal State Locked once RESOLVED/CANCELLED)
+      match /incidents/{incidentId} {
+        allow get: if isOwner(userId) && isValidId(incidentId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(incidentId) &&
+          incoming().keys().hasAll([
+            'triggerType', 'status', 'silentMode', 'latitude', 'longitude',
+            'locationLabel', 'deliveryStatus', 'meshHops', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'triggerType', 'status', 'silentMode', 'latitude', 'longitude',
+            'locationLabel', 'deliveryStatus', 'meshHops', 'aiSummary',
+            'audioEvidenceId', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidIncident(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(incidentId) &&
+          isValidIncident(incoming()) &&
+          existing().status == 'ACTIVE' &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().triggerType == existing().triggerType && (
+            // Action: Update telemetry / AI summary / mesh relay progress
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatus', 'meshHops', 'aiSummary', 'audioEvidenceId', 'notes', 'latitude', 'longitude', 'locationLabel', 'updatedAt'
+            ]) ||
+            // Action: Resolve or Cancel SOS
+            (incoming().status in ['RESOLVED', 'CANCELLED'] &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryStatus', 'notes', 'aiSummary', 'updatedAt']))
+          );
+
+        allow delete: if isOwner(userId) && isValidId(incidentId);
+      }
+
+      // 1c. Safe Journeys (Terminal State Locked once COMPLETED)
+      match /journeys/{journeyId} {
+        allow get: if isOwner(userId) && isValidId(journeyId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(journeyId) &&
+          incoming().keys().hasAll([
+            'originLabel', 'destinationLabel', 'routeType', 'etaMinutes', 'checkInMinutes',
+            'status', 'sharedWithGuardians', 'autoSosEnabled', 'missedCheckIns',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'originLabel', 'destinationLabel', 'routeType', 'etaMinutes', 'checkInMinutes',
+            'status', 'sharedWithGuardians', 'autoSosEnabled', 'missedCheckIns',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidJourney(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(journeyId) &&
+          isValidJourney(incoming()) &&
+          existing().status != 'COMPLETED' &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'etaMinutes', 'missedCheckIns', 'sharedWithGuardians', 'autoSosEnabled', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(journeyId);
+      }
+
+      // 1d. Evidence Vault Cloud Metadata Backup
+      match /evidence/{evidenceId} {
+        allow get: if isOwner(userId) && isValidId(evidenceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(evidenceId) &&
+          incoming().keys().hasAll([
+            'mediaType', 'title', 'encrypted', 'checksum', 'latitude', 'longitude',
+            'locationLabel', 'localFileName', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'mediaType', 'title', 'encrypted', 'checksum', 'latitude', 'longitude',
+            'locationLabel', 'localFileName', 'incidentId', 'durationSec',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidEvidence(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(evidenceId) &&
+          isValidEvidence(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().checksum == existing().checksum &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'incidentId', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(evidenceId);
+      }
+
+      // 1e. Per-User Server-Enforced AI Usage Quota Ledger (30 req/day cap + 5s burst limit)
+      match /usage/{dayKey} {
+        allow get: if isOwner(userId) && dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+          dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+          incoming().keys().hasAll(['dayKey', 'aiRequestsCount', 'lastRequestAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['dayKey', 'aiRequestsCount', 'lastRequestAt', 'updatedAt']) &&
+          incoming().dayKey == dayKey &&
+          incoming().aiRequestsCount == 1 &&
+          isValidTimestamp(incoming().lastRequestAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow update: if isOwner(userId) &&
+          dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+          incoming().keys().hasOnly(['dayKey', 'aiRequestsCount', 'lastRequestAt', 'updatedAt']) &&
+          incoming().dayKey == existing().dayKey &&
+          incoming().aiRequestsCount is int &&
+          incoming().aiRequestsCount == existing().aiRequestsCount + 1 &&
+          incoming().aiRequestsCount <= 30 &&
+          isValidTimestamp(incoming().lastRequestAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          request.time >= existing().lastRequestAt + duration.value(5, 's');
+
+        // Users cannot delete their daily usage ledger to bypass AI rate limits
+        allow delete: if false;
+      }
+    }
+
+    // --- 2. COMMUNITY SAFETY REPORTS (Non-PII, Query-Enforced Visibility) ---
+    match /community_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) &&
+        (existing().visibility == 'COMMUNITY' || existing().authorUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (existing().visibility == 'COMMUNITY' || existing().authorUid == request.auth.uid);
+
+      allow create: if hasVerifiedIdentity() &&
+        isValidId(reportId) &&
+        incoming().keys().hasAll([
+          'authorUid', 'visibility', 'anonymous', 'reporterLabel', 'category',
+          'severity', 'locationLabel', 'mapX', 'mapY', 'description',
+          'hasEvidencePhoto', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'authorUid', 'visibility', 'anonymous', 'reporterLabel', 'category',
+          'severity', 'locationLabel', 'mapX', 'mapY', 'description',
+          'hasEvidencePhoto', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().status == 'OPEN' &&
+        isValidCommunityReport(incoming(), request.auth.uid);
+
+      allow update: if hasVerifiedIdentity() &&
+        isValidId(reportId) &&
+        existing().authorUid == request.auth.uid &&
+        existing().status != 'RESOLVED' &&
+        isValidCommunityReport(incoming(), request.auth.uid) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['description', 'severity', 'status', 'updatedAt']);
+
+      allow delete: if hasVerifiedIdentity() && isValidId(reportId) && existing().authorUid == request.auth.uid;
+    }
+
+    // --- 3. COMMUNITY VOLUNTEERS (Non-PII, Self-Managed Helper Profile) ---
+    match /volunteers/{volunteerId} {
+      allow get: if isSignedIn() && isValidId(volunteerId) &&
+        (existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid);
+
+      allow create: if isOwner(volunteerId) &&
+        isValidId(volunteerId) &&
+        incoming().keys().hasAll([
+          'userId', 'visibility', 'displayName', 'areaLabel', 'available',
+          'radiusKm', 'skills', 'verificationStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'visibility', 'displayName', 'areaLabel', 'available',
+          'radiusKm', 'skills', 'verificationStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().verificationStatus == 'SELF_REGISTERED' &&
+        isValidVolunteer(incoming(), volunteerId);
+
+      allow update: if isOwner(volunteerId) &&
+        isValidId(volunteerId) &&
+        isValidVolunteer(incoming(), volunteerId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().verificationStatus == existing().verificationStatus &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'areaLabel', 'available', 'radiusKm', 'skills', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(volunteerId) && isValidId(volunteerId);
+    }
+  }
+}

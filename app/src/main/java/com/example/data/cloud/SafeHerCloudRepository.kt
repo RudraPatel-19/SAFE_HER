@@ -1,0 +1,1050 @@
+package com.example.data.cloud
+
+import android.content.Context
+import com.example.R
+import com.example.core.AiQuotaExceededException
+import com.example.core.DependencyCircuitBreaker
+import com.example.core.SafeHerSecurityLogger
+import com.example.core.SecurityInputValidator
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.auth
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+data class GuardianBatchOp(
+    val existingId: String?,
+    val name: String,
+    val phone: String,
+    val relation: String,
+    val priority: Long,
+    val liveShareEnabled: Boolean = true
+)
+
+data class OfflineIncidentBatchItem(
+    val packetId: String,
+    val triggerType: String,
+    val silentMode: Boolean,
+    val latitude: Double,
+    val longitude: Double,
+    val locationLabel: String,
+    val deliveryStatus: String,
+    val meshHops: Long,
+    val notes: String?
+)
+
+data class OfflineEvidenceBatchItem(
+    val evidenceId: String,
+    val mediaType: String,
+    val title: String,
+    val checksum: String,
+    val latitude: Double,
+    val longitude: Double,
+    val locationLabel: String,
+    val localFileName: String,
+    val durationSec: Long,
+    val incidentId: String?
+)
+
+class SafeHerCloudRepository(
+    private val db: FirebaseFirestore,
+    val circuitBreaker: DependencyCircuitBreaker = DependencyCircuitBreaker(
+        dependencyName = "CloudFirestore",
+        failureThreshold = 4,
+        slowCallDurationMs = 6_000L,
+        callTimeoutMs = 10_000L,
+        openCooldownMs = 20_000L,
+        maxConcurrentCalls = 4,
+        halfOpenMaxProbes = 1
+    )
+) {
+
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+    val circuitHealth = circuitBreaker.health
+
+    companion object {
+        // Safely below Firestore's hard limit of 500 writes per WriteBatch
+        const val FIRESTORE_BATCH_CHUNK_SIZE = 450
+        const val MAX_DAILY_AI_REQUESTS_PER_USER = 30L
+        const val AI_BURST_COOLDOWN_MS = 5_000L
+    }
+
+    private fun currentUtcDayKey(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(Date())
+    }
+
+    /**
+     * Atomically enforces the server-validated per-user daily AI usage cap (30/day) and 5-second
+     * burst cooldown via Firestore rules on `/users/{uid}/usage/{YYYY-MM-DD}`.
+     */
+    suspend fun consumeDailyAiQuota(): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val dayKey = currentUtcDayKey()
+        val usageRef = db.collection("users").document(uid).collection("usage").document(dayKey)
+        return try {
+            executeGuarded {
+                db.runTransaction { tx ->
+                    val snap = tx.get(usageRef)
+                    val nowMs = System.currentTimeMillis()
+                    if (!snap.exists()) {
+                        tx.set(
+                            usageRef,
+                            mapOf(
+                                "dayKey" to dayKey,
+                                "aiRequestsCount" to 1L,
+                                "lastRequestAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        val currentCount = snap.getLong("aiRequestsCount") ?: 0L
+                        if (currentCount >= MAX_DAILY_AI_REQUESTS_PER_USER) {
+                            throw AiQuotaExceededException(
+                                "You have reached your daily limit of $MAX_DAILY_AI_REQUESTS_PER_USER AI safety checks. Offline safety heuristics remain available."
+                            )
+                        }
+                        val lastTs = snap.getTimestamp("lastRequestAt")
+                        if (lastTs != null && (nowMs - lastTs.toDate().time) < AI_BURST_COOLDOWN_MS) {
+                            throw AiQuotaExceededException(
+                                "Please wait a few seconds before running another AI safety check."
+                            )
+                        }
+                        tx.update(
+                            usageRef,
+                            mapOf(
+                                "aiRequestsCount" to (currentCount + 1L),
+                                "lastRequestAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    null
+                }.await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AiQuotaExceededException) {
+            SafeHerSecurityLogger.logEvent(
+                category = "AI_QUOTA",
+                message = "Per-user AI request quota enforced",
+                severity = "WARN"
+            )
+            Result.failure(e)
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, usageRef.path)
+            if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                Result.failure(
+                    AiQuotaExceededException(
+                        "AI safety request limit or cooldown reached. Please wait briefly and try again."
+                    )
+                )
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
+
+    private suspend fun <T> executeGuarded(block: suspend () -> T): T {
+        return circuitBreaker.execute(
+            operation = block,
+            countsAsFailure = { err ->
+                // Do not trip circuit on validation/permission client errors; only transient/network/timeout failures
+                if (err is IllegalArgumentException || err is IllegalStateException) {
+                    false
+                } else if (err is FirebaseFirestoreException) {
+                    err.code != FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                        err.code != FirebaseFirestoreException.Code.INVALID_ARGUMENT &&
+                        err.code != FirebaseFirestoreException.Code.NOT_FOUND
+                } else {
+                    true
+                }
+            }
+        )
+    }
+
+    private fun requireUserId(): String {
+        val user = auth.currentUser
+        val uid = user?.uid
+        if (uid.isNullOrBlank()) {
+            throw IllegalStateException("Authentication required before accessing cloud safety data.")
+        }
+        // Block writes/access from unverified email accounts (Google Sign-In always sets isEmailVerified = true)
+        if (!user.email.isNullOrBlank() && !user.isEmailVerified) {
+            throw IllegalStateException("Please verify your email address before continuing.")
+        }
+        return uid
+    }
+
+    private fun rejectMarkupOrUnsafeStrings(fields: Map<String, Any>, context: String) {
+        fields.forEach { (key, value) ->
+            if (value is String) {
+                if (SecurityInputValidator.containsHtmlOrScript(value)) {
+                    SecurityInputValidator.recordRejectedSubmission(context, key, "html_or_script_blocked_repo")
+                    throw IllegalArgumentException("Invalid characters detected in submitted fields.")
+                }
+                if (key == "photoUri" && value.isNotBlank()) {
+                    val res = SecurityInputValidator.validatePhotoUri(value, context)
+                    if (res is com.example.core.ValidationResult.Invalid) {
+                        throw IllegalArgumentException("Invalid profile photo address.")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun <T> Flow<T>.logFirestoreErrors(
+        uid: String,
+        op: OperationType,
+        path: String
+    ): Flow<T> = catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, op, path)
+        }
+        throw error
+    }
+
+    // --- 1. USER PROFILE ---
+    fun observeUserProfile(): Flow<UserProfile?> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            UserProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .logFirestoreErrors(uid, OperationType.GET, path)
+        )
+    }
+
+    suspend fun ensureUserProfile(
+        fullName: String,
+        email: String,
+        phone: String = "",
+        photoUri: String = ""
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "users/$uid"
+        return try {
+            val docRef = db.collection("users").document(uid)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val safeName = fullName.trim().ifBlank { "SafeHer Member" }.take(80)
+                val safeEmail = email.trim().take(120)
+                val payload = mapOf(
+                    "userId" to uid,
+                    "fullName" to safeName,
+                    "email" to safeEmail,
+                    "phone" to phone.trim().take(24),
+                    "dob" to "",
+                    "address" to "",
+                    "bloodGroup" to "",
+                    "medicalNotes" to "",
+                    "photoUri" to photoUri.take(500),
+                    "language" to "en",
+                    "twoFactorEnabled" to false,
+                    "volunteerMode" to false,
+                    "shakeSosEnabled" to true,
+                    "silentSosDefault" to false,
+                    "autoAudioRecord" to true,
+                    "trustedDevicesCount" to 1L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserProfile(fields: Map<String, Any>): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val sanitized = fields.toMutableMap().apply {
+                remove("userId")
+                remove("createdAt")
+                remove("id")
+            }
+            rejectMarkupOrUnsafeStrings(sanitized, "update_user_profile")
+            sanitized["updatedAt"] = FieldValue.serverTimestamp()
+            executeGuarded {
+                db.collection("users").document(uid).update(sanitized).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Deletes all user-owned subcollection documents, volunteer profile, and root user document
+     * using chunked Firestore WriteBatch commits (450 ops per batch) instead of N individual deletes.
+     */
+    suspend fun deleteAccountData(): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val userDoc = db.collection("users").document(uid)
+            val refsToDelete = mutableListOf<DocumentReference>()
+
+            listOf("guardians", "incidents", "journeys", "evidence").forEach { sub ->
+                val docs = executeGuarded { userDoc.collection(sub).get().await() }
+                docs.documents.forEach { refsToDelete.add(it.reference) }
+            }
+            val volunteerRef = db.collection("volunteers").document(uid)
+            if (executeGuarded { volunteerRef.get().await().exists() }) {
+                refsToDelete.add(volunteerRef)
+            }
+            refsToDelete.add(userDoc)
+
+            refsToDelete.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
+                executeGuarded {
+                    val batch = db.batch()
+                    chunk.forEach { ref -> batch.delete(ref) }
+                    batch.commit().await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 2. TRUSTED GUARDIANS ---
+    fun observeGuardians(): Flow<List<TrustedGuardian>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/guardians"
+        emitAll(
+            db.collection("users").document(uid).collection("guardians")
+                .orderBy("priority", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        TrustedGuardian::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun addGuardian(
+        name: String,
+        phone: String,
+        relation: String,
+        priority: Long,
+        liveShareEnabled: Boolean = true
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/guardians"
+        return try {
+            val uid = requireUserId()
+            val cleanName = name.trim().take(80)
+            val cleanPhone = phone.trim().take(24)
+            val cleanRelation = relation.trim().ifBlank { "Family" }.take(40)
+            require(cleanName.isNotEmpty() && cleanPhone.length >= 3) { "Guardian name and valid phone are required." }
+            val docRef = db.collection("users").document(uid).collection("guardians").document()
+            path = docRef.path
+            val payload = mapOf(
+                "name" to cleanName,
+                "phone" to cleanPhone,
+                "relation" to cleanRelation,
+                "priority" to priority.coerceIn(1L, 10L),
+                "verified" to false,
+                "liveShareEnabled" to liveShareEnabled,
+                "inviteStatus" to "INVITED",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            rejectMarkupOrUnsafeStrings(payload, "add_guardian")
+            executeGuarded { docRef.set(payload).await() }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically creates/updates multiple guardians in chunked Firestore WriteBatch commits
+     * instead of firing one network request per guardian card.
+     */
+    suspend fun saveGuardiansBatch(ops: List<GuardianBatchOp>): Result<List<String>> {
+        if (ops.isEmpty()) return Result.success(emptyList())
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/guardians"
+        return try {
+            val uid = requireUserId()
+            val col = db.collection("users").document(uid).collection("guardians")
+            path = col.path
+            val committedIds = mutableListOf<String>()
+
+            ops.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
+                executeGuarded {
+                    val batch = db.batch()
+                    chunk.forEach { op ->
+                        val cleanName = op.name.trim().take(80)
+                        val cleanPhone = op.phone.trim().take(24)
+                        val cleanRelation = op.relation.trim().ifBlank { "Family" }.take(40)
+                        require(cleanName.isNotEmpty() && cleanPhone.length >= 3) {
+                            "Guardian name and valid phone are required."
+                        }
+                        rejectMarkupOrUnsafeStrings(
+                            mapOf("name" to cleanName, "phone" to cleanPhone, "relation" to cleanRelation),
+                            "save_guardians_batch"
+                        )
+                        if (op.existingId.isNullOrBlank()) {
+                            val docRef = col.document()
+                            committedIds.add(docRef.id)
+                            batch.set(
+                                docRef,
+                                mapOf(
+                                    "name" to cleanName,
+                                    "phone" to cleanPhone,
+                                    "relation" to cleanRelation,
+                                    "priority" to op.priority.coerceIn(1L, 10L),
+                                    "verified" to false,
+                                    "liveShareEnabled" to op.liveShareEnabled,
+                                    "inviteStatus" to "INVITED",
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        } else {
+                            val docRef = col.document(op.existingId)
+                            committedIds.add(op.existingId)
+                            batch.update(
+                                docRef,
+                                mapOf(
+                                    "name" to cleanName,
+                                    "phone" to cleanPhone,
+                                    "relation" to cleanRelation,
+                                    "priority" to op.priority.coerceIn(1L, 10L),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                    batch.commit().await()
+                }
+            }
+            Result.success(committedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGuardian(guardianId: String, updates: Map<String, Any>): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/guardians/$guardianId"
+        return try {
+            val uid = requireUserId()
+            require(guardianId.isNotBlank())
+            val docRef = db.collection("users").document(uid).collection("guardians").document(guardianId)
+            path = docRef.path
+            val sanitized = updates.toMutableMap().apply {
+                remove("createdAt")
+                remove("id")
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            rejectMarkupOrUnsafeStrings(sanitized, "update_guardian")
+            executeGuarded { docRef.update(sanitized).await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGuardian(guardianId: String): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/guardians/$guardianId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("guardians").document(guardianId)
+            path = docRef.path
+            executeGuarded { docRef.delete().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 3. SOS INCIDENTS ---
+    fun observeIncidents(): Flow<List<SosIncident>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/incidents"
+        emitAll(
+            db.collection("users").document(uid).collection("incidents")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(50)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        SosIncident::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun createIncident(
+        triggerType: String,
+        silentMode: Boolean,
+        latitude: Double,
+        longitude: Double,
+        locationLabel: String,
+        deliveryStatus: String,
+        meshHops: Long,
+        aiSummary: String? = null,
+        notes: String? = null
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/incidents"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("incidents").document()
+            path = docRef.path
+            val payload = mutableMapOf<String, Any?>(
+                "triggerType" to triggerType,
+                "status" to "ACTIVE",
+                "silentMode" to silentMode,
+                "latitude" to latitude.coerceIn(-90.0, 90.0),
+                "longitude" to longitude.coerceIn(-180.0, 180.0),
+                "locationLabel" to locationLabel.trim().ifBlank { "Unknown Location" }.take(160),
+                "deliveryStatus" to deliveryStatus,
+                "meshHops" to meshHops.coerceIn(0L, 50L),
+                "aiSummary" to aiSummary?.take(1500),
+                "notes" to notes?.take(500),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            val cleanPayload = payload.mapValues { it.value!! }
+            rejectMarkupOrUnsafeStrings(cleanPayload, "create_incident")
+            executeGuarded { docRef.set(cleanPayload).await() }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Batches offline-queued SOS incidents into chunked Firestore WriteBatch commits (450 ops/chunk).
+     * Returns the list of [OfflineIncidentBatchItem.packetId]s successfully synced.
+     */
+    suspend fun batchCreateIncidents(items: List<OfflineIncidentBatchItem>): Result<List<String>> {
+        if (items.isEmpty()) return Result.success(emptyList())
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/incidents"
+        return try {
+            val uid = requireUserId()
+            val col = db.collection("users").document(uid).collection("incidents")
+            path = col.path
+            val syncedPacketIds = mutableListOf<String>()
+
+            items.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
+                executeGuarded {
+                    val batch = db.batch()
+                    chunk.forEach { item ->
+                        val docRef = col.document()
+                        val payload = mutableMapOf<String, Any?>(
+                            "triggerType" to item.triggerType,
+                            "status" to "ACTIVE",
+                            "silentMode" to item.silentMode,
+                            "latitude" to item.latitude.coerceIn(-90.0, 90.0),
+                            "longitude" to item.longitude.coerceIn(-180.0, 180.0),
+                            "locationLabel" to item.locationLabel.trim().ifBlank { "Unknown Location" }.take(160),
+                            "deliveryStatus" to item.deliveryStatus,
+                            "meshHops" to item.meshHops.coerceIn(0L, 50L),
+                            "notes" to item.notes?.take(500),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        batch.set(docRef, payload)
+                    }
+                    batch.commit().await()
+                }
+                syncedPacketIds.addAll(chunk.map { it.packetId })
+            }
+            Result.success(syncedPacketIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateActiveIncident(
+        incidentId: String,
+        deliveryStatus: String? = null,
+        meshHops: Long? = null,
+        aiSummary: String? = null,
+        audioEvidenceId: String? = null,
+        notes: String? = null
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/incidents/$incidentId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("incidents").document(incidentId)
+            path = docRef.path
+            val updates = mutableMapOf<String, Any?>(
+                "deliveryStatus" to deliveryStatus,
+                "meshHops" to meshHops?.coerceIn(0L, 50L),
+                "aiSummary" to aiSummary?.take(1500),
+                "audioEvidenceId" to audioEvidenceId?.take(128),
+                "notes" to notes?.take(500),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun closeIncident(
+        incidentId: String,
+        terminalStatus: String,
+        notes: String? = null,
+        aiSummary: String? = null
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/incidents/$incidentId"
+        return try {
+            val uid = requireUserId()
+            require(terminalStatus == "RESOLVED" || terminalStatus == "CANCELLED")
+            val docRef = db.collection("users").document(uid).collection("incidents").document(incidentId)
+            path = docRef.path
+            val updates = mutableMapOf<String, Any?>(
+                "status" to terminalStatus,
+                "deliveryStatus" to "DELIVERED",
+                "notes" to notes?.take(500),
+                "aiSummary" to aiSummary?.take(1500),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 4. SAFE JOURNEYS ---
+    fun observeJourneys(): Flow<List<SafeJourneyRecord>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/journeys"
+        emitAll(
+            db.collection("users").document(uid).collection("journeys")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        SafeJourneyRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun startJourney(
+        originLabel: String,
+        destinationLabel: String,
+        routeType: String,
+        etaMinutes: Long,
+        checkInMinutes: Long,
+        sharedWithGuardians: Boolean,
+        autoSosEnabled: Boolean
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/journeys"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("journeys").document()
+            path = docRef.path
+            val payload = mapOf(
+                "originLabel" to originLabel.trim().ifBlank { "Current Location" }.take(120),
+                "destinationLabel" to destinationLabel.trim().ifBlank { "Destination" }.take(120),
+                "routeType" to routeType,
+                "etaMinutes" to etaMinutes.coerceIn(1L, 600L),
+                "checkInMinutes" to checkInMinutes.coerceIn(1L, 120L),
+                "status" to "ACTIVE",
+                "sharedWithGuardians" to sharedWithGuardians,
+                "autoSosEnabled" to autoSosEnabled,
+                "missedCheckIns" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            rejectMarkupOrUnsafeStrings(payload, "start_journey")
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateJourney(
+        journeyId: String,
+        status: String,
+        missedCheckIns: Long? = null,
+        etaMinutes: Long? = null
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/journeys/$journeyId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("journeys").document(journeyId)
+            path = docRef.path
+            val updates = mutableMapOf<String, Any?>(
+                "status" to status,
+                "missedCheckIns" to missedCheckIns?.coerceIn(0L, 50L),
+                "etaMinutes" to etaMinutes?.coerceIn(1L, 600L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 5. EVIDENCE METADATA BACKUP ---
+    fun observeEvidenceCloud(): Flow<List<EvidenceMetadata>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/evidence"
+        emitAll(
+            db.collection("users").document(uid).collection("evidence")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(50)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        EvidenceMetadata::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun syncEvidenceMetadata(
+        mediaType: String,
+        title: String,
+        checksum: String,
+        latitude: Double,
+        longitude: Double,
+        locationLabel: String,
+        localFileName: String,
+        durationSec: Long = 0L,
+        incidentId: String? = null
+    ): Result<String> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/evidence"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("evidence").document()
+            path = docRef.path
+            val payload = mutableMapOf<String, Any?>(
+                "mediaType" to mediaType,
+                "title" to title.trim().ifBlank { "Captured Evidence" }.take(120),
+                "encrypted" to true,
+                "checksum" to checksum.take(128),
+                "latitude" to latitude.coerceIn(-90.0, 90.0),
+                "longitude" to longitude.coerceIn(-180.0, 180.0),
+                "locationLabel" to locationLabel.trim().ifBlank { "Recorded Location" }.take(160),
+                "localFileName" to localFileName.take(160),
+                "durationSec" to durationSec.coerceIn(0L, 86400L),
+                "incidentId" to incidentId?.take(128),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 6. COMMUNITY SAFETY REPORTS (Query-Enforced Visibility) ---
+    fun observeCommunityReports(): Flow<List<CommunityReport>> = flow {
+        val uid = requireUserId()
+        val path = "community_reports"
+        emitAll(
+            db.collection("community_reports")
+                .whereEqualTo("visibility", "COMMUNITY")
+                .limit(50)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        CommunityReport::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun submitCommunityReport(
+        anonymous: Boolean,
+        reporterLabel: String,
+        category: String,
+        severity: String,
+        locationLabel: String,
+        mapX: Double,
+        mapY: Double,
+        description: String,
+        hasEvidencePhoto: Boolean
+    ): Result<String> {
+        var path = "community_reports"
+        return try {
+            val uid = requireUserId()
+            val cleanDesc = description.trim().take(600)
+            require(cleanDesc.length >= 3 && !SecurityInputValidator.containsHtmlOrScript(cleanDesc)) {
+                "Please provide a valid plain-text description."
+            }
+            val cleanLoc = locationLabel.trim().ifBlank { "Marked Map Spot" }.take(140)
+            require(!SecurityInputValidator.containsHtmlOrScript(cleanLoc)) {
+                "Invalid characters in location label."
+            }
+            val docRef = db.collection("community_reports").document()
+            path = docRef.path
+            val payload = mapOf(
+                "authorUid" to uid,
+                "visibility" to "COMMUNITY",
+                "anonymous" to anonymous,
+                "reporterLabel" to if (anonymous) "Anonymous Member" else SecurityInputValidator.stripHtmlTags(reporterLabel).ifBlank { "SafeHer Member" }.take(60),
+                "category" to category,
+                "severity" to severity,
+                "locationLabel" to cleanLoc,
+                "mapX" to mapX.coerceIn(0.0, 1.0),
+                "mapY" to mapY.coerceIn(0.0, 1.0),
+                "description" to cleanDesc,
+                "hasEvidencePhoto" to hasEvidencePhoto,
+                "status" to "OPEN",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            executeGuarded { docRef.set(payload).await() }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Batches offline-queued evidence metadata uploads into chunked Firestore WriteBatch commits.
+     * Returns the list of [OfflineEvidenceBatchItem.evidenceId]s successfully synced.
+     */
+    suspend fun batchSyncEvidenceMetadata(items: List<OfflineEvidenceBatchItem>): Result<List<String>> {
+        if (items.isEmpty()) return Result.success(emptyList())
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/evidence"
+        return try {
+            val uid = requireUserId()
+            val col = db.collection("users").document(uid).collection("evidence")
+            path = col.path
+            val syncedIds = mutableListOf<String>()
+
+            items.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
+                executeGuarded {
+                    val batch = db.batch()
+                    chunk.forEach { ev ->
+                        val docRef = col.document()
+                        val payload = mutableMapOf<String, Any?>(
+                            "mediaType" to ev.mediaType,
+                            "title" to ev.title.trim().ifBlank { "Encrypted Evidence" }.take(120),
+                            "encrypted" to true,
+                            "checksum" to ev.checksum.take(128),
+                            "latitude" to ev.latitude.coerceIn(-90.0, 90.0),
+                            "longitude" to ev.longitude.coerceIn(-180.0, 180.0),
+                            "locationLabel" to ev.locationLabel.trim().ifBlank { "Captured Location" }.take(160),
+                            "localFileName" to ev.localFileName.take(160),
+                            "durationSec" to ev.durationSec.coerceIn(0L, 86400L),
+                            "incidentId" to ev.incidentId?.take(128),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        batch.set(docRef, payload)
+                    }
+                    batch.commit().await()
+                }
+                syncedIds.addAll(chunk.map { it.evidenceId })
+            }
+            Result.success(syncedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 7. COMMUNITY VOLUNTEERS (Query-Enforced Visibility) ---
+    fun observeVolunteers(): Flow<List<VolunteerProfile>> = flow {
+        val uid = requireUserId()
+        val path = "volunteers"
+        emitAll(
+            db.collection("volunteers")
+                .whereEqualTo("visibility", "PUBLIC")
+                .limit(40)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        VolunteerProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun upsertVolunteerProfile(
+        displayName: String,
+        areaLabel: String,
+        available: Boolean,
+        radiusKm: Long,
+        skills: String,
+        alsoUpdateUserVolunteerMode: Boolean = false
+    ): Result<Unit> {
+        var path = "volunteers/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("volunteers").document(uid)
+            val userRef = db.collection("users").document(uid)
+            path = docRef.path
+            val exists = executeGuarded { docRef.get().await().exists() }
+            val cleanName = displayName.trim().ifBlank { "SafeHer Helper" }.take(80)
+            val cleanArea = areaLabel.trim().ifBlank { "Gandhinagar Sector" }.take(120)
+            val cleanSkills = skills.trim().ifBlank { "First Response & Safe Escort" }.take(160)
+            rejectMarkupOrUnsafeStrings(
+                mapOf("displayName" to cleanName, "areaLabel" to cleanArea, "skills" to cleanSkills),
+                "upsert_volunteer"
+            )
+            executeGuarded {
+                val batch = db.batch()
+                if (exists) {
+                    batch.update(
+                        docRef,
+                        mapOf(
+                            "displayName" to cleanName,
+                            "areaLabel" to cleanArea,
+                            "available" to available,
+                            "radiusKm" to radiusKm.coerceIn(1L, 25L),
+                            "skills" to cleanSkills,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.set(
+                        docRef,
+                        mapOf(
+                            "userId" to uid,
+                            "visibility" to "PUBLIC",
+                            "displayName" to cleanName,
+                            "areaLabel" to cleanArea,
+                            "available" to available,
+                            "radiusKm" to radiusKm.coerceIn(1L, 25L),
+                            "skills" to cleanSkills,
+                            "verificationStatus" to "SELF_REGISTERED",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                if (alsoUpdateUserVolunteerMode) {
+                    batch.update(
+                        userRef,
+                        mapOf(
+                            "volunteerMode" to available,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+}

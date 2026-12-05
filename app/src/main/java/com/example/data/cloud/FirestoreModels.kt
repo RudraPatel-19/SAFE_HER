@@ -1,0 +1,150 @@
+package com.example.data.cloud
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val fullName: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val dob: String = "",
+    val address: String = "",
+    val bloodGroup: String = "",
+    val medicalNotes: String = "",
+    val photoUri: String = "",
+    val language: String = "en",
+    val twoFactorEnabled: Boolean = false,
+    val volunteerMode: Boolean = false,
+    val shakeSosEnabled: Boolean = true,
+    val silentSosDefault: Boolean = false,
+    val autoAudioRecord: Boolean = true,
+    val trustedDevicesCount: Long = 1L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TrustedGuardian(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val relation: String = "Family",
+    val priority: Long = 1L,
+    val verified: Boolean = false,
+    val liveShareEnabled: Boolean = true,
+    val inviteStatus: String = "INVITED",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SosIncident(
+    @DocumentId val id: String = "",
+    val triggerType: String = "BUTTON",
+    val status: String = "ACTIVE",
+    val silentMode: Boolean = false,
+    val latitude: Double = 23.2156,
+    val longitude: Double = 72.6369,
+    val locationLabel: String = "Current Location",
+    val deliveryStatus: String = "SYNCED_CLOUD",
+    val meshHops: Long = 0L,
+    val aiSummary: String = "",
+    val audioEvidenceId: String = "",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SafeJourneyRecord(
+    @DocumentId val id: String = "",
+    val originLabel: String = "",
+    val destinationLabel: String = "",
+    val routeType: String = "SAFEST_LIT",
+    val etaMinutes: Long = 20L,
+    val checkInMinutes: Long = 5L,
+    val status: String = "ACTIVE",
+    val sharedWithGuardians: Boolean = true,
+    val autoSosEnabled: Boolean = true,
+    val missedCheckIns: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val safetyScore: Int
+        get() {
+            val base = when (routeType) {
+                "SAFEST_LIT" -> 92
+                "BALANCED" -> 86
+                "SHORTEST" -> 79
+                "FASTEST" -> 76
+                else -> 88
+            }
+            return (base - (missedCheckIns.toInt() * 6)).coerceIn(50, 98)
+        }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class EvidenceMetadata(
+    @DocumentId val id: String = "",
+    val mediaType: String = "AUDIO",
+    val title: String = "",
+    val encrypted: Boolean = true,
+    val checksum: String = "",
+    val latitude: Double = 23.2156,
+    val longitude: Double = 72.6369,
+    val locationLabel: String = "",
+    val localFileName: String = "",
+    val incidentId: String = "",
+    val durationSec: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CommunityReport(
+    @DocumentId val id: String = "",
+    val authorUid: String = "",
+    val visibility: String = "COMMUNITY",
+    val anonymous: Boolean = false,
+    val reporterLabel: String = "SafeHer Member",
+    val category: String = "UNSAFE_LOCATION",
+    val severity: String = "MEDIUM",
+    val locationLabel: String = "",
+    val mapX: Double = 0.5,
+    val mapY: Double = 0.5,
+    val description: String = "",
+    val hasEvidencePhoto: Boolean = false,
+    val status: String = "OPEN",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class VolunteerProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val visibility: String = "PUBLIC",
+    val displayName: String = "",
+    val areaLabel: String = "",
+    val available: Boolean = true,
+    val radiusKm: Long = 5L,
+    val skills: String = "First Response & Safe Escort",
+    val verificationStatus: String = "SELF_REGISTERED",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

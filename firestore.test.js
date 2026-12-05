@@ -1,0 +1,365 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_safeher_01";
+const BOB_UID = "bob_other_02";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+const pastTime = (offsetMs = 5000) => new Date(Date.now() - offsetMs);
+const futureTime = () => new Date(Date.now() + 120000);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated users are denied across all collections", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauth.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    unauth.collection("community_reports").where("visibility", "==", "COMMUNITY").get()
+  );
+  await assertFails(
+    unauth.collection("volunteers").where("visibility", "==", "PUBLIC").get()
+  );
+});
+
+test("UserProfile: owner create/update works; cross-user PII read & shadow fields fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Riya Sharma",
+      email: "riya@example.com",
+      phone: "+91 98765 43210",
+      language: "en",
+      twoFactorEnabled: false,
+      volunteerMode: false,
+      shakeSosEnabled: true,
+      silentSosDefault: false,
+      autoAudioRecord: true,
+      trustedDevicesCount: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Partial update succeeds while preserving createdAt
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fullName: "Riya S.",
+      twoFactorEnabled: true,
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Cross-user PII read/update fails
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      fullName: "Hijacked",
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Shadow field injection fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Immutable createdAt change fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      createdAt: pastTime(100),
+      updatedAt: pastTime(100),
+    })
+  );
+
+  // Future timestamp fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fullName: "Future Time",
+      updatedAt: futureTime(),
+    })
+  );
+});
+
+test("Guardians subcollection: owner CRUD succeeds; cross-user denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(5000);
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("guardians")
+      .doc("g_1")
+      .set({
+        name: "Meera Sharma",
+        phone: "+91 98250 11223",
+        relation: "Mother",
+        priority: 1,
+        verified: false,
+        liveShareEnabled: true,
+        inviteStatus: "INVITED",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("guardians").get()
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("guardians")
+      .doc("g_1")
+      .update({
+        verified: true,
+        inviteStatus: "VERIFIED",
+        updatedAt: pastTime(1000),
+      })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("guardians").get()
+  );
+});
+
+test("SOS Incidents: terminal state locking prevents modifying RESOLVED incidents", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = pastTime(8000);
+  const incRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("incidents")
+    .doc("inc_1");
+
+  await assertSucceeds(
+    incRef.set({
+      triggerType: "BUTTON",
+      status: "ACTIVE",
+      silentMode: false,
+      latitude: 23.2156,
+      longitude: 72.6369,
+      locationLabel: "Sector 7, Gandhinagar",
+      deliveryStatus: "RELAYED_MESH",
+      meshHops: 2,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Active telemetry update allowed
+  await assertSucceeds(
+    incRef.update({
+      deliveryStatus: "SYNCED_CLOUD",
+      meshHops: 3,
+      aiSummary: "User triggered SOS near Sector 7. Mesh relayed via 3 peers.",
+      updatedAt: pastTime(2000),
+    })
+  );
+
+  // Transition to RESOLVED allowed
+  await assertSucceeds(
+    incRef.update({
+      status: "RESOLVED",
+      deliveryStatus: "DELIVERED",
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Modifying a RESOLVED incident is blocked (Terminal State Lock)
+  await assertFails(
+    incRef.update({
+      status: "ACTIVE",
+      updatedAt: pastTime(500),
+    })
+  );
+});
+
+test("Safe Journeys & Evidence Vault: owner-only and schema-validated", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(6000);
+
+  const journeyRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("journeys")
+    .doc("j_1");
+
+  await assertSucceeds(
+    journeyRef.set({
+      originLabel: "Sector 7",
+      destinationLabel: "Infocity Metro",
+      routeType: "SAFEST_LIT",
+      etaMinutes: 18,
+      checkInMinutes: 5,
+      status: "ACTIVE",
+      sharedWithGuardians: true,
+      autoSosEnabled: true,
+      missedCheckIns: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    journeyRef.update({
+      status: "COMPLETED",
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Completed journey is locked
+  await assertFails(
+    journeyRef.update({
+      status: "ACTIVE",
+      updatedAt: pastTime(500),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("evidence")
+      .doc("ev_1")
+      .set({
+        mediaType: "AUDIO",
+        title: "SOS Audio Capture",
+        encrypted: true,
+        checksum: "a1b2c3d4",
+        latitude: 23.2156,
+        longitude: 72.6369,
+        locationLabel: "Sector 7",
+        localFileName: "sos_01.enc",
+        durationSec: 32,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("evidence").doc("ev_1").get()
+  );
+});
+
+test("Community Reports & Volunteers: filtered queries succeed, unfiltered fail, privilege escalation denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(6000);
+
+  await assertSucceeds(
+    aliceDb.collection("community_reports").doc("rep_1").set({
+      authorUid: ALICE_UID,
+      visibility: "COMMUNITY",
+      anonymous: true,
+      reporterLabel: "Anonymous Member",
+      category: "POOR_LIGHTING",
+      severity: "HIGH",
+      locationLabel: "Underpass near GH-4",
+      mapX: 0.55,
+      mapY: 0.62,
+      description: "Streetlights are completely off after 8 PM.",
+      hasEvidencePhoto: false,
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Filtered query matches rule
+  await assertSucceeds(
+    bobDb.collection("community_reports").where("visibility", "==", "COMMUNITY").get()
+  );
+
+  // Unfiltered query is rejected (Query Trust Test)
+  await assertFails(bobDb.collection("community_reports").get());
+
+  // Non-author cannot mutate Alice's report
+  await assertFails(
+    bobDb.collection("community_reports").doc("rep_1").update({
+      status: "RESOLVED",
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Volunteer cannot self-assign COMMUNITY_VERIFIED
+  await assertFails(
+    aliceDb.collection("volunteers").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      visibility: "PUBLIC",
+      displayName: "Riya",
+      areaLabel: "Sector 7",
+      available: true,
+      radiusKm: 5,
+      skills: "First Aid",
+      verificationStatus: "COMMUNITY_VERIFIED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid SELF_REGISTERED volunteer creation succeeds
+  await assertSucceeds(
+    aliceDb.collection("volunteers").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      visibility: "PUBLIC",
+      displayName: "Riya",
+      areaLabel: "Sector 7",
+      available: true,
+      radiusKm: 5,
+      skills: "First Aid",
+      verificationStatus: "SELF_REGISTERED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("volunteers").where("visibility", "==", "PUBLIC").get()
+  );
+  await assertFails(bobDb.collection("volunteers").get());
+});
