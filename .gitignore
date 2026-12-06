@@ -1,27 +1,72 @@
+# Built application files
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Files for the ART/Dalvik VM
+*.class
+
+# Generated & build outputs
+bin/
+gen/
+out/
+/build/
+app/build/
+**/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
 *.iml
-.gradle
-.kotlin
+
+# Local configuration (SDK paths & machine-specific settings)
+local.properties
 /local.properties
+
+# Android Studio / IntelliJ IDEA local state
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/tasks.xml
+/.idea/gradle.xml
+*.hprof
+
+# OS-generated files
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
+Thumbs.db
+
+# Environment variables & secrets (never commit real secrets)
 .env
 .env.*
 !.env.example
+
+# Signing keystores & private certificates
 *.jks
 *.keystore
 *.pem
 *.p12
+debug.keystore
+my-upload-key.jks
+
+# Service account & admin credentials
 service-account*.json
 *firebase-adminsdk*.json
-debug.keystore
+
+# NOTE for open-source forks:
+# `app/google-services.json` is kept in this workspace so AI Studio's incremental build
+# succeeds out of the box. Firebase Android API keys are client identifiers, NOT admin
+# secrets, and must be restricted by package name + SHA-1 in Google Cloud Console.
+# For private/production forks, uncomment the line below and supply your own config:
+# app/google-services.json
+
+# Logs
 *-debug.log
+*.log

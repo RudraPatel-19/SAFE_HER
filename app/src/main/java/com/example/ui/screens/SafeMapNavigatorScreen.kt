@@ -66,7 +66,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TurnRight
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material.icons.outlined.Notifications
@@ -105,6 +105,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -179,6 +180,7 @@ fun SafeMapNavigatorScreen(
     onSimulateDeviation: (Boolean) -> Unit,
     onEmergencyReroute: () -> Unit,
     onCompleteJourney: () -> Unit,
+    onCancelJourney: () -> Unit = {},
     onSubmitJourneyFeedback: (Int, String) -> Unit = { _, _ -> },
     onToggleFavoriteRoute: (String) -> Unit = {},
     onDownloadOfflineMap: () -> Unit = {},
@@ -212,6 +214,7 @@ fun SafeMapNavigatorScreen(
     var droppedPin by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var selectedSafeZoneFilter by remember { mutableStateOf("ALL") }
     var showFeedbackDialog by remember { mutableStateOf(false) }
+    var showCancelJourneyDialog by remember { mutableStateOf(false) }
     var showLocationHistoryDialog by remember { mutableStateOf(false) }
     val trailTimeFmt = remember { SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.getDefault()) }
 
@@ -230,7 +233,7 @@ fun SafeMapNavigatorScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LavenderCanvas)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         SafeHerSoftBackdrop()
         LazyColumn(
@@ -255,12 +258,12 @@ fun SafeMapNavigatorScreen(
                         Text(
                             text = if (isHindi) "यात्रा जारी है" else "Journey In Progress",
                             style = MaterialTheme.typography.headlineSmall,
-                            color = MidnightIndigo
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "Real-time route & guardian monitoring",
                             style = MaterialTheme.typography.bodySmall,
-                            color = SlateLavender
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Surface(
@@ -402,8 +405,8 @@ fun SafeMapNavigatorScreen(
                         // Floating Left Live Tracking Mini-Card (Image 8 signature overlay)
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = CardWhite.copy(alpha = 0.95f),
-                            border = BorderStroke(1.dp, CardBorderLavender),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             shadowElevation = 3.dp,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -419,14 +422,14 @@ fun SafeMapNavigatorScreen(
                                             .background(SafeEmerald)
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Live Tracking", style = MaterialTheme.typography.labelLarge, color = MidnightIndigo)
+                                    Text("Live Tracking", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                Text("Current Location", style = MaterialTheme.typography.labelSmall, color = SlateLavender)
+                                Text("Current Location", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     text = hardware.locationLabel,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MidnightIndigo,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -442,7 +445,7 @@ fun SafeMapNavigatorScreen(
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(50)),
                                     color = if (activeJourney.routeDeviated) SosCrimson else RoyalViolet,
-                                    trackColor = LavenderSurfaceTint
+                                    trackColor = MaterialTheme.colorScheme.primaryContainer
                                 )
                             }
                         }
@@ -475,13 +478,13 @@ fun SafeMapNavigatorScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.Groups, null, tint = RoyalViolet, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Watching You", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                                Text("Watching You", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val shown = guardians.take(3)
                                 if (shown.isEmpty()) {
-                                    Text("No guardians yet", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                    Text("No guardians yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 } else {
                                     shown.forEach { g ->
                                         GuardianInitialDot(g.name)
@@ -498,8 +501,8 @@ fun SafeMapNavigatorScreen(
                             Surface(
                                 onClick = onOpenGuardians,
                                 shape = RoundedCornerShape(50),
-                                color = LavenderMist,
-                                border = BorderStroke(1.dp, CardBorderLavender),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -519,7 +522,7 @@ fun SafeMapNavigatorScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.VerifiedUser, null, tint = RoyalViolet, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Route Safety", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                                Text("Route Safety", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(
@@ -528,7 +531,7 @@ fun SafeMapNavigatorScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("Status", style = MaterialTheme.typography.labelSmall, color = SlateLavender)
+                                    Text("Status", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(
                                         text = if (activeJourney.routeDeviated) "Deviated" else "Safe Route",
                                         style = MaterialTheme.typography.titleSmall,
@@ -544,7 +547,7 @@ fun SafeMapNavigatorScreen(
                             Text(
                                 text = "${communityReports.size} community alert(s)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateLavender
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -581,15 +584,15 @@ fun SafeMapNavigatorScreen(
                         icon = Icons.Filled.Navigation,
                         label = "Reroute\nPolice",
                         iconTint = RoyalViolet,
-                        iconBg = LavenderSurfaceTint,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.weight(1f),
                         onClick = onEmergencyReroute
                     )
                     JourneyActionTile(
                         icon = Icons.Filled.Stop,
-                        label = "End\nJourney",
-                        iconTint = SosCrimson,
-                        iconBg = SosCrimsonSoft,
+                        label = "Arrived\nSafely",
+                        iconTint = SafeEmerald,
+                        iconBg = SafeEmeraldSoft,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("map_arrived_safely_button"),
@@ -599,6 +602,20 @@ fun SafeMapNavigatorScreen(
                         }
                     )
                 }
+            }
+
+            item {
+                SafeHerOutlinedButton(
+                    text = "Cancel Active Journey",
+                    onClick = { showCancelJourneyDialog = true },
+                    borderColor = SosCrimson.copy(alpha = 0.45f),
+                    contentColor = SosCrimson,
+                    modifier = Modifier
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("map_cancel_journey_button")
+                )
             }
 
             // Turn-by-Turn Voice-Guided Navigation & Pause / Recalculate Card
@@ -620,7 +637,7 @@ fun SafeMapNavigatorScreen(
                                     Text(
                                         text = "Turn-by-Turn Guidance (${activeJourney.currentStepIndex + 1}/${steps.size.coerceAtLeast(1)})",
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = MidnightIndigo
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = if (activeJourney.paused) "Journey Paused" else "Voice guidance ready",
@@ -633,10 +650,10 @@ fun SafeMapNavigatorScreen(
                                 onClick = { onSpeakGuidance(currentStepText) },
                                 modifier = Modifier.testTag("map_tts_speak_step_button")
                             ) {
-                                Icon(Icons.Filled.VolumeUp, contentDescription = "Speak turn instruction", tint = RoyalViolet)
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Speak turn instruction", tint = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        Text(currentStepText, style = MaterialTheme.typography.bodyMedium, color = MidnightIndigo)
+                        Text(currentStepText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -697,8 +714,8 @@ fun SafeMapNavigatorScreen(
                         SafeHerOutlinedButton(
                             text = "Test Deviation",
                             icon = Icons.Filled.Warning,
-                            borderColor = CardBorderLavender,
-                            contentColor = SlateLavender,
+                            borderColor = MaterialTheme.colorScheme.outline,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             iconTint = AmberWarn,
                             onClick = { onSimulateDeviation(true) },
                             modifier = Modifier.weight(1f)
@@ -706,8 +723,8 @@ fun SafeMapNavigatorScreen(
                         SafeHerOutlinedButton(
                             text = "Test Long-Stop",
                             icon = Icons.Filled.Pause,
-                            borderColor = CardBorderLavender,
-                            contentColor = SlateLavender,
+                            borderColor = MaterialTheme.colorScheme.outline,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             iconTint = RoyalViolet,
                             onClick = onTriggerLongStop,
                             modifier = Modifier.weight(1f)
@@ -731,13 +748,13 @@ fun SafeMapNavigatorScreen(
                         Text(
                             text = if (isHindi) "सुरक्षित यात्रा शुरू करें" else "Start Safe Journey",
                             style = MaterialTheme.typography.headlineMedium,
-                            color = MidnightIndigo
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = "Travel confidently with real-time protection.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = SlateLavender
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     SafeHerIconSquareButton(
@@ -813,7 +830,7 @@ fun SafeMapNavigatorScreen(
                                         onSelectRoute(dest, first)
                                     },
                                     shape = RoundedCornerShape(50),
-                                    color = if (isSelected) RoyalViolet else LavenderSurfaceTint
+                                    color = if (isSelected) RoyalViolet else MaterialTheme.colorScheme.primaryContainer
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -829,7 +846,7 @@ fun SafeMapNavigatorScreen(
                                         Text(
                                             text = dest,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (isSelected) Color.White else MidnightIndigo
+                                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -846,11 +863,11 @@ fun SafeMapNavigatorScreen(
                             LavenderIconBadge(Icons.Filled.MyLocation, sizeDp = 36, cornerRadiusDp = 10)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("Current Location", style = MaterialTheme.typography.labelSmall, color = SlateLavender)
+                                Text("Current Location", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     text = hardware.locationLabel,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MidnightIndigo,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -871,7 +888,7 @@ fun SafeMapNavigatorScreen(
                         }
 
                         HorizontalDivider(
-                            color = CardBorderLavender,
+                            color = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.padding(vertical = 8.dp)
                         )
 
@@ -883,11 +900,11 @@ fun SafeMapNavigatorScreen(
                             LavenderIconBadge(Icons.Filled.LocationOn, sizeDp = 36, cornerRadiusDp = 10)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("Destination", style = MaterialTheme.typography.labelSmall, color = SlateLavender)
+                                Text("Destination", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     text = destinationQuery.ifBlank { "Infocity Metro Station" },
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MidnightIndigo,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -895,7 +912,7 @@ fun SafeMapNavigatorScreen(
                             Text(
                                 text = "${selectedRoute.distanceKm} km • ${selectedRoute.etaMinutes} min",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateLavender
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -909,7 +926,7 @@ fun SafeMapNavigatorScreen(
                         Text(
                             text = if (isHindi) "अपना मार्ग चुनें" else "Choose Your Route",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MidnightIndigo
+                            color = MaterialTheme.colorScheme.onSurface
                         )
 
                         routeOptions.forEach { option ->
@@ -927,10 +944,10 @@ fun SafeMapNavigatorScreen(
                                     onSelectRoute(destinationQuery.ifBlank { "Infocity Metro Station" }, option)
                                 },
                                 shape = RoundedCornerShape(16.dp),
-                                color = if (isSelected) LavenderMist else CardWhite,
+                                color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
                                     width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) RoyalViolet else CardBorderLavender
+                                    color = if (isSelected) RoyalViolet else MaterialTheme.colorScheme.outline
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -943,7 +960,7 @@ fun SafeMapNavigatorScreen(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                                         ) {
                                             if (option.nightRecommended) {
-                                                StatusPill("Night Safe", LavenderSurfaceTint, RoyalViolet, icon = Icons.Filled.NightsStay)
+                                                StatusPill("Night Safe", MaterialTheme.colorScheme.primaryContainer, RoyalViolet, icon = Icons.Filled.NightsStay)
                                             }
                                             if (isRecommended) {
                                                 StatusPill("AI Safest", RoyalViolet, Color.White)
@@ -955,7 +972,7 @@ fun SafeMapNavigatorScreen(
                                         LavenderIconBadge(
                                             icon = icon,
                                             tint = if (isSelected) Color.White else RoyalViolet,
-                                            containerColor = if (isSelected) RoyalViolet else LavenderSurfaceTint,
+                                            containerColor = if (isSelected) RoyalViolet else MaterialTheme.colorScheme.primaryContainer,
                                             sizeDp = 40
                                         )
                                         Spacer(Modifier.width(12.dp))
@@ -967,21 +984,21 @@ fun SafeMapNavigatorScreen(
                                                     else -> option.titleEn
                                                 },
                                                 style = MaterialTheme.typography.titleSmall,
-                                                color = MidnightIndigo
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
                                                 text = "${option.etaMinutes} min • ${option.distanceKm} km • AI ${option.aiConfidenceScore}%",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = SlateLavender
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Text(
                                                 text = option.lightingLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (isRecommended) SafeEmerald else SlateLavender
+                                                color = if (isRecommended) SafeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
-                                            Text("Safety", style = MaterialTheme.typography.labelSmall, color = SlateLavender)
+                                            Text("Safety", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text(
                                                 text = "${option.safetyScore}/100",
                                                 style = MaterialTheme.typography.titleMedium,
@@ -1002,27 +1019,27 @@ fun SafeMapNavigatorScreen(
                                     // Explainable AI Risk Factor Breakdown for Selected Route
                                     if (isSelected) {
                                         Spacer(Modifier.height(10.dp))
-                                        HorizontalDivider(color = CardBorderLavender)
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                                         Spacer(Modifier.height(8.dp))
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            StatusPill("Light ${option.streetLightingScore}%", CardWhite, MidnightIndigo)
-                                            StatusPill("Crowd ${option.crowdScore}%", CardWhite, MidnightIndigo)
-                                            StatusPill("Traffic ${option.trafficScore}%", CardWhite, MidnightIndigo)
+                                            StatusPill("Light ${option.streetLightingScore}%", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
+                                            StatusPill("Crowd ${option.crowdScore}%", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
+                                            StatusPill("Traffic ${option.trafficScore}%", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
                                         }
                                         Spacer(Modifier.height(6.dp))
                                         Text(
                                             text = "Weather: ${option.weatherRiskLabel} • Road: ${option.roadConditionLabel} • ${option.nearbyPoliceCount} Police • ${option.nearbyHospitalCount} Hospital(s)",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = SlateLavender
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = option.riskExplanation,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MidnightIndigo
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -1041,7 +1058,7 @@ fun SafeMapNavigatorScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Route Preview", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                            Text("Route Preview", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 MapChipToggle("Lit Corridors", showLitOverlay) { showLitOverlay = !showLitOverlay }
                                 MapChipToggle("Hotspots", showHotspots) { showHotspots = !showHotspots }
@@ -1054,7 +1071,7 @@ fun SafeMapNavigatorScreen(
                                 .fillMaxWidth()
                                 .height(220.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .border(1.dp, CardBorderLavender, RoundedCornerShape(16.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                                 .pointerInput(Unit) {
                                     detectTapGestures { offset ->
                                         val nx = (offset.x / size.width).coerceIn(0.05f, 0.95f)
@@ -1089,7 +1106,7 @@ fun SafeMapNavigatorScreen(
                                 )
                             }
                             Surface(
-                                color = CardWhite.copy(alpha = 0.93f),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.93f),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -1098,7 +1115,7 @@ fun SafeMapNavigatorScreen(
                                 Text(
                                     text = "Tap map anywhere to report a spot",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SlateLavender,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -1107,7 +1124,7 @@ fun SafeMapNavigatorScreen(
                         droppedPin?.let { (px, py) ->
                             Spacer(Modifier.height(10.dp))
                             Surface(
-                                color = LavenderMist,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth()
@@ -1118,12 +1135,12 @@ fun SafeMapNavigatorScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "Pinned (${String.format("%.2f", px)}, ${String.format("%.2f", py)})",
+                                        text = "Pinned (${String.format(Locale.US, "%.2f", px)}, ${String.format(Locale.US, "%.2f", py)})",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MidnightIndigo
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Row {
-                                        TextButton(onClick = { droppedPin = null }) { Text("Clear", color = SlateLavender) }
+                                        TextButton(onClick = { droppedPin = null }) { Text("Clear", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                                         Button(
                                             onClick = {
                                                 onQuickDropReport(px, py)
@@ -1142,10 +1159,10 @@ fun SafeMapNavigatorScreen(
                         }
 
                         Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = CardBorderLavender)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                         Spacer(Modifier.height(12.dp))
 
-                        Text("Journey Protection", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                        Text("Journey Protection", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
@@ -1153,7 +1170,7 @@ fun SafeMapNavigatorScreen(
                                 onCheckedChange = { shareWithGuardians = it },
                                 colors = CheckboxDefaults.colors(checkedColor = RoyalViolet)
                             )
-                            Text("Live Tracking & Guardian Monitoring", style = MaterialTheme.typography.bodySmall, color = MidnightIndigo)
+                            Text("Live Tracking & Guardian Monitoring", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
@@ -1161,7 +1178,7 @@ fun SafeMapNavigatorScreen(
                                 onCheckedChange = { autoSosEscalation = it },
                                 colors = CheckboxDefaults.colors(checkedColor = RoyalViolet)
                             )
-                            Text("Route Deviation & Auto-SOS Escalation", style = MaterialTheme.typography.bodySmall, color = MidnightIndigo)
+                            Text("Route Deviation & Auto-SOS Escalation", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1178,10 +1195,10 @@ fun SafeMapNavigatorScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Journey Shared With", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                            Text("Journey Shared With", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                             Spacer(Modifier.height(8.dp))
                             if (guardians.isEmpty()) {
-                                Text("Add guardians to share live ETA", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                Text("Add guardians to share live ETA", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     guardians.take(3).forEach { g ->
@@ -1192,7 +1209,7 @@ fun SafeMapNavigatorScreen(
                                             modifier = Modifier
                                                 .size(38.dp)
                                                 .clip(CircleShape)
-                                                .background(LavenderSurfaceTint),
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text("+${guardians.size - 3}", style = MaterialTheme.typography.labelSmall, color = RoyalViolet)
@@ -1264,12 +1281,12 @@ fun SafeMapNavigatorScreen(
                         Text(
                             text = if (isHindi) "सुरक्षित स्थान खोजें (ऑफ़लाइन)" else "Safe Zone Finder (8 Categories)",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MidnightIndigo
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Surface(
                             onClick = onDownloadOfflineMap,
                             shape = RoundedCornerShape(50),
-                            color = if (prefs.offlineMapCached) SafeEmeraldSoft else LavenderSurfaceTint
+                            color = if (prefs.offlineMapCached) SafeEmeraldSoft else MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1299,12 +1316,12 @@ fun SafeMapNavigatorScreen(
                             Surface(
                                 onClick = { selectedSafeZoneFilter = code },
                                 shape = RoundedCornerShape(50),
-                                color = if (selected) RoyalViolet else LavenderSurfaceTint
+                                color = if (selected) RoyalViolet else MaterialTheme.colorScheme.primaryContainer
                             ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) Color.White else MidnightIndigo,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                                 )
                             }
@@ -1321,20 +1338,20 @@ fun SafeMapNavigatorScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val (pIcon, pTint, pBg) = when (place.type) {
-                                "POLICE" -> Triple(Icons.Filled.LocalPolice, RoyalViolet, LavenderSurfaceTint)
+                                "POLICE" -> Triple(Icons.Filled.LocalPolice, RoyalViolet, MaterialTheme.colorScheme.primaryContainer)
                                 "HOSPITAL" -> Triple(Icons.Filled.LocalHospital, SosCrimson, SosCrimsonSoft)
                                 "PHARMACY" -> Triple(Icons.Filled.LocalPharmacy, SafeEmerald, SafeEmeraldSoft)
                                 "FIRE_STATION" -> Triple(Icons.Filled.LocalFireDepartment, AmberWarn, AmberWarnSoft)
-                                "METRO" -> Triple(Icons.Filled.DirectionsSubway, RoyalViolet, LavenderSurfaceTint)
-                                "BUS_STATION" -> Triple(Icons.Filled.DirectionsBus, RoyalViolet, LavenderSurfaceTint)
-                                "WOMEN_HELP" -> Triple(Icons.Filled.VerifiedUser, RoyalViolet, LavenderMist)
+                                "METRO" -> Triple(Icons.Filled.DirectionsSubway, RoyalViolet, MaterialTheme.colorScheme.primaryContainer)
+                                "BUS_STATION" -> Triple(Icons.Filled.DirectionsBus, RoyalViolet, MaterialTheme.colorScheme.primaryContainer)
+                                "WOMEN_HELP" -> Triple(Icons.Filled.VerifiedUser, RoyalViolet, MaterialTheme.colorScheme.surfaceVariant)
                                 else -> Triple(Icons.Filled.Shield, SafeEmerald, SafeEmeraldSoft)
                             }
                             LavenderIconBadge(icon = pIcon, tint = pTint, containerColor = pBg, sizeDp = 40)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(place.name, style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
-                                Text("${place.distanceLabel} • ${place.address}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                Text(place.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                Text("${place.distanceLabel} • ${place.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(
                                 onClick = {
@@ -1352,16 +1369,16 @@ fun SafeMapNavigatorScreen(
                             }
                         }
                         if (idx < filteredPlaces.lastIndex) {
-                            HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.6f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
                     Surface(
                         onClick = { showLocationHistoryDialog = true },
-                        color = LavenderMist,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, CardBorderLavender),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("map_location_history_btn")
@@ -1381,7 +1398,7 @@ fun SafeMapNavigatorScreen(
                                         "View Location History & GPS Trail"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MidnightIndigo
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Text("View", style = MaterialTheme.typography.labelMedium, color = RoyalViolet, fontWeight = FontWeight.Bold)
@@ -1405,7 +1422,7 @@ fun SafeMapNavigatorScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 LavenderIconBadge(icon = Icons.Filled.History, sizeDp = 34, cornerRadiusDp = 10)
                                 Spacer(Modifier.width(10.dp))
-                                Text("Journey & Safety History", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                                Text("Journey & Safety History", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                             }
                             StatusPill("Avg $avgScore/100", SafeEmeraldSoft, SafeEmerald)
                         }
@@ -1417,8 +1434,8 @@ fun SafeMapNavigatorScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("${j.originLabel} -> ${j.destinationLabel}", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${j.routeType.replace('_', ' ')} • ${j.etaMinutes} min • ${j.status}", style = MaterialTheme.typography.labelSmall, color = SlateLavender)
+                                    Text("${j.originLabel} -> ${j.destinationLabel}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${j.routeType.replace('_', ' ')} • ${j.etaMinutes} min • ${j.status}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 StatusPill(
                                     text = "${j.safetyScore}/100",
@@ -1427,7 +1444,7 @@ fun SafeMapNavigatorScreen(
                                 )
                             }
                             if (idx < journeys.take(5).lastIndex) {
-                                HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.5f))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                             }
                         }
                     }
@@ -1442,18 +1459,18 @@ fun SafeMapNavigatorScreen(
         var note by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showFeedbackDialog = false },
-            containerColor = CardWhite,
-            title = { Text("How Safe Was Your Journey?", color = MidnightIndigo) },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("How Safe Was Your Journey?", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Your rating helps improve SafeHer AI route safety scores for other women.", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                    Text("Your rating helps improve SafeHer AI route safety scores for other women.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (1..5).forEach { star ->
                             IconButton(onClick = { rating = star }, modifier = Modifier.size(36.dp)) {
                                 Icon(
                                     imageVector = Icons.Filled.Star,
                                     contentDescription = "$star stars",
-                                    tint = if (star <= rating) AmberWarn else CardBorderLavender
+                                    tint = if (star <= rating) AmberWarn else MaterialTheme.colorScheme.outline
                                 )
                             }
                         }
@@ -1476,7 +1493,37 @@ fun SafeMapNavigatorScreen(
                 ) { Text("Submit Rating") }
             },
             dismissButton = {
-                TextButton(onClick = { showFeedbackDialog = false }) { Text("Skip", color = SlateLavender) }
+                TextButton(onClick = { showFeedbackDialog = false }) { Text("Skip", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        )
+    }
+
+    if (showCancelJourneyDialog) {
+        AlertDialog(
+            onDismissRequest = { showCancelJourneyDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Cancel Active Journey?", color = MaterialTheme.colorScheme.onSurface) },
+            text = {
+                Text(
+                    text = "This will stop live route tracking and check-in timers to ${activeJourney.destinationLabel}. If you need help, use SOS instead.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCancelJourneyDialog = false
+                        onCancelJourney()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SosCrimson)
+                ) { Text("Cancel Journey") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelJourneyDialog = false }) {
+                    Text("Keep Tracking", color = RoyalViolet)
+                }
             }
         )
     }
@@ -1484,20 +1531,20 @@ fun SafeMapNavigatorScreen(
     if (showLocationHistoryDialog) {
         AlertDialog(
             onDismissRequest = { showLocationHistoryDialog = false },
-            containerColor = CardWhite,
-            title = { Text("Location History & GPS Trail", color = MidnightIndigo) },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Location History & GPS Trail", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Encrypted on-device GPS breadcrumbs are cached in Room for offline last-known SOS fallback.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = SlateLavender
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (breadcrumbs.isEmpty()) {
                         Text(
                             text = "No GPS breadcrumbs recorded yet. Tap Refresh Location or start a Safe Journey to record your trail.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MidnightIndigo
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     } else {
                         breadcrumbs.take(8).forEachIndexed { idx, crumb ->
@@ -1505,21 +1552,21 @@ fun SafeMapNavigatorScreen(
                                 Text(
                                     text = crumb.locationLabel.ifBlank { "Recorded GPS Fix" },
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MidnightIndigo
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "${String.format("%.5f", crumb.latitude)}, ${String.format("%.5f", crumb.longitude)} • ±${crumb.accuracyMeters.toInt()}m (${crumb.source})",
+                                    text = "${String.format(Locale.US, "%.5f", crumb.latitude)}, ${String.format(Locale.US, "%.5f", crumb.longitude)} • ±${crumb.accuracyMeters.toInt()}m (${crumb.source})",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = RoyalViolet
                                 )
                                 Text(
                                     text = trailTimeFmt.format(Date(crumb.timestampMs)),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SlateLavender
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (idx < breadcrumbs.take(8).lastIndex) {
-                                HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.6f))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                             }
                         }
                     }
@@ -1536,7 +1583,7 @@ fun SafeMapNavigatorScreen(
                 ) { Text("Share Live GPS") }
             },
             dismissButton = {
-                TextButton(onClick = { showLocationHistoryDialog = false }) { Text("Close", color = SlateLavender) }
+                TextButton(onClick = { showLocationHistoryDialog = false }) { Text("Close", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         )
     }
@@ -1553,29 +1600,37 @@ private fun OfflineSafetyVectorCanvas(
     routeDeviated: Boolean,
     droppedPin: Pair<Float, Float>?
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val mapBase = if (isDark) Color(0xFF0F172A) else MapBaseBg
+    val mapPark = if (isDark) Color(0xFF132A23) else MapParkSage
+    val mapWater = if (isDark) Color(0xFF10243C) else MapWaterMist
+    val mapBlock = if (isDark) Color(0xFF1E293B) else MapBlockNeutral
+    val mapRoad = if (isDark) Color(0xFF334155) else Color.White
+    val altRouteColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    val destDotColor = MaterialTheme.colorScheme.onSurface
+
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .background(MapBaseBg)
+            .background(mapBase)
     ) {
         val w = size.width
         val h = size.height
 
-        // Soft sage parks & calm neutral city blocks matching Images 7 & 8
         drawRoundRect(
-            color = MapParkSage,
+            color = mapPark,
             topLeft = Offset(w * 0.05f, h * 0.56f),
             size = Size(w * 0.28f, h * 0.34f),
             cornerRadius = CornerRadius(18f, 18f)
         )
         drawRoundRect(
-            color = MapParkSage,
+            color = mapPark,
             topLeft = Offset(w * 0.58f, h * 0.14f),
             size = Size(w * 0.24f, h * 0.26f),
             cornerRadius = CornerRadius(18f, 18f)
         )
         drawRoundRect(
-            color = MapWaterMist,
+            color = mapWater,
             topLeft = Offset(w * 0.80f, h * 0.04f),
             size = Size(w * 0.17f, h * 0.44f),
             cornerRadius = CornerRadius(24f, 24f)
@@ -1585,7 +1640,7 @@ private fun OfflineSafetyVectorCanvas(
             for (row in 0..3) {
                 if (!((col == 0 && row >= 2) || (col == 3 && row == 0))) {
                     drawRoundRect(
-                        color = MapBlockNeutral,
+                        color = mapBlock,
                         topLeft = Offset(w * (0.04f + col * 0.195f), h * (0.06f + row * 0.23f)),
                         size = Size(w * 0.145f, h * 0.16f),
                         cornerRadius = CornerRadius(10f, 10f)
@@ -1594,29 +1649,26 @@ private fun OfflineSafetyVectorCanvas(
             }
         }
 
-        // Crisp white roads & avenues
         listOf(0.24f, 0.49f, 0.74f).forEach { y ->
-            drawLine(Color.White, Offset(0f, h * y), Offset(w, h * y), strokeWidth = 11f)
+            drawLine(mapRoad, Offset(0f, h * y), Offset(w, h * y), strokeWidth = 11f)
         }
         listOf(0.22f, 0.46f, 0.69f, 0.86f).forEach { x ->
-            drawLine(Color.White, Offset(w * x, 0f), Offset(w * x, h), strokeWidth = 11f)
+            drawLine(mapRoad, Offset(w * x, 0f), Offset(w * x, h), strokeWidth = 11f)
         }
 
-        // Well-lit safety corridor aura
         if (showLitOverlay) {
             drawCircle(
-                color = SafeEmerald.copy(alpha = 0.14f),
+                color = SafeEmerald.copy(alpha = 0.16f),
                 radius = w * 0.19f,
                 center = Offset(w * 0.36f, h * 0.42f)
             )
         }
 
-        // Caution / Hotspot zones matching Image 8 translucent crimson zone
         if (showHotspots) {
             val builtInHotspots = listOf(0.24f to 0.72f, 0.68f to 0.76f)
             builtInHotspots.forEach { (hx, hy) ->
                 drawCircle(
-                    color = SosCrimson.copy(alpha = 0.14f),
+                    color = SosCrimson.copy(alpha = 0.16f),
                     radius = 34f,
                     center = Offset(w * hx, h * hy)
                 )
@@ -1635,7 +1687,6 @@ private fun OfflineSafetyVectorCanvas(
             }
         }
 
-        // Alternative routes (subtle dashed neutral)
         routeOptions.filter { it.id != activeRoute.id }.forEach { alt ->
             val p = Path()
             alt.waypoints.forEachIndexed { idx, (px, py) ->
@@ -1643,7 +1694,7 @@ private fun OfflineSafetyVectorCanvas(
             }
             drawPath(
                 path = p,
-                color = SlateLavender.copy(alpha = 0.32f),
+                color = altRouteColor,
                 style = Stroke(
                     width = 5f,
                     cap = StrokeCap.Round,
@@ -1652,7 +1703,6 @@ private fun OfflineSafetyVectorCanvas(
             )
         }
 
-        // Active / Selected Route (signature bold Royal Violet polyline from Images 7 & 8)
         val routeColor = if (routeDeviated) SosCrimson else RoyalViolet
         val mainPath = Path()
         activeRoute.waypoints.forEachIndexed { idx, (px, py) ->
@@ -1660,7 +1710,7 @@ private fun OfflineSafetyVectorCanvas(
         }
         drawPath(
             path = mainPath,
-            color = routeColor.copy(alpha = 0.18f),
+            color = routeColor.copy(alpha = 0.20f),
             style = Stroke(width = 18f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
@@ -1669,7 +1719,6 @@ private fun OfflineSafetyVectorCanvas(
             style = Stroke(width = 9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
 
-        // Nearby Safe Havens / Police / Hospital markers
         IndiaSafetyDirectory.nearbySafePlaces.forEach { place ->
             val c = Offset(w * place.mapX, h * place.mapY)
             val pinColor = when (place.type) {
@@ -1681,7 +1730,6 @@ private fun OfflineSafetyVectorCanvas(
             drawCircle(color = pinColor, radius = 9f, center = c)
         }
 
-        // User live indicator
         val startPt = activeRoute.waypoints.first()
         val endPt = activeRoute.waypoints.last()
         val userX = startPt.first + (endPt.first - startPt.first) * progressFraction +
@@ -1689,14 +1737,13 @@ private fun OfflineSafetyVectorCanvas(
         val userY = startPt.second + (endPt.second - startPt.second) * progressFraction
         val userPos = Offset(w * userX.coerceIn(0.05f, 0.95f), h * userY.coerceIn(0.05f, 0.95f))
 
-        drawCircle(color = routeColor.copy(alpha = 0.22f), radius = 26f, center = userPos)
+        drawCircle(color = routeColor.copy(alpha = 0.24f), radius = 26f, center = userPos)
         drawCircle(color = Color.White, radius = 13f, center = userPos)
         drawCircle(color = routeColor, radius = 8.5f, center = userPos)
 
-        // Destination pin
         val destPos = Offset(w * endPt.first, h * endPt.second)
         drawCircle(color = Color.White, radius = 13f, center = destPos)
-        drawCircle(color = MidnightIndigo, radius = 9f, center = destPos)
+        drawCircle(color = destDotColor, radius = 9f, center = destPos)
 
         droppedPin?.let { (dx, dy) ->
             val dp = Offset(w * dx, h * dy)
@@ -1722,11 +1769,12 @@ private fun FloatingMapControlPill(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (active) RoyalViolet else CardWhite.copy(alpha = 0.95f),
-        border = BorderStroke(1.dp, if (active) RoyalViolet else CardBorderLavender),
+        color = if (active) colors.primary else colors.surface.copy(alpha = 0.95f),
+        border = BorderStroke(1.dp, if (active) colors.primary else colors.outline),
         shadowElevation = 2.dp
     ) {
         Column(
@@ -1736,13 +1784,13 @@ private fun FloatingMapControlPill(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) Color.White else RoyalViolet,
+                tint = if (active) Color.White else colors.primary,
                 modifier = Modifier.size(16.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (active) Color.White else MidnightIndigo,
+                color = if (active) Color.White else colors.onSurface,
                 fontSize = 10.sp
             )
         }
@@ -1751,17 +1799,18 @@ private fun FloatingMapControlPill(
 
 @Composable
 private fun GuardianInitialDot(name: String) {
+    val colors = MaterialTheme.colorScheme
     Box(modifier = Modifier.size(38.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(LavenderSurfaceTint)
-                .border(1.dp, VioletGlow, CircleShape),
+                .background(colors.primaryContainer)
+                .border(1.dp, colors.primary.copy(alpha = 0.30f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G"
-            Text(initial, style = MaterialTheme.typography.titleSmall, color = RoyalViolet)
+            Text(initial, style = MaterialTheme.typography.titleSmall, color = colors.primary)
         }
         Box(
             modifier = Modifier
@@ -1769,20 +1818,22 @@ private fun GuardianInitialDot(name: String) {
                 .size(11.dp)
                 .clip(CircleShape)
                 .background(SafeEmerald)
-                .border(1.5.dp, CardWhite, CircleShape)
+                .border(1.5.dp, colors.surface, CircleShape)
         )
     }
 }
 
 @Composable
 private fun ScoreRingBadge(score: Int, ringColor: Color) {
+    val trackColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = Modifier.size(52.dp),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawArc(
-                color = CardBorderLavender,
+                color = trackColor,
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -1799,7 +1850,7 @@ private fun ScoreRingBadge(score: Int, ringColor: Color) {
         Text(
             text = "$score",
             style = MaterialTheme.typography.titleSmall,
-            color = MidnightIndigo,
+            color = labelColor,
             fontWeight = FontWeight.Bold
         )
     }
@@ -1814,11 +1865,12 @@ private fun JourneyActionTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = CardWhite,
-        border = BorderStroke(1.dp, CardBorderLavender),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outline),
         shadowElevation = 1.dp,
         modifier = modifier
     ) {
@@ -1839,7 +1891,7 @@ private fun JourneyActionTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MidnightIndigo,
+                color = colors.onSurface,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 lineHeight = 14.sp
             )
@@ -1849,15 +1901,16 @@ private fun JourneyActionTile(
 
 @Composable
 private fun MapChipToggle(label: String, active: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = if (active) RoyalViolet else LavenderSurfaceTint
+        color = if (active) colors.primary else colors.primaryContainer
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (active) Color.White else MidnightIndigo,
+            color = if (active) Color.White else colors.onPrimaryContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }

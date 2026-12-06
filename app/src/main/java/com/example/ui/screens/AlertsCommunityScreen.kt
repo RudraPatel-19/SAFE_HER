@@ -27,8 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -188,7 +188,7 @@ fun AlertsCommunityScreen(
     var selectedCategory by remember { mutableStateOf(incidentCategories.first()) }
     var reportLocation by remember(prefillPinCoords, currentLocationLabel) {
         mutableStateOf(
-            prefillPinCoords?.let { (x, y) -> "Map Spot (${String.format("%.2f", x)}, ${String.format("%.2f", y)})" }
+            prefillPinCoords?.let { (x, y) -> "Map Spot (${String.format(Locale.US, "%.2f", x)}, ${String.format(Locale.US, "%.2f", y)})" }
                 ?: currentLocationLabel
         )
     }
@@ -214,7 +214,7 @@ fun AlertsCommunityScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LavenderCanvas)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         SafeHerSoftBackdrop()
         LazyColumn(
@@ -270,7 +270,7 @@ fun AlertsCommunityScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) CardWhite else Color.Transparent)
+                                        .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
                                         .clickable { activeSection = idx }
                                         .padding(vertical = 10.dp)
                                         .testTag("alerts_tab_$idx"),
@@ -309,7 +309,7 @@ fun AlertsCommunityScreen(
                         Text(
                             text = "Recent Notifications (${alerts.size})",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MidnightIndigo
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         TextButton(onClick = onMarkAllRead) {
                             Icon(Icons.Filled.DoneAll, null, tint = RoyalViolet, modifier = Modifier.size(16.dp))
@@ -334,12 +334,12 @@ fun AlertsCommunityScreen(
                             ) {
                                 LavenderIconBadge(icon = Icons.Filled.NotificationsActive, sizeDp = 52)
                                 Spacer(Modifier.height(10.dp))
-                                Text("All Clear", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                                Text("All Clear", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = "SOS activations, journey check-ins, offline mesh relay confirmations, and battery alerts will appear here.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = SlateLavender,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -351,15 +351,15 @@ fun AlertsCommunityScreen(
                             "CRITICAL" -> SosCrimsonSoft to SosCrimson
                             "WARNING" -> AmberWarnSoft to AmberWarn
                             "SUCCESS" -> SafeEmeraldSoft to SafeEmerald
-                            else -> LavenderSurfaceTint to RoyalViolet
+                            else -> MaterialTheme.colorScheme.primaryContainer to RoyalViolet
                         }
                         val isUnread = !alert.read
                         SafeHerCard(
                             modifier = Modifier
                                 .padding(horizontal = 16.dp)
                                 .widthIn(max = 640.dp),
-                            containerColor = if (isUnread) LavenderSurfaceTint else CardWhite,
-                            borderColor = if (isUnread) VioletGlow else CardBorderLavender
+                            containerColor = if (isUnread) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                            borderColor = if (isUnread) VioletGlow else MaterialTheme.colorScheme.outline
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -368,7 +368,7 @@ fun AlertsCommunityScreen(
                                 LavenderIconBadge(
                                     icon = Icons.Filled.NotificationsActive,
                                     tint = if (alert.severity == "CRITICAL") SosCrimson else RoyalViolet,
-                                    containerColor = if (isUnread) CardWhite else LavenderSurfaceTint,
+                                    containerColor = if (isUnread) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primaryContainer,
                                     sizeDp = 38,
                                     cornerRadiusDp = 12
                                 )
@@ -382,23 +382,23 @@ fun AlertsCommunityScreen(
                                         Text(
                                             text = alert.title,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = MidnightIndigo,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = timeFmt.format(Date(alert.timestampMs)),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = SlateLavender
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Spacer(Modifier.height(4.dp))
-                                    Text(alert.message, style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                    Text(alert.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         StatusPill(alert.category, bg, fg)
                                         if (isUnread) {
-                                            StatusPill("NEW", CardWhite, RoyalViolet)
+                                            StatusPill("NEW", MaterialTheme.colorScheme.surface, RoyalViolet)
                                         }
                                     }
                                 }
@@ -429,7 +429,7 @@ fun AlertsCommunityScreen(
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("Network Synchronization Status", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                                    Text("Network Synchronization Status", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                     Text(
                                         text = if (isOnline) {
                                             "Cloud link active • $pendingCount packet(s) pending upload"
@@ -437,7 +437,7 @@ fun AlertsCommunityScreen(
                                             "Offline mode active • Store-and-forward queue armed ($pendingCount queued)"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = SlateLavender
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 StatusPill(
@@ -469,17 +469,17 @@ fun AlertsCommunityScreen(
                                 LavenderIconBadge(icon = Icons.Filled.Radar)
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("Offline BLE & Wi-Fi Direct Mesh", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
-                                    Text(meshState.statusMessage, style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                    Text("Offline BLE & Wi-Fi Direct Mesh", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    Text(meshState.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
 
                             Spacer(Modifier.height(12.dp))
 
                             Surface(
-                                color = if (prefs.fieldTestMode) AmberWarnSoft else LavenderMist,
+                                color = if (prefs.fieldTestMode) AmberWarnSoft else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, if (prefs.fieldTestMode) AmberWarn.copy(alpha = 0.45f) else CardBorderLavender),
+                                border = BorderStroke(1.dp, if (prefs.fieldTestMode) AmberWarn.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -487,11 +487,11 @@ fun AlertsCommunityScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text("Field Test / Relay Simulator Mode", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                                        Text("Field Test / Relay Simulator Mode", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                         Text(
                                             text = "Enables virtual BLE/Wi-Fi relay peers alongside real Android radios for single-device testing.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = SlateLavender
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Switch(
@@ -507,7 +507,7 @@ fun AlertsCommunityScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 VioletGradientButton(
                                     text = if (meshState.scanningActive) "Rescan Relays" else "Discover Nearby Relays",
-                                    icon = Icons.Filled.BluetoothSearching,
+                                    icon = Icons.AutoMirrored.Filled.BluetoothSearching,
                                     onClick = onScanMeshPeers,
                                     modifier = Modifier
                                         .weight(1f)
@@ -517,7 +517,7 @@ fun AlertsCommunityScreen(
                                     SafeHerOutlinedButton(
                                         text = "Stop",
                                         onClick = onStopMeshScan,
-                                        contentColor = SlateLavender
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -530,18 +530,18 @@ fun AlertsCommunityScreen(
                                 Text(
                                     text = "Tap any nearby relay device to inspect or establish a direct relay connection:",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SlateLavender
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 meshState.discoveredPeers.forEach { peer ->
                                     val isConnected = meshState.connectedPeerIds.contains(peer.id)
                                     Surface(
                                         onClick = { selectedMeshPeer = peer },
-                                        color = if (isConnected) SafeEmeraldSoft.copy(alpha = 0.45f) else LavenderMist,
+                                        color = if (isConnected) SafeEmeraldSoft.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant,
                                         shape = RoundedCornerShape(14.dp),
                                         border = BorderStroke(
                                             1.dp,
-                                            if (isConnected) SafeEmerald.copy(alpha = 0.5f) else CardBorderLavender
+                                            if (isConnected) SafeEmerald.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -554,7 +554,7 @@ fun AlertsCommunityScreen(
                                         ) {
                                             Column(Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(peer.name, style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                                                    Text(peer.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                                     if (peer.volunteerVerified) {
                                                         Spacer(Modifier.width(4.dp))
                                                         Icon(Icons.Filled.Verified, null, tint = SafeEmerald, modifier = Modifier.size(16.dp))
@@ -563,12 +563,12 @@ fun AlertsCommunityScreen(
                                                 Text(
                                                     text = "${peer.transport} • ${peer.distanceEstimate} • ${peer.rssiDbm} dBm${if (peer.simulated) " • Field Test" else ""}",
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = SlateLavender
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             StatusPill(
                                                 text = if (isConnected) "CONNECTED" else "CONNECT",
-                                                containerColor = if (isConnected) SafeEmeraldSoft else LavenderSurfaceTint,
+                                                containerColor = if (isConnected) SafeEmeraldSoft else MaterialTheme.colorScheme.primaryContainer,
                                                 contentColor = if (isConnected) SafeEmerald else RoyalViolet
                                             )
                                         }
@@ -595,14 +595,14 @@ fun AlertsCommunityScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     LavenderIconBadge(icon = Icons.Filled.History, sizeDp = 36, cornerRadiusDp = 10)
                                     Spacer(Modifier.width(10.dp))
-                                    Text("Offline Message History (${offlinePackets.size})", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                                    Text("Offline Message History (${offlinePackets.size})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
                             if (offlinePackets.isEmpty()) {
                                 Text(
                                     text = "No offline SOS relay packets yet. Triggering SOS while offline stores signed packets here and broadcasts them over BLE/Wi-Fi Direct.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = SlateLavender
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
                                 offlinePackets.take(6).forEachIndexed { idx, pkt ->
@@ -616,14 +616,14 @@ fun AlertsCommunityScreen(
                                             Text(
                                                 text = "${pkt.triggerType.replace('_', ' ')} • ${pkt.locationLabel}",
                                                 style = MaterialTheme.typography.titleSmall,
-                                                color = MidnightIndigo,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 text = "${timeFmt.format(Date(pkt.createdAtMs))} • ${pkt.transport} • ${pkt.hopCount} hop(s)",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = SlateLavender
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         StatusPill(
@@ -633,7 +633,7 @@ fun AlertsCommunityScreen(
                                         )
                                     }
                                     if (idx < offlinePackets.take(6).lastIndex) {
-                                        HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.6f))
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                                     }
                                 }
                             }
@@ -653,8 +653,8 @@ fun AlertsCommunityScreen(
                                 LavenderIconBadge(icon = Icons.Filled.VolunteerActivism)
                                 Spacer(Modifier.width(12.dp))
                                 Column {
-                                    Text("Join Community Volunteer Network", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
-                                    Text("Receive nearby help pings & act as an offline relay node", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                    Text("Join Community Volunteer Network", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    Text("Receive nearby help pings & act as an offline relay node", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             SafeHerTextField(
@@ -674,7 +674,7 @@ fun AlertsCommunityScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Available to assist nearby alerts", style = MaterialTheme.typography.bodySmall, color = MidnightIndigo)
+                                Text("Available to assist nearby alerts", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                                 Switch(
                                     checked = volAvailable,
                                     onCheckedChange = { volAvailable = it },
@@ -701,10 +701,10 @@ fun AlertsCommunityScreen(
                             .widthIn(max = 640.dp)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Community Helpers Nearby (${volunteers.size})", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                            Text("Community Helpers Nearby (${volunteers.size})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                             Spacer(Modifier.height(8.dp))
                             if (volunteers.isEmpty()) {
-                                Text("Register above to join the verified community safety network.", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                Text("Register above to join the verified community safety network.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else {
                                 volunteers.forEachIndexed { idx, v ->
                                     Row(
@@ -719,16 +719,16 @@ fun AlertsCommunityScreen(
                                         LavenderIconBadge(icon = Icons.Filled.Campaign, sizeDp = 38)
                                         Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(v.displayName, style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
-                                            Text("${v.areaLabel} • ${v.radiusKm}km • ${v.skills}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                            Text(v.displayName, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                            Text("${v.areaLabel} • ${v.radiusKm}km • ${v.skills}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         StatusPill(
                                             text = if (v.available) "ACTIVE" else "AWAY",
-                                            containerColor = if (v.available) SafeEmeraldSoft else LavenderSurfaceTint,
-                                            contentColor = if (v.available) SafeEmerald else SlateLavender
+                                            containerColor = if (v.available) SafeEmeraldSoft else MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = if (v.available) SafeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    if (idx < volunteers.lastIndex) HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.6f))
+                                    if (idx < volunteers.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                                 }
                             }
                         }
@@ -744,8 +744,8 @@ fun AlertsCommunityScreen(
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = CardWhite,
-                        border = BorderStroke(1.dp, CardBorderLavender),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 640.dp)
@@ -777,7 +777,7 @@ fun AlertsCommunityScreen(
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) Color.White else MidnightIndigo
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
@@ -798,7 +798,7 @@ fun AlertsCommunityScreen(
                             Text(
                                 text = "1. Incident Category",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MidnightIndigo
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             incidentCategories.chunked(3).forEach { rowItems ->
                                 Row(
@@ -810,10 +810,10 @@ fun AlertsCommunityScreen(
                                         Surface(
                                             onClick = { selectedCategory = cat },
                                             shape = RoundedCornerShape(16.dp),
-                                            color = if (isSelected) LavenderMist else CardWhite,
+                                            color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                                             border = BorderStroke(
                                                 width = if (isSelected) 1.5.dp else 1.dp,
-                                                color = if (isSelected) RoyalViolet else CardBorderLavender
+                                                color = if (isSelected) RoyalViolet else MaterialTheme.colorScheme.outline
                                             ),
                                             modifier = Modifier
                                                 .weight(1f)
@@ -833,7 +833,7 @@ fun AlertsCommunityScreen(
                                                 Text(
                                                     text = cat.label,
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    color = MidnightIndigo,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -871,7 +871,7 @@ fun AlertsCommunityScreen(
                             Text(
                                 text = "2. Location",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MidnightIndigo
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             SafeHerCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -924,7 +924,7 @@ fun AlertsCommunityScreen(
                             Text(
                                 text = "3. Details",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MidnightIndigo
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             SafeHerCard {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -941,7 +941,7 @@ fun AlertsCommunityScreen(
                                         Text(
                                             text = "${reportDesc.length}/500",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = SlateLavender,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(top = 4.dp),
@@ -985,8 +985,8 @@ fun AlertsCommunityScreen(
                                     // Report Anonymously row matching Image 9
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
-                                        color = LavenderMist,
-                                        border = BorderStroke(1.dp, CardBorderLavender),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -996,8 +996,8 @@ fun AlertsCommunityScreen(
                                             LavenderIconBadge(icon = Icons.Filled.Shield, sizeDp = 36)
                                             Spacer(Modifier.width(10.dp))
                                             Column(Modifier.weight(1f)) {
-                                                Text("Report Anonymously", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
-                                                Text("Hide your profile details from public view", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                                Text("Report Anonymously", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                                Text("Hide your profile details from public view", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             Switch(
                                                 checked = reportAnonymous,
@@ -1057,11 +1057,11 @@ fun AlertsCommunityScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column {
-                                        Text("Complaint Status", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                                        Text("Complaint Status", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                         Text(
                                             text = if (latestReport != null) "ID: SAFE-${latestReport.id.take(6).uppercase()}" else "Submit a report to track status live",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = SlateLavender
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     val isResolved = latestReport?.status?.equals("RESOLVED", ignoreCase = true) == true
@@ -1096,10 +1096,10 @@ fun AlertsCommunityScreen(
                                                     .background(
                                                         when {
                                                             done -> RoyalViolet
-                                                            else -> CardWhite
+                                                            else -> MaterialTheme.colorScheme.surface
                                                         }
                                                     )
-                                                    .border(2.dp, if (done || isCurrent) RoyalViolet else CardBorderLavender, CircleShape),
+                                                    .border(2.dp, if (done || isCurrent) RoyalViolet else MaterialTheme.colorScheme.outline, CircleShape),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 if (done) {
@@ -1111,20 +1111,20 @@ fun AlertsCommunityScreen(
                                                     modifier = Modifier
                                                         .width(2.dp)
                                                         .height(38.dp)
-                                                        .background(if (done) RoyalViolet.copy(alpha = 0.45f) else CardBorderLavender)
+                                                        .background(if (done) RoyalViolet.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline)
                                                 )
                                             }
                                         }
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.padding(bottom = 14.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
+                                                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                                 if (isCurrent) {
                                                     Spacer(Modifier.width(8.dp))
-                                                    StatusPill("Current Phase", LavenderSurfaceTint, RoyalViolet)
+                                                    StatusPill("Current Phase", MaterialTheme.colorScheme.primaryContainer, RoyalViolet)
                                                 }
                                             }
-                                            Text(desc, style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -1143,7 +1143,7 @@ fun AlertsCommunityScreen(
                         Text(
                             text = "Community Safety Feed (${communityReports.size})",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MidnightIndigo,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 640.dp)
@@ -1168,7 +1168,7 @@ fun AlertsCommunityScreen(
                         val (credBg, credFg) = when {
                             totalConfirmations >= 3 -> SafeEmeraldSoft to SafeEmerald
                             totalConfirmations == 2 -> CommunityBlueSoft to CommunityBlue
-                            else -> LavenderSurfaceTint to RoyalViolet
+                            else -> MaterialTheme.colorScheme.primaryContainer to RoyalViolet
                         }
                         SafeHerCard(
                             modifier = Modifier
@@ -1181,12 +1181,12 @@ fun AlertsCommunityScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(rep.locationLabel, style = MaterialTheme.typography.titleSmall, color = MidnightIndigo, modifier = Modifier.weight(1f))
+                                    Text(rep.locationLabel, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                                     Spacer(Modifier.width(8.dp))
                                     StatusPill("${rep.severity} • ${rep.status}", bg, fg)
                                 }
                                 Spacer(Modifier.height(4.dp))
-                                Text(rep.description, style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                Text(rep.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = "${rep.category.replace('_', ' ')} • By ${rep.reporterLabel}${if (rep.hasEvidencePhoto) " • Photo verified" else ""}",
@@ -1204,7 +1204,7 @@ fun AlertsCommunityScreen(
                                     Surface(
                                         onClick = { if (!userConfirmed) onConfirmReport(rep) },
                                         shape = RoundedCornerShape(999.dp),
-                                        color = if (userConfirmed) SafeEmeraldSoft else LavenderMist,
+                                        color = if (userConfirmed) SafeEmeraldSoft else MaterialTheme.colorScheme.surfaceVariant,
                                         border = BorderStroke(
                                             1.dp,
                                             if (userConfirmed) SafeEmerald.copy(alpha = 0.5f) else RoyalViolet.copy(alpha = 0.45f)
@@ -1244,30 +1244,30 @@ fun AlertsCommunityScreen(
         val isConnected = meshState.connectedPeerIds.contains(peer.id)
         AlertDialog(
             onDismissRequest = { selectedMeshPeer = null },
-            containerColor = CardWhite,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.BluetoothConnected, contentDescription = null, tint = RoyalViolet)
                     Spacer(Modifier.width(8.dp))
-                    Text("Nearby Device Connection", color = MidnightIndigo)
+                    Text("Nearby Device Connection", color = MaterialTheme.colorScheme.onSurface)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(peer.name, style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                    Text(peer.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(
                             text = if (isConnected) "CONNECTED" else "DISCOVERED",
-                            containerColor = if (isConnected) SafeEmeraldSoft else LavenderSurfaceTint,
+                            containerColor = if (isConnected) SafeEmeraldSoft else MaterialTheme.colorScheme.primaryContainer,
                             contentColor = if (isConnected) SafeEmerald else RoyalViolet
                         )
                         if (peer.volunteerVerified) {
                             StatusPill("VERIFIED HELPER", SafeEmeraldSoft, SafeEmerald)
                         }
                     }
-                    Text("Transport: ${peer.transport}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
-                    Text("Estimated Distance: ${peer.distanceEstimate}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
-                    Text("Signal Strength: ${peer.rssiDbm} dBm", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                    Text("Transport: ${peer.transport}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Estimated Distance: ${peer.distanceEstimate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Signal Strength: ${peer.rssiDbm} dBm", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         text = if (peer.simulated) {
                             "Field Test relay peer for single-device verification."
@@ -1275,7 +1275,7 @@ fun AlertsCommunityScreen(
                             "Nearby Android BLE / Wi-Fi Direct peer ready to forward signed offline SOS packets."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MidnightIndigo
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             },
@@ -1300,7 +1300,7 @@ fun AlertsCommunityScreen(
             },
             dismissButton = {
                 TextButton(onClick = { selectedMeshPeer = null }) {
-                    Text("Close", color = SlateLavender)
+                    Text("Close", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
@@ -1309,23 +1309,23 @@ fun AlertsCommunityScreen(
     selectedVolunteer?.let { vol ->
         AlertDialog(
             onDismissRequest = { selectedVolunteer = null },
-            containerColor = CardWhite,
-            title = { Text("Community Volunteer Details", color = MidnightIndigo) },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Community Volunteer Details", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(vol.displayName, style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
+                    Text(vol.displayName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     StatusPill(
                         text = if (vol.available) "ACTIVE & READY" else "CURRENTLY AWAY",
-                        containerColor = if (vol.available) SafeEmeraldSoft else LavenderSurfaceTint,
-                        contentColor = if (vol.available) SafeEmerald else SlateLavender
+                        containerColor = if (vol.available) SafeEmeraldSoft else MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = if (vol.available) SafeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text("Coverage Area: ${vol.areaLabel}", style = MaterialTheme.typography.bodySmall, color = MidnightIndigo)
-                    Text("Response Radius: ${vol.radiusKm} km", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
-                    Text("Capabilities: ${vol.skills}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                    Text("Coverage Area: ${vol.areaLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Response Radius: ${vol.radiusKm} km", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Capabilities: ${vol.skills}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         text = "Verified SafeHer community volunteers receive nearby distress alerts and act as offline Bluetooth LE / Wi-Fi Direct relay nodes.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = SlateLavender
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
@@ -1351,8 +1351,8 @@ private fun MediaAttachTile(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (attached) SafeEmeraldSoft else CardWhite,
-        border = BorderStroke(1.dp, if (attached) SafeEmerald.copy(alpha = 0.4f) else CardBorderLavender),
+        color = if (attached) SafeEmeraldSoft else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (attached) SafeEmerald.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline),
         modifier = modifier
     ) {
         Column(
@@ -1369,14 +1369,14 @@ private fun MediaAttachTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (attached) SafeEmerald else MidnightIndigo,
+                color = if (attached) SafeEmerald else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = if (attached) "Attached" else "(Optional)",
                 style = MaterialTheme.typography.labelSmall,
-                color = SlateLavender,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 9.5.sp
             )
         }

@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -40,6 +42,8 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,21 +64,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.HardwareStatus
 import com.example.core.MeshEngineState
 import com.example.data.cloud.SosIncident
+import com.example.data.cloud.TrustedGuardian
 import com.example.data.local.OfflineSosPacketEntity
 import com.example.data.local.SecurityPreferences
 import com.example.ui.components.LavenderIconBadge
@@ -84,22 +90,15 @@ import com.example.ui.components.SafeHerCard
 import com.example.ui.components.SafeHerOutlinedButton
 import com.example.ui.components.SafeHerSoftBackdrop
 import com.example.ui.components.StatusPill
-import com.example.ui.theme.AmberWarn
-import com.example.ui.theme.AmberWarnSoft
-import com.example.ui.theme.CardBorderLavender
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.LavenderCanvas
-import com.example.ui.theme.LavenderMist
-import com.example.ui.theme.LavenderSurfaceTint
-import com.example.ui.theme.MidnightIndigo
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.SafeEmerald
-import com.example.ui.theme.SafeEmeraldSoft
-import com.example.ui.theme.SlateLavender
-import com.example.ui.theme.SosCrimson
-import com.example.ui.theme.SosCrimsonDark
-import com.example.ui.theme.SosCrimsonSoft
+import com.example.ui.theme.BrandEmergency
+import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandSecondary
+import com.example.ui.theme.BrandSuccess
+import com.example.ui.theme.BrandWarning
+import com.example.ui.theme.PoppinsFont
 import com.example.viewmodel.ActiveSosState
+import kotlinx.coroutines.delay
+import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -111,6 +110,7 @@ fun SosCommandScreen(
     activeSos: ActiveSosState,
     offlinePackets: List<OfflineSosPacketEntity>,
     incidentHistory: List<SosIncident>,
+    guardians: List<TrustedGuardian> = emptyList(),
     onTriggerSos: (String, Boolean) -> Unit,
     onRequestCancelSos: () -> Unit,
     onDial112: () -> Unit,
@@ -121,6 +121,7 @@ fun SosCommandScreen(
     onFlushOfflineQueue: () -> Unit,
     onShareIncident: (SosIncident) -> Unit = {}
 ) {
+    val colors = MaterialTheme.colorScheme
     var countdownActive by remember { mutableStateOf(false) }
     var countdownSeconds by remember { mutableIntStateOf(3) }
     var selectedIncident by remember { mutableStateOf<SosIncident?>(null) }
@@ -134,7 +135,7 @@ fun SosCommandScreen(
             }
             if (countdownActive) {
                 countdownActive = false
-                onTriggerSos("COUNTDOWN_HOLD", prefs.silentSosDefault)
+                onTriggerSos("COUNTDOWN_SOS", prefs.silentSosDefault)
             }
         }
     }
@@ -144,7 +145,7 @@ fun SosCommandScreen(
         initialValue = 0.96f,
         targetValue = 1.09f,
         animationSpec = infiniteRepeatable(
-            animation = tween(950, easing = FastOutSlowInEasing),
+            animation = tween(920, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulseScale"
@@ -153,544 +154,743 @@ fun SosCommandScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LavenderCanvas)
+            .background(colors.background)
     ) {
         SafeHerSoftBackdrop()
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-        // 1. Clean Screen Header with consistent SafeHer branding
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 640.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SafeHerBrandMark(compact = true)
-                    StatusPill(
-                        text = "${hardware.batteryPercent}%",
-                        containerColor = if (hardware.lowBatteryWarning) SosCrimsonSoft else LavenderSurfaceTint,
-                        contentColor = if (hardware.lowBatteryWarning) SosCrimson else RoyalViolet
-                    )
-                }
-                Column {
-                    Text(
-                        text = if (isHindi) "आपातकालीन SOS केंद्र" else "Emergency SOS",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MidnightIndigo
-                    )
-                    Text(
-                        text = if (hardware.online) "Cloud + Offline BLE/Wi-Fi Mesh Ready" else "Offline Mesh Mode Active",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SlateLavender
-                    )
-                }
-            }
-        }
-
-        // 2. Main SOS Trigger / Active Broadcast Card
-        item {
-            SafeHerCard(
-                modifier = Modifier.widthIn(max = 640.dp),
-                containerColor = if (activeSos.active) SosCrimsonSoft else CardWhite,
-                borderColor = if (activeSos.active) SosCrimson.copy(alpha = 0.5f) else CardBorderLavender,
-                cornerRadius = 24.dp,
-                elevation = 2.dp
-            ) {
+            // 1. Clean Header
+            item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .widthIn(max = 640.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        SafeHerBrandMark(compact = true)
                         StatusPill(
-                            text = if (hardware.online) "Online + Mesh" else "Zero-Signal Mesh",
-                            containerColor = if (hardware.online) SafeEmeraldSoft else AmberWarnSoft,
-                            contentColor = if (hardware.online) SafeEmerald else AmberWarn,
-                            icon = Icons.Filled.BluetoothConnected
-                        )
-                        StatusPill(
-                            text = "${meshState.discoveredPeers.size} Relay Peer(s)",
-                            containerColor = LavenderSurfaceTint,
-                            contentColor = RoyalViolet
+                            text = "${hardware.batteryPercent}% Battery",
+                            containerColor = if (hardware.lowBatteryWarning) {
+                                BrandEmergency.copy(alpha = 0.14f)
+                            } else {
+                                colors.primaryContainer
+                            },
+                            contentColor = if (hardware.lowBatteryWarning) BrandEmergency else colors.primary
                         )
                     }
-
-                    Spacer(Modifier.height(18.dp))
-
-                    if (activeSos.active) {
+                    Column {
                         Text(
-                            text = if (activeSos.silentMode) "SILENT SOS ACTIVE" else "EMERGENCY SOS BROADCASTING",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = SosCrimson,
-                            textAlign = TextAlign.Center
+                            text = if (isHindi) "आपातकालीन SOS केंद्र" else "Emergency SOS",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.onBackground,
+                            fontWeight = FontWeight.Bold
                         )
-                        Spacer(Modifier.height(4.dp))
-                        val mins = activeSos.elapsedSeconds / 60
-                        val secs = activeSos.elapsedSeconds % 60
                         Text(
-                            text = "Packet ${activeSos.packetId} • ${String.format("%02d:%02d", mins, secs)} • ${activeSos.deliveryStatus}",
+                            text = if (hardware.online) {
+                                "Cloud alerts + Offline BLE/Wi-Fi Direct Mesh armed"
+                            } else {
+                                "Zero-Signal Mesh Mode • Local queue + BLE relay ready"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MidnightIndigo
+                            color = colors.onSurfaceVariant
                         )
+                    }
+                }
+            }
+
+            // 2. 3-Tile Live Readiness Strip (Contacts, GPS, Network/Mesh)
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SosReadinessTile(
+                        icon = Icons.Filled.Groups,
+                        title = "Contacts",
+                        value = if (guardians.isEmpty()) "None set" else "${guardians.size} Ready",
+                        accent = if (guardians.isEmpty()) BrandWarning else BrandSuccess,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SosReadinessTile(
+                        icon = Icons.Filled.LocationOn,
+                        title = "GPS Lock",
+                        value = hardware.locationLabel.ifBlank { "Locked" },
+                        accent = BrandPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SosReadinessTile(
+                        icon = if (hardware.online) Icons.Filled.Wifi else Icons.Filled.WifiOff,
+                        title = "Network",
+                        value = if (hardware.online) "Online" else "Mesh (${meshState.discoveredPeers.size})",
+                        accent = if (hardware.online) BrandSuccess else BrandWarning,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 3. Main SOS Trigger / Active Broadcast Card
+            item {
+                SafeHerCard(
+                    modifier = Modifier.widthIn(max = 640.dp),
+                    containerColor = if (activeSos.active) {
+                        BrandEmergency.copy(alpha = 0.10f)
+                    } else {
+                        colors.surface
+                    },
+                    borderColor = if (activeSos.active || countdownActive) {
+                        BrandEmergency.copy(alpha = 0.50f)
+                    } else {
+                        colors.outline
+                    },
+                    cornerRadius = 24.dp,
+                    elevation = 2.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(
+                                text = if (hardware.online) "Online + Mesh" else "Zero-Signal Mesh",
+                                containerColor = if (hardware.online) {
+                                    BrandSuccess.copy(alpha = 0.14f)
+                                } else {
+                                    BrandWarning.copy(alpha = 0.15f)
+                                },
+                                contentColor = if (hardware.online) BrandSuccess else BrandWarning,
+                                icon = Icons.Filled.BluetoothConnected
+                            )
+                            StatusPill(
+                                text = "${meshState.discoveredPeers.size} Relay Peer(s)",
+                                containerColor = colors.primaryContainer,
+                                contentColor = colors.primary
+                            )
+                        }
 
                         Spacer(Modifier.height(18.dp))
 
-                        Box(
-                            modifier = Modifier.size(164.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(152.dp)
-                                    .scale(pulseScale)
-                                    .clip(CircleShape)
-                                    .background(SosCrimson.copy(alpha = 0.20f))
+                        if (activeSos.active) {
+                            Text(
+                                text = if (activeSos.silentMode) "SILENT SOS ACTIVE" else "EMERGENCY SOS BROADCASTING",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = BrandEmergency,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
                             )
+                            Spacer(Modifier.height(4.dp))
+                            val mins = activeSos.elapsedSeconds / 60
+                            val secs = activeSos.elapsedSeconds % 60
+                            Text(
+                                text = "Packet ${activeSos.packetId} • ${String.format(Locale.US, "%02d:%02d", mins, secs)} • ${activeSos.deliveryStatus}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+
+                            Spacer(Modifier.height(18.dp))
+
                             Box(
-                                modifier = Modifier
-                                    .size(124.dp)
-                                    .shadow(10.dp, CircleShape, spotColor = SosCrimson)
-                                    .clip(CircleShape)
-                                    .background(CardWhite)
-                                    .padding(5.dp)
-                                    .clip(CircleShape)
-                                    .background(SosCrimson),
+                                modifier = Modifier.size(168.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("ACTIVE", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
-                                    Text("${activeSos.meshHops} Hop(s)", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-
-                        if (activeSos.audioRecordingActive) {
-                            StatusPill(
-                                text = "Encrypted Audio Evidence Recording",
-                                containerColor = CardWhite,
-                                contentColor = SosCrimson,
-                                icon = Icons.Filled.GraphicEq
-                            )
-                            Spacer(Modifier.height(12.dp))
-                        }
-
-                        Surface(
-                            color = CardWhite,
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, CardBorderLavender),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text("Offline Relay & AI Responder Brief", style = MaterialTheme.typography.titleSmall, color = RoyalViolet)
-                                Spacer(Modifier.height(4.dp))
-                                if (activeSos.generatingSummary) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = RoyalViolet)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Preparing incident brief...", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                Box(
+                                    modifier = Modifier
+                                        .size(156.dp)
+                                        .scale(pulseScale)
+                                        .clip(CircleShape)
+                                        .background(BrandEmergency.copy(alpha = 0.22f))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(126.dp)
+                                        .shadow(12.dp, CircleShape, spotColor = BrandEmergency)
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .padding(5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color(0xFFEF4444), BrandEmergency)
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "ACTIVE",
+                                            fontFamily = PoppinsFont,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 20.sp
+                                        )
+                                        Text(
+                                            text = "${activeSos.meshHops} Hop(s)",
+                                            color = Color.White.copy(alpha = 0.90f),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
                                     }
-                                } else {
-                                    Text(
-                                        text = activeSos.aiEmergencySummary.ifBlank { meshState.lastRelayLog },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MidnightIndigo
-                                    )
                                 }
-                                if (activeSos.relayedPeers.isNotEmpty()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "Mesh Relays: ${activeSos.relayedPeers.joinToString(" -> ")}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SafeEmerald
-                                    )
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                HorizontalDivider(color = CardBorderLavender)
-                                Spacer(Modifier.height(8.dp))
-                                Text("Emergency Alert Status", style = MaterialTheme.typography.labelMedium, color = MidnightIndigo, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(4.dp))
-                                SosStatusStepRow("GPS Location Captured (${hardware.locationLabel})", completed = true)
-                                SosStatusStepRow("Stored in Local Offline Queue (${activeSos.packetId})", completed = true)
-                                SosStatusStepRow("Offline Mesh Broadcast (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0)
-                                SosStatusStepRow("Cloud & Guardians Notified", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
                             }
-                        }
 
-                        Spacer(Modifier.height(14.dp))
+                            Spacer(Modifier.height(14.dp))
 
-                        Button(
-                            onClick = onRequestCancelSos,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("sos_cancel_verified_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MidnightIndigo)
-                        ) {
-                            Icon(Icons.Filled.Lock, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (prefs.hasPinConfigured) "I'm Safe — Cancel with PIN" else "I'm Safe — Deactivate SOS")
-                        }
-                    } else {
-                        Text(
-                            text = if (countdownActive) {
-                                "Emergency Countdown: ${countdownSeconds}s"
-                            } else if (isHindi) {
-                                "तत्काल आपातकालीन सहायता"
-                            } else {
-                                "One-Tap or Hold for Emergency SOS"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = if (countdownActive) SosCrimson else MidnightIndigo,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (countdownActive) {
-                                "Tap Cancel below to stop before emergency broadcast triggers."
-                            } else {
-                                "Tap for instant SOS or Press & Hold for a 3-second countdown. Broadcasts live location & offline BLE/Wi-Fi relays."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SlateLavender,
-                            textAlign = TextAlign.Center
-                        )
+                            if (activeSos.audioRecordingActive) {
+                                StatusPill(
+                                    text = "Encrypted Audio Evidence Recording",
+                                    containerColor = colors.surface,
+                                    contentColor = BrandEmergency,
+                                    icon = Icons.Filled.GraphicEq
+                                )
+                                Spacer(Modifier.height(12.dp))
+                            }
 
-                        Spacer(Modifier.height(22.dp))
-
-                        Box(
-                            modifier = Modifier.size(172.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(162.dp)
-                                    .scale(pulseScale)
-                                    .clip(CircleShape)
-                                    .background(SosCrimson.copy(alpha = if (countdownActive) 0.24f else 0.12f))
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(134.dp)
-                                    .shadow(12.dp, CircleShape, spotColor = SosCrimson)
-                                    .clip(CircleShape)
-                                    .background(CardWhite)
-                                    .padding(5.dp)
-                                    .clip(CircleShape)
-                                    .background(SosCrimson)
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (countdownActive) {
-                                                countdownActive = false
-                                            } else {
-                                                onTriggerSos("BUTTON", prefs.silentSosDefault)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            if (!countdownActive) {
-                                                countdownActive = true
-                                            }
-                                        }
-                                    )
-                                    .testTag("sos_big_trigger_button"),
-                                contentAlignment = Alignment.Center
+                            Surface(
+                                color = colors.surface,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, colors.outline),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(modifier = Modifier.padding(14.dp)) {
                                     Text(
-                                        text = if (countdownActive) "$countdownSeconds" else "SOS",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = if (countdownActive) 42.sp else 32.sp,
-                                        letterSpacing = 2.sp
+                                        text = "Offline Relay & AI Responder Brief",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.primary,
+                                        fontWeight = FontWeight.Bold
                                     )
+                                    Spacer(Modifier.height(4.dp))
+                                    if (activeSos.generatingSummary) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.primary
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "Preparing incident brief...",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = activeSos.aiEmergencySummary.ifBlank { meshState.lastRelayLog },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurface
+                                        )
+                                    }
+                                    if (activeSos.relayedPeers.isNotEmpty()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "Mesh Relays: ${activeSos.relayedPeers.joinToString(" -> ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = BrandSuccess
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    HorizontalDivider(color = colors.outlineVariant)
+                                    Spacer(Modifier.height(8.dp))
                                     Text(
-                                        text = if (countdownActive) {
-                                            "TAP TO CANCEL"
-                                        } else if (prefs.silentSosDefault) {
-                                            "TAP / HOLD"
-                                        } else {
-                                            "TAP OR HOLD"
-                                        },
-                                        color = Color.White.copy(alpha = 0.92f),
-                                        style = MaterialTheme.typography.labelSmall
+                                        text = "Emergency Delivery Checklist",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onSurface,
+                                        fontWeight = FontWeight.Bold
                                     )
+                                    Spacer(Modifier.height(4.dp))
+                                    SosStatusStepRow("GPS Location Captured (${hardware.locationLabel})", completed = true)
+                                    SosStatusStepRow("Stored in Local Offline Queue (${activeSos.packetId})", completed = true)
+                                    SosStatusStepRow("Offline Mesh Broadcast (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0)
+                                    SosStatusStepRow("Cloud & Guardians Notified", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
                                 }
                             }
-                        }
 
-                        Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(14.dp))
 
-                        if (countdownActive) {
                             Button(
-                                onClick = { countdownActive = false },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MidnightIndigo),
+                                onClick = onRequestCancelSos,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("sos_cancel_countdown_button")
+                                    .height(52.dp)
+                                    .testTag("sos_cancel_verified_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.onBackground,
+                                    contentColor = colors.background
+                                )
                             ) {
-                                Text("Cancel Countdown")
+                                Icon(Icons.Filled.Lock, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (prefs.hasPinConfigured) "I'm Safe — Cancel with PIN" else "I'm Safe — Deactivate SOS",
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SafeHerOutlinedButton(
-                                    text = "3s Countdown SOS",
-                                    icon = Icons.Filled.PowerSettingsNew,
-                                    borderColor = SosCrimson.copy(alpha = 0.45f),
-                                    contentColor = SosCrimson,
-                                    onClick = { countdownActive = true },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("sos_countdown_trigger_button")
-                                )
-                                SafeHerOutlinedButton(
-                                    text = "Silent SOS",
-                                    icon = Icons.Filled.NotificationsOff,
-                                    borderColor = RoyalViolet.copy(alpha = 0.45f),
-                                    contentColor = RoyalViolet,
-                                    onClick = { onTriggerSos("SILENT", true) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("sos_silent_trigger_button")
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = onDial112,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("sos_call_112_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = SosCrimson)
-                        ) {
-                            Icon(Icons.Filled.Call, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Call 112")
-                        }
-                        Button(
-                            onClick = onSendEmergencySms,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("sos_send_sms_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet)
-                        ) {
-                            Icon(Icons.Filled.Sms, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("SOS SMS")
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Hands-Free Triggers & Consent Card
-        item {
-            SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = if (isHindi) "हैंड्स-फ़्री SOS सेटिंग्स" else "Hands-Free Triggers & Consent",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MidnightIndigo
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    TriggerToggleRow(
-                        icon = Icons.Filled.Vibration,
-                        title = "Shake-to-Trigger SOS",
-                        subtitle = if (hardware.shakeGuardActive) "Accelerometer active (3 firm shakes)" else "Paused",
-                        checked = prefs.shakeSosEnabled,
-                        onCheckedChange = onToggleShakeSos
-                    )
-                    HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 8.dp))
-                    TriggerToggleRow(
-                        icon = Icons.Filled.NotificationsOff,
-                        title = "Silent SOS Default",
-                        subtitle = "Discreet alert without siren or vibration",
-                        checked = prefs.silentSosDefault,
-                        onCheckedChange = onToggleSilentDefault
-                    )
-                    HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 8.dp))
-                    TriggerToggleRow(
-                        icon = Icons.Filled.Mic,
-                        title = "Auto Audio Recording (Consent)",
-                        subtitle = "Encrypts ambient audio into Evidence Vault during SOS",
-                        checked = prefs.autoAudioRecordConsent,
-                        onCheckedChange = onToggleAutoAudio
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    SafeHerCalloutBanner(
-                        icon = Icons.Filled.PowerSettingsNew,
-                        text = "Tip: Rapidly pressing the Android Power button 3–5 times invokes system Emergency SOS (112) alongside SafeHer."
-                    )
-                }
-            }
-        }
-
-        // 4. Offline Store-and-Forward Queue
-        item {
-            SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Offline Store-and-Forward Queue", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
                             Text(
-                                text = "${offlinePackets.count { !it.syncedToCloud }} pending sync • ${offlinePackets.size} total",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SlateLavender
+                                text = if (countdownActive) {
+                                    "Sending Emergency SOS in ${countdownSeconds}s"
+                                } else if (isHindi) {
+                                    "तत्काल आपातकालीन सहायता"
+                                } else {
+                                    "Tap for 3-Second Emergency SOS"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                color = if (countdownActive) BrandEmergency else colors.onSurface,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
                             )
-                        }
-                        TextButton(
-                            onClick = onFlushOfflineQueue,
-                            modifier = Modifier.testTag("sos_sync_queue_button")
-                        ) {
-                            Icon(Icons.Filled.CloudSync, null, tint = RoyalViolet, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Sync", color = RoyalViolet)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (offlinePackets.isEmpty()) {
-                        Text(
-                            text = "No queued packets. Offline SOS triggers store encrypted packets locally and auto-sync when connectivity returns.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SlateLavender
-                        )
-                    } else {
-                        offlinePackets.take(5).forEach { pkt ->
-                            Surface(
-                                color = LavenderMist,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, CardBorderLavender),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (countdownActive) {
+                                    "Tap Cancel below to stop before contacts and mesh relays are alerted."
+                                } else {
+                                    "Safe 3-second countdown prevents accidental alerts. Broadcasts live GPS, guardian alerts & offline mesh relays."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+
+                            Spacer(Modifier.height(22.dp))
+
+                            Box(
+                                modifier = Modifier.size(176.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Box(
+                                    modifier = Modifier
+                                        .size(164.dp)
+                                        .scale(pulseScale)
+                                        .clip(CircleShape)
+                                        .background(BrandEmergency.copy(alpha = if (countdownActive) 0.25f else 0.13f))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(136.dp)
+                                        .shadow(14.dp, CircleShape, spotColor = BrandEmergency)
+                                        .clip(CircleShape)
+                                        .background(colors.surface)
+                                        .padding(5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color(0xFFEF4444), BrandEmergency)
+                                            )
+                                        )
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (countdownActive) {
+                                                    countdownActive = false
+                                                } else {
+                                                    countdownActive = true
+                                                }
+                                            },
+                                            onLongClick = {
+                                                countdownActive = false
+                                                onTriggerSos("LONG_PRESS", prefs.silentSosDefault)
+                                            }
+                                        )
+                                        .testTag("sos_big_trigger_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("${pkt.packetId} • ${pkt.triggerType}", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
-                                        Text("${pkt.locationLabel} • ${pkt.hopCount} hop(s) • ${pkt.transport}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = if (countdownActive) "$countdownSeconds" else "SOS",
+                                            fontFamily = PoppinsFont,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = if (countdownActive) 42.sp else 32.sp,
+                                            letterSpacing = 1.5.sp
+                                        )
+                                        Text(
+                                            text = if (countdownActive) "TAP TO CANCEL" else "TAP • HOLD NOW",
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
-                                    StatusPill(
-                                        text = if (pkt.syncedToCloud) "SYNCED" else pkt.deliveryStatus,
-                                        containerColor = if (pkt.syncedToCloud) SafeEmeraldSoft else AmberWarnSoft,
-                                        contentColor = if (pkt.syncedToCloud) SafeEmerald else AmberWarn
+                                }
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+
+                            if (countdownActive) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = { countdownActive = false },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.onBackground,
+                                            contentColor = colors.background
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("sos_cancel_countdown_button")
+                                    ) {
+                                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            countdownActive = false
+                                            onTriggerSos("IMMEDIATE_OVERRIDE", prefs.silentSosDefault)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BrandEmergency,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("sos_send_immediately_button")
+                                    ) {
+                                        Text("Send Now", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SafeHerOutlinedButton(
+                                        text = "3s Countdown",
+                                        icon = Icons.Filled.PowerSettingsNew,
+                                        borderColor = BrandEmergency.copy(alpha = 0.45f),
+                                        contentColor = BrandEmergency,
+                                        onClick = { countdownActive = true },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("sos_countdown_trigger_button")
+                                    )
+                                    SafeHerOutlinedButton(
+                                        text = "Silent SOS",
+                                        icon = Icons.Filled.NotificationsOff,
+                                        borderColor = colors.secondary.copy(alpha = 0.45f),
+                                        contentColor = colors.secondary,
+                                        onClick = { onTriggerSos("SILENT", true) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("sos_silent_trigger_button")
                                     )
                                 }
                             }
                         }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onDial112,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
+                                    .testTag("sos_call_112_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrandEmergency,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Filled.Call, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Call 112", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = onSendEmergencySms,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
+                                    .testTag("sos_send_sms_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.primary,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Filled.Sms, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("SOS SMS", fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // 5. Emergency Incident History
-        if (incidentHistory.isNotEmpty()) {
+            // 4. Hands-Free Triggers & Consent Card
             item {
                 SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Emergency Incident History", style = MaterialTheme.typography.titleMedium, color = MidnightIndigo)
-                        Spacer(Modifier.height(8.dp))
-                        incidentHistory.take(6).forEachIndexed { idx, inc ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { selectedIncident = inc }
-                                    .padding(vertical = 8.dp, horizontal = 4.dp)
-                                    .testTag("sos_incident_row_$idx"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("${inc.triggerType} SOS • ${inc.locationLabel}", style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
-                                    if (inc.aiSummary.isNotBlank()) {
-                                        Text(inc.aiSummary, style = MaterialTheme.typography.bodySmall, color = SlateLavender, maxLines = 2)
-                                    }
-                                    Text("Tap for full incident summary", style = MaterialTheme.typography.labelSmall, color = RoyalViolet)
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                StatusPill(
-                                    text = inc.status,
-                                    containerColor = if (inc.status == "ACTIVE") SosCrimsonSoft else SafeEmeraldSoft,
-                                    contentColor = if (inc.status == "ACTIVE") SosCrimson else SafeEmerald
+                        Text(
+                            text = if (isHindi) "हैंड्स-फ़्री SOS सेटिंग्स" else "Hands-Free Triggers & Consent",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TriggerToggleRow(
+                            icon = Icons.Filled.Vibration,
+                            title = "Shake-to-Trigger SOS",
+                            subtitle = if (hardware.shakeGuardActive) "Accelerometer active (3 firm shakes)" else "Paused",
+                            checked = prefs.shakeSosEnabled,
+                            onCheckedChange = onToggleShakeSos
+                        )
+                        HorizontalDivider(
+                            color = colors.outlineVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                        TriggerToggleRow(
+                            icon = Icons.Filled.NotificationsOff,
+                            title = "Silent SOS Default",
+                            subtitle = "Discreet alert without siren or vibration",
+                            checked = prefs.silentSosDefault,
+                            onCheckedChange = onToggleSilentDefault
+                        )
+                        HorizontalDivider(
+                            color = colors.outlineVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                        TriggerToggleRow(
+                            icon = Icons.Filled.Mic,
+                            title = "Auto Audio Recording (Consent)",
+                            subtitle = "Encrypts ambient audio into Evidence Vault during SOS",
+                            checked = prefs.autoAudioRecordConsent,
+                            onCheckedChange = onToggleAutoAudio
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        SafeHerCalloutBanner(
+                            icon = Icons.Filled.PowerSettingsNew,
+                            text = "Tip: Rapidly pressing your Android Power button 3–5 times invokes system Emergency SOS (112) alongside SafeHer."
+                        )
+                    }
+                }
+            }
+
+            // 5. Offline Store-and-Forward Queue
+            item {
+                SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "Offline Store-and-Forward Queue",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${offlinePackets.count { !it.syncedToCloud }} pending sync • ${offlinePackets.size} total",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
                                 )
                             }
-                            if (idx < incidentHistory.take(6).lastIndex) {
-                                HorizontalDivider(color = CardBorderLavender.copy(alpha = 0.7f))
+                            TextButton(
+                                onClick = onFlushOfflineQueue,
+                                modifier = Modifier.testTag("sos_sync_queue_button")
+                            ) {
+                                Icon(Icons.Filled.CloudSync, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sync", color = colors.primary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (offlinePackets.isEmpty()) {
+                            Text(
+                                text = "No queued packets. Offline SOS triggers store encrypted packets locally and auto-sync when connectivity returns.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        } else {
+                            offlinePackets.take(5).forEach { pkt ->
+                                Surface(
+                                    color = colors.surfaceVariant.copy(alpha = 0.50f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, colors.outline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${pkt.packetId} • ${pkt.triggerType}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.onSurface,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "${pkt.locationLabel} • ${pkt.hopCount} hop(s) • ${pkt.transport}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant
+                                            )
+                                        }
+                                        StatusPill(
+                                            text = if (pkt.syncedToCloud) "SYNCED" else pkt.deliveryStatus,
+                                            containerColor = if (pkt.syncedToCloud) {
+                                                BrandSuccess.copy(alpha = 0.14f)
+                                            } else {
+                                                BrandWarning.copy(alpha = 0.15f)
+                                            },
+                                            contentColor = if (pkt.syncedToCloud) BrandSuccess else BrandWarning
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+
+            // 6. Emergency Incident History
+            if (incidentHistory.isNotEmpty()) {
+                item {
+                    SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Emergency Incident History",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSurface,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            incidentHistory.take(6).forEachIndexed { idx, inc ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { selectedIncident = inc }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("sos_incident_row_$idx"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${inc.triggerType} SOS • ${inc.locationLabel}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.onSurface,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (inc.aiSummary.isNotBlank()) {
+                                            Text(
+                                                text = inc.aiSummary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 2
+                                            )
+                                        }
+                                        Text(
+                                            text = "Tap for full incident summary",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.primary
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    StatusPill(
+                                        text = inc.status,
+                                        containerColor = if (inc.status == "ACTIVE") {
+                                            BrandEmergency.copy(alpha = 0.14f)
+                                        } else {
+                                            BrandSuccess.copy(alpha = 0.14f)
+                                        },
+                                        contentColor = if (inc.status == "ACTIVE") BrandEmergency else BrandSuccess
+                                    )
+                                }
+                                if (idx < incidentHistory.take(6).lastIndex) {
+                                    HorizontalDivider(color = colors.outlineVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     selectedIncident?.let { inc ->
         AlertDialog(
             onDismissRequest = { selectedIncident = null },
-            containerColor = CardWhite,
-            title = { Text("${inc.triggerType} SOS Incident Summary", color = MidnightIndigo) },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = "${inc.triggerType} SOS Incident Summary",
+                    color = colors.onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(
                             text = inc.status,
-                            containerColor = if (inc.status == "ACTIVE") SosCrimsonSoft else SafeEmeraldSoft,
-                            contentColor = if (inc.status == "ACTIVE") SosCrimson else SafeEmerald
+                            containerColor = if (inc.status == "ACTIVE") {
+                                BrandEmergency.copy(alpha = 0.14f)
+                            } else {
+                                BrandSuccess.copy(alpha = 0.14f)
+                            },
+                            contentColor = if (inc.status == "ACTIVE") BrandEmergency else BrandSuccess
                         )
-                        StatusPill(inc.deliveryStatus, LavenderSurfaceTint, RoyalViolet)
+                        StatusPill(inc.deliveryStatus, colors.primaryContainer, colors.primary)
                     }
-                    Text("Location: ${inc.locationLabel}", style = MaterialTheme.typography.bodySmall, color = MidnightIndigo)
                     Text(
-                        text = "Coordinates: ${String.format("%.5f", inc.latitude)}, ${String.format("%.5f", inc.longitude)} • Mesh Hops: ${inc.meshHops}",
+                        text = "Location: ${inc.locationLabel}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = SlateLavender
+                        color = colors.onSurface
+                    )
+                    Text(
+                        text = "Coordinates: ${String.format(Locale.US, "%.5f", inc.latitude)}, ${String.format(Locale.US, "%.5f", inc.longitude)} • Mesh Hops: ${inc.meshHops}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
                     )
                     if (inc.aiSummary.isNotBlank()) {
-                        HorizontalDivider(color = CardBorderLavender)
-                        Text("AI Responder Summary", style = MaterialTheme.typography.labelMedium, color = RoyalViolet, fontWeight = FontWeight.Bold)
-                        Text(inc.aiSummary, style = MaterialTheme.typography.bodySmall, color = MidnightIndigo)
+                        HorizontalDivider(color = colors.outlineVariant)
+                        Text(
+                            text = "AI Responder Summary",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = inc.aiSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurface
+                        )
                     }
                     if (inc.notes.isNotBlank()) {
-                        Text("Notes: ${inc.notes}", style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+                        Text(
+                            text = "Notes: ${inc.notes}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
                     }
                 }
             },
@@ -701,7 +901,7 @@ fun SosCommandScreen(
                         onShareIncident(inc)
                     },
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -709,14 +909,68 @@ fun SosCommandScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { selectedIncident = null }) { Text("Close", color = SlateLavender) }
+                TextButton(onClick = { selectedIncident = null }) {
+                    Text("Close", color = colors.onSurfaceVariant)
+                }
             }
         )
     }
 }
 
 @Composable
+private fun SosReadinessTile(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outline),
+        shadowElevation = 1.dp,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurface,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun SosStatusStepRow(label: String, completed: Boolean) {
+    val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -726,14 +980,14 @@ private fun SosStatusStepRow(label: String, completed: Boolean) {
         Icon(
             imageVector = Icons.Filled.CheckCircle,
             contentDescription = null,
-            tint = if (completed) SafeEmerald else SlateLavender.copy(alpha = 0.4f),
+            tint = if (completed) BrandSuccess else colors.onSurfaceVariant.copy(alpha = 0.35f),
             modifier = Modifier.size(15.dp)
         )
         Spacer(Modifier.width(6.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (completed) MidnightIndigo else SlateLavender
+            color = if (completed) colors.onSurface else colors.onSurfaceVariant
         )
     }
 }
@@ -746,6 +1000,7 @@ private fun TriggerToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -753,15 +1008,24 @@ private fun TriggerToggleRow(
         LavenderIconBadge(icon = icon, sizeDp = 40)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightIndigo)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SlateLavender)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurface,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = RoyalViolet
+                checkedTrackColor = colors.primary
             )
         )
     }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.Locale
 import com.example.core.AiAssessmentState
 import com.example.core.AiSafetyEngine
 import com.example.core.AllowedMediaKind
@@ -12,12 +13,15 @@ import com.example.core.AuthBruteForceProtector
 import com.example.core.CircuitHealthSnapshot
 import com.example.core.EvidenceVaultCrypto
 import com.example.core.HardwareStatus
+import com.example.core.LocationValidator
 import com.example.core.MediaUploadValidator
 import com.example.core.MediaValidationResult
 import com.example.core.MeshEngineState
 import com.example.core.MeshPeerDevice
 import com.example.core.OfflineMeshController
+import com.example.core.OfflineSosMeshProtocol
 import com.example.core.RenderedFragmentCache
+import com.example.core.SafeHerDomainRules
 import com.example.core.SafeHerSecurityLogger
 import com.example.core.SafetyHardwareMonitor
 import com.example.core.SecurityInputValidator
@@ -59,6 +63,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -122,8 +127,12 @@ class SafeHerViewModel(
     private val prefsStore = SecurityPrefsStore(appContext)
     private val aiEngine = AiSafetyEngine()
     private val meshController = OfflineMeshController(appContext)
+    private val meshProtocol = OfflineSosMeshProtocol()
     private val hardwareMonitor = SafetyHardwareMonitor(appContext)
     private val voiceAssistant = VoiceAndTtsAssistant(appContext)
+
+    private val isCloudSignedIn: Boolean
+        get() = currentUserId != "local_offline_user" && Firebase.auth.currentUser?.uid == currentUserId
     private val pinBruteForceProtector = AuthBruteForceProtector(
         publicFailureMessage = ValidationResult.GENERIC_PIN_ERROR,
         onAccountLocked = { _, _ ->
@@ -200,37 +209,65 @@ class SafeHerViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val userProfile: StateFlow<UserProfile?> = combine(
-        cloudRepo.observeUserProfile().safeCloudFlow("Failed to sync user profile"),
+        if (isCloudSignedIn) {
+            cloudRepo.observeUserProfile().safeCloudFlow("Failed to sync user profile")
+        } else {
+            flowOf(UserProfile(id = currentUserId, userId = currentUserId, fullName = "SafeHer Member"))
+        },
         _optimisticProfile
     ) { server, overlay -> overlay.merge(server) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     val guardians: StateFlow<List<TrustedGuardian>> = combine(
-        cloudRepo.observeGuardians().safeCloudFlow("Failed to sync guardians"),
+        if (isCloudSignedIn) {
+            cloudRepo.observeGuardians().safeCloudFlow("Failed to sync guardians")
+        } else {
+            flowOf(emptyList())
+        },
         _optimisticGuardians
     ) { server, overlay -> overlay.merge(server) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val incidents: StateFlow<List<SosIncident>> = cloudRepo.observeIncidents()
-        .safeCloudFlow("Failed to sync incident history")
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val incidents: StateFlow<List<SosIncident>> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeIncidents().safeCloudFlow("Failed to sync incident history")
+        } else {
+            flowOf(emptyList())
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val journeys: StateFlow<List<SafeJourneyRecord>> = cloudRepo.observeJourneys()
-        .safeCloudFlow("Failed to sync journeys")
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val journeys: StateFlow<List<SafeJourneyRecord>> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeJourneys().safeCloudFlow("Failed to sync journeys")
+        } else {
+            flowOf(emptyList())
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val cloudEvidence: StateFlow<List<EvidenceMetadata>> = cloudRepo.observeEvidenceCloud()
-        .safeCloudFlow("Failed to sync evidence backups")
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val cloudEvidence: StateFlow<List<EvidenceMetadata>> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeEvidenceCloud().safeCloudFlow("Failed to sync evidence backups")
+        } else {
+            flowOf(emptyList())
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val communityReports: StateFlow<List<CommunityReport>> = combine(
-        cloudRepo.observeCommunityReports().safeCloudFlow("Failed to sync community reports"),
+        if (isCloudSignedIn) {
+            cloudRepo.observeCommunityReports().safeCloudFlow("Failed to sync community reports")
+        } else {
+            flowOf(emptyList())
+        },
         _optimisticReports
     ) { server, overlay -> overlay.merge(server) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val volunteers: StateFlow<List<VolunteerProfile>> = combine(
-        cloudRepo.observeVolunteers().safeCloudFlow("Failed to sync nearby volunteers"),
+        if (isCloudSignedIn) {
+            cloudRepo.observeVolunteers().safeCloudFlow("Failed to sync nearby volunteers")
+        } else {
+            flowOf(emptyList())
+        },
         _optimisticVolunteers
     ) { server, overlay -> overlay.merge(server) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -255,17 +292,8 @@ class SafeHerViewModel(
     private fun bootstrapSession() {
         viewModelScope.launch {
             val prefs = prefsStore.prefsFlow.first()
-            val user = Firebase.auth.currentUser
-            if (user != null && user.uid == currentUserId) {
-                cloudRepo.ensureUserProfile(
-                    fullName = user.displayName ?: "Riya Sharma",
-                    email = user.email.orEmpty(),
-                    phone = prefs.cachedPhone,
-                    photoUri = user.photoUrl?.toString().orEmpty()
-                )
-            }
 
-            // Load last-known GPS breadcrumb from Room
+            // 1. Load local offline state & start hardware monitoring immediately (zero network blocking)
             val lastLoc = dao.getLastKnownLocation()
             hardwareMonitor.refreshLocation(
                 fallbackLat = lastLoc?.latitude,
@@ -273,7 +301,6 @@ class SafeHerViewModel(
                 fallbackLabel = lastLoc?.locationLabel
             )
 
-            // Start real hardware monitoring (connectivity watchdog + shake sensor + battery)
             hardwareMonitor.startMonitoring(
                 shakeEnabled = prefs.shakeSosEnabled,
                 onShakeDetected = {
@@ -311,7 +338,18 @@ class SafeHerViewModel(
                 )
             }
 
-            // Sync any previously queued offline packets/evidence
+            // 2. Run cloud profile bootstrap & offline queue sync asynchronously when online
+            val user = Firebase.auth.currentUser
+            if (user != null && user.uid == currentUserId && hardwareMonitor.status.value.online) {
+                viewModelScope.launch {
+                    cloudRepo.ensureUserProfile(
+                        fullName = user.displayName ?: "Riya Sharma",
+                        email = user.email.orEmpty(),
+                        phone = prefs.cachedPhone,
+                        photoUri = user.photoUrl?.toString().orEmpty()
+                    )
+                }
+            }
             syncPendingOfflineData()
         }
     }
@@ -405,7 +443,7 @@ class SafeHerViewModel(
         viewModelScope.launch {
             val hw = hardwareMonitor.status.value
             val prefs = securityPrefs.value
-            val packetId = "SOS-${UUID.randomUUID().toString().take(8).uppercase()}"
+            val packetId = meshProtocol.generateUniquePacketId()
             val sender = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
 
             if (!silentMode) {
@@ -415,30 +453,26 @@ class SafeHerViewModel(
             // 1. Broadcast via Bluetooth LE + Wi-Fi Direct mesh (plus Field Test relays if enabled)
             val (hops, relayedPeers) = meshController.broadcastSosBeacon(packetId, prefs.fieldTestMode)
             val initialDelivery = when {
-                hw.online -> "SYNCED_CLOUD"
+                hw.online && isCloudSignedIn -> "SYNCED_CLOUD"
                 hops > 0 -> "RELAYED_MESH"
                 else -> "QUEUED_OFFLINE"
             }
 
             // 2. Always persist durably to local Room store-and-forward queue first (works at 0% signal!)
-            dao.upsertSosPacket(
-                OfflineSosPacketEntity(
-                    packetId = packetId,
-                    senderLabel = sender,
-                    triggerType = triggerType,
-                    silentMode = silentMode,
-                    latitude = hw.latitude,
-                    longitude = hw.longitude,
-                    locationLabel = hw.locationLabel,
-                    batteryPercent = hw.batteryPercent,
-                    transport = if (hops > 0) "BLE+WIFI_DIRECT" else "STORE_AND_FORWARD",
-                    hopCount = hops,
-                    maxHops = 5,
-                    deliveryStatus = initialDelivery,
-                    relayedPeers = relayedPeers.joinToString(", "),
-                    syncedToCloud = false
-                )
+            val offlinePacket = meshProtocol.createOfflinePacket(
+                senderLabel = sender,
+                triggerType = triggerType,
+                silentMode = silentMode,
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                locationLabel = hw.locationLabel,
+                batteryPercent = hw.batteryPercent,
+                hops = hops,
+                relayedPeers = relayedPeers,
+                initialDeliveryStatus = initialDelivery,
+                packetId = packetId
             )
+            dao.upsertSosPacket(offlinePacket)
 
             // 3. Consent-based automatic audio recording
             val audioStarted = if (prefs.autoAudioRecordConsent) {
@@ -480,25 +514,27 @@ class SafeHerViewModel(
                 userName = sender,
                 triggerType = triggerType,
                 locationLabel = hw.locationLabel,
-                latitude = hw.latitude,
-                longitude = hw.longitude,
+                latitude = offlinePacket.latitude,
+                longitude = offlinePacket.longitude,
                 batteryPercent = hw.batteryPercent,
                 meshHops = hops,
                 silentMode = silentMode,
-                enforcePerUserQuota = { cloudRepo.consumeDailyAiQuota() }
+                enforcePerUserQuota = {
+                    if (isCloudSignedIn) cloudRepo.consumeDailyAiQuota() else Result.success(Unit)
+                }
             )
             val summaryText = summaryResult.getOrElse {
                 "SOS $packetId triggered via $triggerType at ${hw.locationLabel}. Battery ${hw.batteryPercent}%. Mesh hops: $hops."
             }
             _activeSos.update { it.copy(aiEmergencySummary = summaryText, generatingSummary = false) }
 
-            // 6. If online, sync immediately to Firestore
-            if (hw.online) {
+            // 6. If online and authenticated to Firebase, sync immediately to Firestore
+            if (hw.online && isCloudSignedIn) {
                 val created = cloudRepo.createIncident(
                     triggerType = triggerType,
                     silentMode = silentMode,
-                    latitude = hw.latitude,
-                    longitude = hw.longitude,
+                    latitude = offlinePacket.latitude,
+                    longitude = offlinePacket.longitude,
                     locationLabel = hw.locationLabel,
                     deliveryStatus = "SYNCED_CLOUD",
                     meshHops = hops.toLong(),
@@ -544,13 +580,15 @@ class SafeHerViewModel(
             }
 
             val terminal = if (resolvedSafely) "RESOLVED" else "CANCELLED"
-            current.incidentId?.let { id ->
-                cloudRepo.closeIncident(
-                    incidentId = id,
-                    terminalStatus = terminal,
-                    notes = "Closed after verified PIN/user confirmation.",
-                    aiSummary = current.aiEmergencySummary.takeIf { it.isNotBlank() }
-                )
+            if (isCloudSignedIn) {
+                current.incidentId?.let { id ->
+                    cloudRepo.closeIncident(
+                        incidentId = id,
+                        terminalStatus = terminal,
+                        notes = "Closed after verified PIN/user confirmation.",
+                        aiSummary = current.aiEmergencySummary.takeIf { it.isNotBlank() }
+                    )
+                }
             }
 
             _activeSos.value = ActiveSosState(active = false)
@@ -565,7 +603,10 @@ class SafeHerViewModel(
     }
 
     fun dialEmergency(number: String = "112") {
-        hardwareMonitor.launchEmergencyDial(number)
+        val opened = hardwareMonitor.launchEmergencyDial(number)
+        if (!opened) {
+            showMessage("No dialer app available on this device. Call $number manually.")
+        }
     }
 
     fun sendEmergencySmsToGuardians() {
@@ -576,7 +617,10 @@ class SafeHerViewModel(
         val smsBody = "SAFEHER EMERGENCY SOS! $userName needs urgent help. " +
             "Location: ${hw.locationLabel} ($mapLink). Battery: ${hw.batteryPercent}%. " +
             "Please call immediately or alert 112."
-        hardwareMonitor.launchEmergencySms(phones, smsBody)
+        val opened = hardwareMonitor.launchEmergencySms(phones, smsBody)
+        if (!opened) {
+            showMessage("No SMS app available on this device. Alert remains queued locally.")
+        }
     }
 
     fun buildLiveLocationShareIntent(): Intent {
@@ -584,7 +628,7 @@ class SafeHerViewModel(
         val userName = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
         val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
         val body = "SafeHer Live Location • $userName is currently near ${hw.locationLabel}. " +
-            "GPS: ${String.format("%.5f", hw.latitude)}, ${String.format("%.5f", hw.longitude)} ($mapLink). " +
+            "GPS: ${String.format(Locale.US, "%.5f", hw.latitude)}, ${String.format(Locale.US, "%.5f", hw.longitude)} ($mapLink). " +
             "Battery: ${hw.batteryPercent}%."
         return Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -612,9 +656,9 @@ class SafeHerViewModel(
     }
 
     fun syncPendingOfflineData() {
-        if (!hardwareMonitor.status.value.online) return
+        if (!hardwareMonitor.status.value.online || !isCloudSignedIn) return
         viewModelScope.launch {
-            val unsyncedPackets = dao.getUnsyncedSosPackets()
+            val unsyncedPackets = meshProtocol.selectPacketsForCloudSync(dao.getUnsyncedSosPackets())
             val unsyncedEvidence = dao.getUnsyncedEvidence()
             if (unsyncedPackets.isEmpty() && unsyncedEvidence.isEmpty()) return@launch
 
@@ -695,7 +739,9 @@ class SafeHerViewModel(
                 distressKeywordHeard = distressKeyword ?: _voiceDistressHeard.value,
                 nearbyReportCount = communityReports.value.size,
                 language = securityPrefs.value.language,
-                enforcePerUserQuota = { cloudRepo.consumeDailyAiQuota() }
+                enforcePerUserQuota = {
+                    if (isCloudSignedIn) cloudRepo.consumeDailyAiQuota() else Result.success(Unit)
+                }
             )
             result.onSuccess { assessment ->
                 _aiState.value = AiAssessmentState.Success(assessment)
@@ -752,7 +798,9 @@ class SafeHerViewModel(
                 hourOfDay = hour,
                 batteryPercent = hw.batteryPercent,
                 language = securityPrefs.value.language,
-                enforcePerUserQuota = { cloudRepo.consumeDailyAiQuota() }
+                enforcePerUserQuota = {
+                    if (isCloudSignedIn) cloudRepo.consumeDailyAiQuota() else Result.success(Unit)
+                }
             )
             result.onSuccess { (reply, isOffline) ->
                 _aiAssistantMessages.update { list ->
@@ -810,17 +858,31 @@ class SafeHerViewModel(
         sharedWithGuardians: Boolean,
         autoSosEnabled: Boolean
     ) {
+        val destCheck = SecurityInputValidator.validateFreeText(
+            raw = destination,
+            fieldName = "destination",
+            minLen = 2,
+            maxLen = 120,
+            context = "safe_journey"
+        )
+        if (destCheck is ValidationResult.Invalid) {
+            showMessage("Please enter a valid destination before starting your journey.")
+            return
+        }
+        val cleanDestination = (destCheck as ValidationResult.Valid).sanitizedValue
+        val safeCheckInMinutes = checkInMinutes.coerceIn(1, 120)
+
         viewModelScope.launch {
             val hw = hardwareMonitor.status.value
             val origin = hw.locationLabel
             var journeyId: String? = null
-            if (hw.online) {
+            if (hw.online && isCloudSignedIn) {
                 cloudRepo.startJourney(
                     originLabel = origin,
-                    destinationLabel = destination,
+                    destinationLabel = cleanDestination,
                     routeType = route.routeType,
                     etaMinutes = route.etaMinutes.toLong(),
-                    checkInMinutes = checkInMinutes.toLong(),
+                    checkInMinutes = safeCheckInMinutes.toLong(),
                     sharedWithGuardians = sharedWithGuardians,
                     autoSosEnabled = autoSosEnabled
                 ).onSuccess { journeyId = it }
@@ -831,10 +893,10 @@ class SafeHerViewModel(
                 paused = false,
                 journeyId = journeyId,
                 originLabel = origin,
-                destinationLabel = destination,
+                destinationLabel = cleanDestination,
                 selectedRoute = route,
                 etaRemainingMin = route.etaMinutes,
-                checkInCountdownSec = (checkInMinutes * 60).coerceAtMost(90),
+                checkInCountdownSec = (safeCheckInMinutes * 60).coerceAtMost(90),
                 checkInDue = false,
                 missedCheckIns = 0,
                 routeDeviated = false,
@@ -986,12 +1048,14 @@ class SafeHerViewModel(
                     delayedWarning = !deviated
                 )
             }
-            cur.journeyId?.let { id ->
-                cloudRepo.updateJourney(
-                    journeyId = id,
-                    status = if (deviated) "DEVIATED" else "DELAYED",
-                    missedCheckIns = cur.missedCheckIns.toLong()
-                )
+            if (isCloudSignedIn) {
+                cur.journeyId?.let { id ->
+                    cloudRepo.updateJourney(
+                        journeyId = id,
+                        status = if (deviated) "DEVIATED" else "DELAYED",
+                        missedCheckIns = cur.missedCheckIns.toLong()
+                    )
+                }
             }
             logAlert(
                 category = "DEVIATION",
@@ -1036,8 +1100,10 @@ class SafeHerViewModel(
         if (!cur.active) return
         viewModelScope.launch {
             journeyTimerJob?.cancel()
-            cur.journeyId?.let { id ->
-                cloudRepo.updateJourney(journeyId = id, status = "COMPLETED")
+            if (isCloudSignedIn) {
+                cur.journeyId?.let { id ->
+                    cloudRepo.updateJourney(journeyId = id, status = "COMPLETED")
+                }
             }
             _activeJourney.value = ActiveJourneyUiState(active = false)
             logAlert(
@@ -1050,16 +1116,57 @@ class SafeHerViewModel(
         }
     }
 
+    fun cancelSafeJourney() {
+        val cur = _activeJourney.value
+        if (!cur.active) return
+        viewModelScope.launch {
+            journeyTimerJob?.cancel()
+            if (isCloudSignedIn) {
+                cur.journeyId?.let { id ->
+                    cloudRepo.updateJourney(journeyId = id, status = "COMPLETED")
+                }
+            }
+            _activeJourney.value = ActiveJourneyUiState(active = false)
+            logAlert(
+                category = "JOURNEY",
+                title = "Safe Journey Cancelled",
+                message = "Tracking to ${cur.destinationLabel} was cancelled by the user.",
+                severity = "INFO"
+            )
+            showMessage("Journey cancelled. Live tracking stopped.")
+        }
+    }
+
     // --- MODULE 8: TRUSTED GUARDIANS (Optimistic UI + Batched Writes) ---
     fun addGuardian(name: String, phone: String, relation: String, priority: Long) {
-        val cleanName = name.trim().take(80)
-        val cleanPhone = phone.trim().take(24)
-        val cleanRelation = relation.trim().ifBlank { "Family" }.take(40)
-        val clampedPriority = priority.coerceIn(1L, 10L)
-        if (cleanName.isEmpty() || cleanPhone.length < 3) {
-            showMessage("Guardian name and valid phone are required.")
+        val nameCheck = SecurityInputValidator.validateName(name, "guardianName", "add_guardian")
+        val phoneCheck = SecurityInputValidator.validateRequiredPhone(phone, "guardianPhone", "add_guardian")
+        val relCheck = SecurityInputValidator.validateFreeText(
+            raw = relation.ifBlank { "Family" },
+            fieldName = "relation",
+            minLen = 1,
+            maxLen = 40,
+            context = "add_guardian"
+        )
+        if (nameCheck is ValidationResult.Invalid || phoneCheck is ValidationResult.Invalid || relCheck is ValidationResult.Invalid) {
+            showMessage("Enter a valid guardian name and phone number.")
             return
         }
+        val cleanName = (nameCheck as ValidationResult.Valid).sanitizedValue
+        val cleanPhone = (phoneCheck as ValidationResult.Valid).sanitizedValue
+        val cleanRelation = (relCheck as ValidationResult.Valid).sanitizedValue
+        val clampedPriority = priority.coerceIn(1L, 10L)
+
+        val currentGuardians = guardians.value
+        if (currentGuardians.size >= SafeHerDomainRules.MAX_TRUSTED_GUARDIANS) {
+            showMessage("Maximum of ${SafeHerDomainRules.MAX_TRUSTED_GUARDIANS} trusted guardians reached.")
+            return
+        }
+        if (SafeHerDomainRules.isDuplicateGuardianPhone(cleanPhone, currentGuardians.map { it.phone })) {
+            showMessage("This mobile number is already in your Trusted Guardians.")
+            return
+        }
+
         val opId = "op_g_add_${UUID.randomUUID()}"
         val optimisticGuardian = TrustedGuardian(
             id = "pending_$opId",
@@ -1074,6 +1181,16 @@ class SafeHerViewModel(
         _optimisticGuardians.update { it.addOptimistic(opId, optimisticGuardian) }
 
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                logAlert(
+                    category = "GUARDIAN",
+                    title = "Guardian Added (Local Mode)",
+                    message = "$cleanName ($cleanRelation) added at Priority $clampedPriority.",
+                    severity = "INFO"
+                )
+                showMessage("Added $cleanName to Trusted Guardians.")
+                return@launch
+            }
             cloudRepo.addGuardian(cleanName, cleanPhone, cleanRelation, clampedPriority)
                 .onSuccess { serverId ->
                     _optimisticGuardians.update { it.confirmAdd(opId, serverId) }
@@ -1099,8 +1216,23 @@ class SafeHerViewModel(
     fun saveGuardiansBatch(ops: List<GuardianBatchOp>) {
         if (ops.isEmpty()) return
         val opId = "op_g_batch_${UUID.randomUUID()}"
-        val validOps = ops.filter { it.name.trim().isNotEmpty() && it.phone.trim().length >= 3 }
-        if (validOps.isEmpty()) return
+        val seenPhones = mutableListOf<String>()
+        val validOps = ops.filter { op ->
+            val okName = SecurityInputValidator.validateName(op.name, "guardianName", "batch_guardian") is ValidationResult.Valid
+            val okPhone = SecurityInputValidator.validateRequiredPhone(op.phone, "guardianPhone", "batch_guardian") is ValidationResult.Valid
+            val okRel = !SecurityInputValidator.containsHtmlOrScript(op.relation)
+            val isDup = SafeHerDomainRules.isDuplicateGuardianPhone(op.phone, seenPhones)
+            if (okName && okPhone && okRel && !isDup) {
+                seenPhones.add(op.phone)
+                true
+            } else {
+                false
+            }
+        }.take(SafeHerDomainRules.MAX_TRUSTED_GUARDIANS)
+        if (validOps.isEmpty()) {
+            showMessage("Please enter at least one valid, non-duplicate guardian contact.")
+            return
+        }
 
         // Apply all guardian additions & edits optimistically in one UI frame
         _optimisticGuardians.update { current ->
@@ -1141,6 +1273,10 @@ class SafeHerViewModel(
         }
 
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                showMessage("Saved ${validOps.size} trusted guardian(s) locally.")
+                return@launch
+            }
             cloudRepo.saveGuardiansBatch(validOps)
                 .onSuccess {
                     showMessage("Saved ${validOps.size} trusted guardian(s) in batch.")
@@ -1170,6 +1306,10 @@ class SafeHerViewModel(
             )
         }
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                showMessage(if (nextVerified) "${guardian.name} marked Verified." else "Verification reset.")
+                return@launch
+            }
             cloudRepo.updateGuardian(
                 guardian.id,
                 mapOf(
@@ -1201,6 +1341,7 @@ class SafeHerViewModel(
             )
         }
         viewModelScope.launch {
+            if (!isCloudSignedIn) return@launch
             cloudRepo.updateGuardian(
                 guardian.id,
                 mapOf("liveShareEnabled" to nextShare)
@@ -1221,10 +1362,21 @@ class SafeHerViewModel(
         relation: String,
         priority: Long
     ) {
-        val cleanName = name.trim().take(80)
-        val cleanPhone = phone.trim().take(24)
-        val cleanRelation = relation.trim().ifBlank { "Family" }.take(40)
+        val nameCheck = SecurityInputValidator.validateName(name, "guardianName", "edit_guardian")
+        val phoneCheck = SecurityInputValidator.validateRequiredPhone(phone, "guardianPhone", "edit_guardian")
+        if (nameCheck is ValidationResult.Invalid || phoneCheck is ValidationResult.Invalid) {
+            showMessage("Enter a valid guardian name and phone number.")
+            return
+        }
+        val cleanName = (nameCheck as ValidationResult.Valid).sanitizedValue
+        val cleanPhone = (phoneCheck as ValidationResult.Valid).sanitizedValue
+        val cleanRelation = SecurityInputValidator.stripHtmlTags(relation).ifBlank { "Family" }.take(40)
         val clampedPriority = priority.coerceIn(1L, 10L)
+        val otherPhones = guardians.value.filter { it.id != guardianId }.map { it.phone }
+        if (SafeHerDomainRules.isDuplicateGuardianPhone(cleanPhone, otherPhones)) {
+            showMessage("Another guardian already uses this mobile number.")
+            return
+        }
         val opId = "op_g_edit_${UUID.randomUUID()}"
 
         _optimisticGuardians.update {
@@ -1240,6 +1392,10 @@ class SafeHerViewModel(
             )
         }
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                showMessage("Updated $cleanName in Trusted Guardians.")
+                return@launch
+            }
             cloudRepo.updateGuardian(
                 guardianId,
                 mapOf(
@@ -1263,6 +1419,10 @@ class SafeHerViewModel(
         val opId = "op_g_del_${UUID.randomUUID()}"
         _optimisticGuardians.update { it.addDelete(opId, guardianId) }
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                showMessage("Guardian removed.")
+                return@launch
+            }
             cloudRepo.deleteGuardian(guardianId)
                 .onSuccess {
                     showMessage("Guardian removed.")
@@ -1288,10 +1448,13 @@ class SafeHerViewModel(
         hasEvidencePhoto: Boolean
     ) {
         viewModelScope.launch {
+            val safeCategory = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category)
+            val safeSeverity = SafeHerDomainRules.normalizeSeverity(severity)
+
             // Duplicate report detection against existing nearby reports
             val cleanLoc = locationLabel.trim().lowercase()
             val duplicate = communityReports.value.firstOrNull { existing ->
-                existing.category.equals(category, ignoreCase = true) &&
+                existing.category.equals(safeCategory, ignoreCase = true) &&
                     (existing.locationLabel.trim().lowercase() == cleanLoc ||
                         (kotlin.math.abs(existing.mapX - mapX) < 0.04 && kotlin.math.abs(existing.mapY - mapY) < 0.04))
             }
@@ -1301,11 +1464,26 @@ class SafeHerViewModel(
                 return@launch
             }
 
-            val cleanDesc = description.trim().take(600)
-            if (cleanDesc.length < 3) {
-                showMessage("Please provide at least a brief description.")
+            val descCheck = SecurityInputValidator.validateFreeText(
+                raw = description,
+                fieldName = "reportDescription",
+                minLen = 3,
+                maxLen = 600,
+                context = "community_report"
+            )
+            val locCheck = SecurityInputValidator.validateFreeText(
+                raw = locationLabel.ifBlank { "Marked Map Spot" },
+                fieldName = "reportLocation",
+                minLen = 1,
+                maxLen = 140,
+                context = "community_report"
+            )
+            if (descCheck is ValidationResult.Invalid || locCheck is ValidationResult.Invalid) {
+                showMessage("Please provide a valid plain-text description and location.")
                 return@launch
             }
+            val cleanDesc = (descCheck as ValidationResult.Valid).sanitizedValue
+            val cleanLocLabel = (locCheck as ValidationResult.Valid).sanitizedValue
 
             val reporter = userProfile.value?.fullName ?: "SafeHer Member"
             val opId = "op_rep_${UUID.randomUUID()}"
@@ -1315,9 +1493,9 @@ class SafeHerViewModel(
                 visibility = "COMMUNITY",
                 anonymous = anonymous,
                 reporterLabel = if (anonymous) "Anonymous Member" else reporter.trim().ifBlank { "SafeHer Member" }.take(60),
-                category = category,
-                severity = severity,
-                locationLabel = locationLabel.trim().ifBlank { "Marked Map Spot" }.take(140),
+                category = safeCategory,
+                severity = safeSeverity,
+                locationLabel = cleanLocLabel,
                 mapX = mapX.coerceIn(0.0, 1.0),
                 mapY = mapY.coerceIn(0.0, 1.0),
                 description = cleanDesc,
@@ -1327,12 +1505,23 @@ class SafeHerViewModel(
             )
             _optimisticReports.update { it.addOptimistic(opId, optimisticReport) }
 
+            if (!isCloudSignedIn) {
+                logAlert(
+                    category = "COMMUNITY",
+                    title = "Safety Report Saved Locally",
+                    message = "Marked $cleanLocLabel ($safeCategory) on your local Safety Map.",
+                    severity = "INFO"
+                )
+                showMessage("Community report saved locally.")
+                return@launch
+            }
+
             cloudRepo.submitCommunityReport(
                 anonymous = anonymous,
                 reporterLabel = reporter,
-                category = category,
-                severity = severity,
-                locationLabel = locationLabel,
+                category = safeCategory,
+                severity = safeSeverity,
+                locationLabel = cleanLocLabel,
                 mapX = mapX,
                 mapY = mapY,
                 description = cleanDesc,
@@ -1345,7 +1534,7 @@ class SafeHerViewModel(
                 logAlert(
                     category = "COMMUNITY",
                     title = "Safety Report Published",
-                    message = "Marked $locationLabel ($category) on the Community Safety Map.",
+                    message = "Marked $cleanLocLabel ($safeCategory) on the Community Safety Map.",
                     severity = "INFO"
                 )
                 showMessage("Community report submitted.")
@@ -1400,6 +1589,10 @@ class SafeHerViewModel(
         }
 
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                showMessage("Volunteer helper profile saved locally!")
+                return@launch
+            }
             // Commits both volunteer profile & user volunteerMode in a single Firestore WriteBatch
             cloudRepo.upsertVolunteerProfile(
                 displayName = name,
@@ -1510,7 +1703,7 @@ class SafeHerViewModel(
                 syncedToCloud = false
             )
         )
-        if (hw.online) {
+        if (hw.online && isCloudSignedIn) {
             cloudRepo.syncEvidenceMetadata(
                 mediaType = mediaType,
                 title = title,
@@ -1590,6 +1783,10 @@ class SafeHerViewModel(
 
         viewModelScope.launch {
             prefsStore.setCachedPhone(cleanPhone)
+            if (!isCloudSignedIn) {
+                showMessage("Profile saved locally.")
+                return@launch
+            }
             cloudRepo.updateUserProfile(
                 mapOf(
                     "fullName" to cleanName,
@@ -1624,6 +1821,10 @@ class SafeHerViewModel(
             it.addPatch(OptimisticProfilePatch(opId = opId, photoUri = cleanUri))
         }
         viewModelScope.launch {
+            if (!isCloudSignedIn) {
+                showMessage("Profile photo updated locally.")
+                return@launch
+            }
             cloudRepo.updateUserProfile(mapOf("photoUri" to cleanUri))
                 .onSuccess {
                     showMessage("Profile photo updated.")
@@ -1655,7 +1856,9 @@ class SafeHerViewModel(
         viewModelScope.launch {
             prefsStore.savePin(pin, enableLock = true)
             pinBruteForceProtector.recordSuccess(currentUserId)
-            cloudRepo.updateUserProfile(mapOf("twoFactorEnabled" to true))
+            if (isCloudSignedIn) {
+                cloudRepo.updateUserProfile(mapOf("twoFactorEnabled" to true))
+            }
             showMessage("6-digit Safety PIN enabled.")
         }
     }
@@ -1691,7 +1894,9 @@ class SafeHerViewModel(
     fun setPinLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setPinLockEnabled(enabled)
-            cloudRepo.updateUserProfile(mapOf("twoFactorEnabled" to enabled))
+            if (isCloudSignedIn) {
+                cloudRepo.updateUserProfile(mapOf("twoFactorEnabled" to enabled))
+            }
         }
     }
 
@@ -1703,7 +1908,7 @@ class SafeHerViewModel(
         viewModelScope.launch {
             prefsStore.setLanguage(lang)
             voiceAssistant.applyLanguage(lang)
-            if (lang == "en" || lang == "hi") {
+            if (isCloudSignedIn && lang in setOf("en", "hi", "gu")) {
                 cloudRepo.updateUserProfile(mapOf("language" to lang))
             }
             val msg = when (lang) {
@@ -1794,21 +1999,27 @@ class SafeHerViewModel(
         viewModelScope.launch {
             prefsStore.setShakeSosEnabled(enabled)
             hardwareMonitor.updateShakeListener(enabled)
-            cloudRepo.updateUserProfile(mapOf("shakeSosEnabled" to enabled))
+            if (isCloudSignedIn) {
+                cloudRepo.updateUserProfile(mapOf("shakeSosEnabled" to enabled))
+            }
         }
     }
 
     fun setSilentSosDefault(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setSilentSosDefault(enabled)
-            cloudRepo.updateUserProfile(mapOf("silentSosDefault" to enabled))
+            if (isCloudSignedIn) {
+                cloudRepo.updateUserProfile(mapOf("silentSosDefault" to enabled))
+            }
         }
     }
 
     fun setAutoAudioConsent(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setAutoAudioConsent(enabled)
-            cloudRepo.updateUserProfile(mapOf("autoAudioRecord" to enabled))
+            if (isCloudSignedIn) {
+                cloudRepo.updateUserProfile(mapOf("autoAudioRecord" to enabled))
+            }
         }
     }
 
@@ -1829,21 +2040,23 @@ class SafeHerViewModel(
             val last = dao.getLastKnownLocation()
             hardwareMonitor.refreshLocation(last?.latitude, last?.longitude, last?.locationLabel)
             val hw = hardwareMonitor.status.value
-            dao.insertBreadcrumb(
-                LocationBreadcrumbEntity(
-                    latitude = hw.latitude,
-                    longitude = hw.longitude,
-                    accuracyMeters = 12f,
-                    locationLabel = hw.locationLabel,
-                    source = hw.gpsSource
+            if (LocationValidator.isValidCoordinate(hw.latitude, hw.longitude)) {
+                dao.insertBreadcrumb(
+                    LocationBreadcrumbEntity(
+                        latitude = hw.latitude,
+                        longitude = hw.longitude,
+                        accuracyMeters = 12f,
+                        locationLabel = hw.locationLabel,
+                        source = hw.gpsSource
+                    )
                 )
-            )
+            }
             showMessage("Location refreshed (${hw.gpsSource}).")
         }
     }
 
     suspend fun clearAllLocalAndCloudAccountData(): Result<Unit> {
-        val cloudRes = cloudRepo.deleteAccountData()
+        val cloudRes = if (isCloudSignedIn) cloudRepo.deleteAccountData() else Result.success(Unit)
         dao.clearAllTablesInTransaction()
         prefsStore.clearAll()
         RenderedFragmentCache.shared.invalidateAll()

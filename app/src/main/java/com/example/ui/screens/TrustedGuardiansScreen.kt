@@ -5,7 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,13 +32,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Delete
@@ -53,6 +52,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +69,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -79,7 +78,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -87,35 +85,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.R
 import com.example.data.cloud.GuardianBatchOp
 import com.example.data.cloud.TrustedGuardian
+import com.example.ui.components.SafeHerBrandMark
+import com.example.ui.components.SafeHerCard
+import com.example.ui.components.SafeHerIconSquareButton
+import com.example.ui.components.SafeHerSoftBackdrop
+import com.example.ui.components.StatusPill
+import com.example.ui.components.VioletGradientButton
+import com.example.ui.theme.BrandEmergency
+import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandSecondary
+import com.example.ui.theme.BrandSuccess
 import com.example.ui.theme.InterFont
-import com.example.ui.theme.PlusJakartaSans
 import java.util.UUID
-
-// Exact palette tokens sampled from SafeHer Guardian Setup reference (image_603fc9ec.png)
-private val GuardianTopBg = Color(0xFFFCFBFD)
-private val GuardianCanvasLavender = Color(0xFFF3EAFD)
-private val GuardianCanvasBottom = Color(0xFFF8F4FE)
-private val GuardianNavy = Color(0xFF1E183C)
-private val GuardianBodyGray = Color(0xFF5A566E)
-private val GuardianMutedGray = Color(0xFF7A768C)
-private val GuardianPlaceholderGray = Color(0xFF9893A8)
-private val GuardianPurplePrimary = Color(0xFF8B45D8)
-private val GuardianPurpleGradTop = Color(0xFFB077EE)
-private val GuardianPurpleGradMid = Color(0xFF9B5AE4)
-private val GuardianPurpleGradBot = Color(0xFF8A45D8)
-private val GuardianStepPillBg = Color(0xFFF4EDFC)
-private val GuardianStepPillBorder = Color(0xFFE8DCF8)
-private val GuardianStepInactiveBar = Color(0xFFE6DDF4)
-private val GuardianCardBorder = Color(0xFFEEE8F7)
-private val GuardianInputBorder = Color(0xFFE2DFEC)
-private val GuardianInputIconTint = Color(0xFF433F59)
-private val GuardianAvatarBg = Color(0xFFF5EFFC)
-private val GuardianAvatarSilhouette = Color(0xFFC6A5F0)
-private val GuardianBannerBg = Color(0xFFF3EAFC)
-private val GuardianBannerBorder = Color(0xFFD8C2F3)
 
 private val RelationshipOptions = listOf(
     "Mother",
@@ -154,6 +137,8 @@ fun TrustedGuardiansScreen(
 ) {
     BackHandler(onBack = onBack)
 
+    val colors = MaterialTheme.colorScheme
+
     val drafts = remember {
         mutableStateListOf<GuardianCardDraft>().apply {
             if (guardians.isEmpty()) {
@@ -181,7 +166,6 @@ fun TrustedGuardiansScreen(
         }
     }
 
-    // Sync initial cloud-loaded guardians if drafts are still untouched blanks
     var hasInitializedFromCloud by remember { mutableStateOf(guardians.isNotEmpty()) }
     LaunchedEffect(guardians) {
         if (!hasInitializedFromCloud && guardians.isNotEmpty()) {
@@ -212,7 +196,6 @@ fun TrustedGuardiansScreen(
         }
     }
 
-    // Zero-permission Android Photo Picker for guardian avatars
     var activePhotoIndex by remember { mutableIntStateOf(-1) }
     var selectedGuardianDetail by remember { mutableStateOf<TrustedGuardian?>(null) }
     var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
@@ -271,172 +254,95 @@ fun TrustedGuardiansScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to GuardianTopBg,
-                        0.28f to GuardianCanvasLavender,
-                        0.72f to GuardianCanvasLavender,
-                        1.0f to GuardianCanvasBottom
-                    )
-                )
-            )
+            .background(colors.background)
     ) {
+        SafeHerSoftBackdrop()
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Seamless light status bar area + Header row matching reference exactly
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(GuardianTopBg)
-                    .statusBarsPadding(),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .widthIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Header Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SafeHerIconSquareButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        onClick = onBack,
+                        modifier = Modifier.testTag("subscreen_back_button")
+                    )
+
+                    SafeHerBrandMark(compact = true)
+
+                    StatusPill(
+                        text = "${guardians.size}/5 Active",
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.primary
+                    )
+                }
+
+                // Hero Card
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 520.dp)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .height(48.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(BrandPrimary, BrandSecondary)
+                            )
+                        )
+                        .padding(18.dp)
                 ) {
-                    // Rounded square back button on the left
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(44.dp)
-                            .shadow(
-                                elevation = 3.dp,
-                                shape = RoundedCornerShape(13.dp),
-                                ambientColor = GuardianPurplePrimary.copy(alpha = 0.14f),
-                                spotColor = GuardianPurplePrimary.copy(alpha = 0.16f)
-                            )
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(Color.White)
-                            .border(1.dp, GuardianCardBorder, RoundedCornerShape(13.dp))
-                            .clickable(onClick = onBack)
-                            .testTag("subscreen_back_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = GuardianNavy,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    // Centered purple SafeHer shield-heart logo and text
                     Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_safeher_logo_shield),
-                            contentDescription = "SafeHer Logo",
-                            contentScale = ContentScale.Fit,
+                        Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "SafeHer",
-                            style = TextStyle(
-                                fontFamily = PlusJakartaSans,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                letterSpacing = (-0.2).sp,
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color(0xFF7B3CE0),
-                                        Color(0xFFAA74EB)
-                                    )
-                                )
-                            )
-                        )
-                    }
-
-                    // Step 1 of 3 indicator with 3 progress bars on the right
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(GuardianStepPillBg)
-                            .border(1.dp, GuardianStepPillBorder, RoundedCornerShape(13.dp))
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "Step 1 of 3",
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.5.sp,
-                            color = GuardianNavy
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(23.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(GuardianPurplePrimary)
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
                             )
-                            Box(
-                                modifier = Modifier
-                                    .width(23.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(GuardianStepInactiveBar)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Trusted Contacts",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
                             )
-                            Box(
-                                modifier = Modifier
-                                    .width(23.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(GuardianStepInactiveBar)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Add up to 5 family members or close friends who receive instant SOS alerts & live location links.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.88f)
                             )
                         }
                     }
                 }
-            }
 
-            // Exact 1:1 Hero Section (Heading, Subtitle, Woman + Guardians Illustration & Lavender Waves)
-            Image(
-                painter = painterResource(id = R.drawable.img_guardian_hero_band),
-                contentDescription = "Build Your Safety Network. Add people who can help during emergencies.",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .aspectRatio(853f / 296f)
-            )
-
-            // Large White Rounded Outer Container matching reference proportions
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .padding(horizontal = 14.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = RoundedCornerShape(28.dp),
-                        ambientColor = GuardianPurplePrimary.copy(alpha = 0.14f),
-                        spotColor = GuardianPurplePrimary.copy(alpha = 0.12f)
-                    )
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Color.White)
-                    .padding(horizontal = 15.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Guardian Cards (initially 2, up to 5)
+                // Guardian Draft Cards
                 drafts.forEachIndexed { index, draft ->
                     val savedGuardian = remember(guardians, draft.existingId) {
                         draft.existingId?.let { id -> guardians.firstOrNull { it.id == id } }
@@ -477,31 +383,26 @@ fun TrustedGuardiansScreen(
                         onToggleLiveShare = { savedGuardian?.let(onToggleLiveShare) },
                         onInspectDetails = { savedGuardian?.let { selectedGuardianDetail = it } }
                     )
-
-                    if (index < drafts.lastIndex) {
-                        Spacer(Modifier.height(14.dp))
-                    }
                 }
 
-                Spacer(Modifier.height(16.dp))
-
-                // Add Another Guardian dotted purple outlined button
+                // Add Another Contact Dashed CTA
                 val canAddMore = drafts.size < 5
+                val dashColor = colors.primary.copy(alpha = 0.65f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(50.dp)
                         .alpha(if (canAddMore) 1f else 0.45f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surface)
                         .drawBehind {
-                            val strokePx = 1.2.dp.toPx()
-                            val cornerPx = 14.dp.toPx()
+                            val strokePx = 1.4.dp.toPx()
+                            val cornerPx = 16.dp.toPx()
                             drawRoundRect(
-                                color = GuardianPurplePrimary.copy(alpha = 0.72f),
+                                color = dashColor,
                                 style = Stroke(
                                     width = strokePx,
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                                 ),
                                 cornerRadius = CornerRadius(cornerPx, cornerPx)
                             )
@@ -521,137 +422,77 @@ fun TrustedGuardiansScreen(
                         Icon(
                             imageVector = Icons.Outlined.AddCircleOutline,
                             contentDescription = null,
-                            tint = GuardianPurplePrimary,
-                            modifier = Modifier.size(21.dp)
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Add Another Guardian",
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.5.sp,
-                            color = GuardianPurplePrimary
+                            text = if (canAddMore) "Add Another Trusted Contact" else "Maximum 5 Contacts Reached",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primary,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
-
-                Text(
-                    text = "Maximum 5 Guardians",
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 12.5.sp,
-                    color = GuardianMutedGray,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                // Light Lavender Information Banner with Shield-Check Illustration
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(GuardianBannerBg)
-                        .border(1.dp, GuardianBannerBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // Info Banner
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.20f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_guardian_shield_check),
-                        contentDescription = "Safety Shield",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "Guardians receive SOS alerts, live location updates, and journey monitoring notifications.",
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 13.5.sp,
-                        lineHeight = 19.sp,
-                        color = GuardianBodyGray,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(Modifier.height(18.dp))
-
-                // Large Purple Gradient Continue Button matching reference exactly
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .shadow(
-                            elevation = 10.dp,
-                            shape = RoundedCornerShape(16.dp),
-                            ambientColor = GuardianPurplePrimary,
-                            spotColor = GuardianPurplePrimary
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    GuardianPurpleGradTop,
-                                    GuardianPurpleGradMid,
-                                    GuardianPurpleGradBot
-                                )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.surface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VerifiedUser,
+                                contentDescription = null,
+                                tint = BrandSuccess,
+                                modifier = Modifier.size(20.dp)
                             )
+                        }
+                        Text(
+                            text = "Trusted contacts receive SOS SMS, live GPS links, and journey delay alerts based on priority rank.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
                         )
-                        .clickable { persistDraftsAndContinue() }
-                        .testTag("guardian_continue_button")
+                    }
+                }
+
+                // Save & Continue CTA
+                VioletGradientButton(
+                    text = "Save Trusted Contacts",
+                    onClick = { persistDraftsAndContinue() },
+                    trailingArrow = true,
+                    modifier = Modifier.testTag("guardian_continue_button")
+                )
+
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .testTag("guardian_skip_button")
                 ) {
                     Text(
-                        text = "Continue",
-                        fontFamily = PlusJakartaSans,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 17.sp,
-                        color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 20.dp)
-                            .size(21.dp)
+                        text = "Back Without Saving",
+                        color = colors.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
-                Spacer(Modifier.height(16.dp))
-
-                // Skip for Now purple centered text
-                Text(
-                    text = "Skip for Now",
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.5.sp,
-                    color = GuardianPurplePrimary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag("guardian_skip_button")
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                Text(
-                    text = "You can manage guardians anytime from Settings.",
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 12.sp,
-                    color = GuardianMutedGray,
-                    textAlign = TextAlign.Center
-                )
+                Spacer(Modifier.height(12.dp))
             }
-
-            Spacer(Modifier.height(16.dp))
-            Spacer(Modifier.navigationBarsPadding())
         }
     }
 
@@ -659,32 +500,31 @@ fun TrustedGuardiansScreen(
         val latest = guardians.firstOrNull { it.id == g.id } ?: g
         AlertDialog(
             onDismissRequest = { selectedGuardianDetail = null },
-            containerColor = Color.White,
+            containerColor = colors.surface,
             title = {
                 Text(
                     text = latest.name,
-                    fontFamily = PlusJakartaSans,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = GuardianNavy
+                    color = colors.onSurface
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Relationship: ${latest.relation}", fontFamily = InterFont, fontSize = 14.sp, color = GuardianBodyGray)
-                    Text("Phone: ${latest.phone}", fontFamily = InterFont, fontSize = 14.sp, color = GuardianNavy)
-                    Text("Priority Rank: #${latest.priority}", fontFamily = InterFont, fontSize = 13.sp, color = GuardianMutedGray)
-                    HorizontalDivider(color = GuardianCardBorder)
+                    Text("Relationship: ${latest.relation}", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    Text("Phone: ${latest.phone}", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                    Text("Priority Rank: #${latest.priority}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    HorizontalDivider(color = colors.outlineVariant)
                     Text(
                         text = "Verification Status: ${if (latest.verified) "Verified Trusted Contact" else "Invite Pending"}",
-                        fontFamily = InterFont,
-                        fontSize = 13.sp,
-                        color = if (latest.verified) Color(0xFF15803D) else GuardianPurplePrimary
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (latest.verified) BrandSuccess else colors.primary,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "Live Location Sharing: ${if (latest.liveShareEnabled) "Enabled during Safe Journeys & SOS" else "Paused"}",
-                        fontFamily = InterFont,
-                        fontSize = 13.sp,
-                        color = GuardianBodyGray
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
                     )
                 }
             },
@@ -695,7 +535,7 @@ fun TrustedGuardiansScreen(
                         onCallGuardian(latest.phone)
                     },
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = GuardianPurplePrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                 ) {
                     Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -705,10 +545,10 @@ fun TrustedGuardiansScreen(
             dismissButton = {
                 Row {
                     TextButton(onClick = { onToggleVerified(latest) }) {
-                        Text(if (latest.verified) "Unverify" else "Mark Verified", color = GuardianPurplePrimary)
+                        Text(if (latest.verified) "Unverify" else "Mark Verified", color = colors.primary)
                     }
                     TextButton(onClick = { selectedGuardianDetail = null }) {
-                        Text("Close", color = GuardianMutedGray)
+                        Text("Close", color = colors.onSurfaceVariant)
                     }
                 }
             }
@@ -720,14 +560,13 @@ fun TrustedGuardiansScreen(
         if (targetDraft != null) {
             AlertDialog(
                 onDismissRequest = { pendingDeleteIndex = null },
-                containerColor = Color.White,
-                title = { Text("Remove Trusted Guardian?", color = Color(0xFFDC2626)) },
+                containerColor = colors.surface,
+                title = { Text("Remove Trusted Guardian?", color = BrandEmergency, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(
                         text = "Remove ${targetDraft.fullName.ifBlank { "this contact" }} from your emergency safety network? They will no longer receive SOS alerts.",
-                        fontFamily = InterFont,
-                        fontSize = 13.5.sp,
-                        color = GuardianBodyGray
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
                     )
                 },
                 confirmButton = {
@@ -742,13 +581,13 @@ fun TrustedGuardiansScreen(
                             pendingDeleteIndex = null
                         },
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandEmergency),
                         modifier = Modifier.testTag("guardian_confirm_delete_button")
                     ) { Text("Remove") }
                 },
                 dismissButton = {
                     TextButton(onClick = { pendingDeleteIndex = null }) {
-                        Text("Cancel", color = GuardianMutedGray)
+                        Text("Cancel", color = colors.onSurfaceVariant)
                     }
                 }
             )
@@ -771,297 +610,309 @@ private fun GuardianSetupCard(
     onToggleLiveShare: () -> Unit,
     onInspectDetails: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
     var relationMenuExpanded by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = 4.dp,
-                shape = RoundedCornerShape(20.dp),
-                ambientColor = GuardianPurplePrimary.copy(alpha = 0.10f),
-                spotColor = GuardianPurplePrimary.copy(alpha = 0.08f)
-            )
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.White)
-            .border(1.dp, GuardianCardBorder, RoundedCornerShape(20.dp))
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-    ) {
-        // Card Title & Delete Icon
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    SafeHerCard(cornerRadius = 20.dp) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Text(
-                text = "Trusted Guardian ${index + 1}",
-                fontFamily = PlusJakartaSans,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.5.sp,
-                color = GuardianNavy
-            )
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onDelete)
-                    .testTag("guardian_delete_button_$index"),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = "Remove Trusted Guardian ${index + 1}",
-                    tint = GuardianPurplePrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Left Profile Avatar + Right 3 Stacked Input Fields
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top
-        ) {
-            // Circular Lavender Profile Placeholder with overlapping purple Camera Badge
-            Box(
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .size(76.dp)
-                    .clickable(onClick = onPickPhoto)
-                    .testTag("guardian_avatar_picker_$index"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(74.dp)
-                        .clip(CircleShape)
-                        .background(GuardianAvatarBg),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (draft.photoUri != null) {
-                        AsyncImage(
-                            model = draft.photoUri,
-                            contentDescription = "Trusted Guardian ${index + 1} Photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = "Profile Placeholder",
-                            tint = GuardianAvatarSilhouette,
-                            modifier = Modifier.size(50.dp)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.primaryContainer
+                    ) {
+                        Text(
+                            text = "#${index + 1}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                    Text(
+                        text = "Trusted Contact",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = 1.dp, y = 1.dp)
-                        .size(26.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
-                        .padding(2.dp)
-                        .clip(CircleShape)
-                        .background(GuardianPurplePrimary),
+                        .clickable(onClick = onDelete)
+                        .testTag("guardian_delete_button_$index"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PhotoCamera,
-                        contentDescription = "Select Guardian Photo",
-                        tint = Color.White,
-                        modifier = Modifier.size(13.dp)
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Remove Trusted Guardian ${index + 1}",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.height(12.dp))
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
             ) {
-                GuardianCompactField(
-                    value = draft.fullName,
-                    onValueChange = onNameChange,
-                    placeholder = "Full Name",
-                    icon = Icons.Outlined.Person,
-                    keyboardType = KeyboardType.Text,
-                    testTag = "guardian_name_input_$index"
-                )
-
-                GuardianCompactField(
-                    value = draft.phoneNumber,
-                    onValueChange = onPhoneChange,
-                    placeholder = "Phone Number",
-                    icon = Icons.Outlined.Phone,
-                    keyboardType = KeyboardType.Phone,
-                    testTag = "guardian_phone_input_$index"
-                )
-
-                // Relationship Dropdown Field
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                Box(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .size(72.dp)
+                        .clickable(onClick = onPickPhoto)
+                        .testTag("guardian_avatar_picker_$index"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFFCFBFE))
-                            .border(1.dp, GuardianInputBorder, RoundedCornerShape(10.dp))
-                            .clickable { relationMenuExpanded = true }
-                            .padding(horizontal = 11.dp)
-                            .testTag("guardian_relation_dropdown_$index"),
-                        verticalAlignment = Alignment.CenterVertically
+                            .size(70.dp)
+                            .clip(CircleShape)
+                            .background(colors.primaryContainer),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Groups,
-                            contentDescription = null,
-                            tint = GuardianInputIconTint,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = draft.relationship.ifBlank { "Relationship" },
-                            fontFamily = InterFont,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 13.5.sp,
-                            color = if (draft.relationship.isBlank()) GuardianPlaceholderGray else GuardianNavy,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "Select Relationship",
-                            tint = GuardianNavy,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        if (draft.photoUri != null) {
+                            AsyncImage(
+                                model = draft.photoUri,
+                                contentDescription = "Trusted Guardian ${index + 1} Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = "Profile Placeholder",
+                                tint = colors.primary.copy(alpha = 0.65f),
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
                     }
 
-                    DropdownMenu(
-                        expanded = relationMenuExpanded,
-                        onDismissRequest = { relationMenuExpanded = false },
-                        containerColor = Color.White
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 1.dp, y = 1.dp)
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary),
+                        contentAlignment = Alignment.Center
                     ) {
-                        RelationshipOptions.forEach { option ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = option,
-                                        fontFamily = InterFont,
-                                        fontSize = 14.sp,
-                                        color = GuardianNavy
-                                    )
-                                },
-                                onClick = {
-                                    onRelationshipChange(option)
-                                    relationMenuExpanded = false
-                                }
+                        Icon(
+                            imageVector = Icons.Filled.PhotoCamera,
+                            contentDescription = "Select Guardian Photo",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(14.dp))
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GuardianCompactField(
+                        value = draft.fullName,
+                        onValueChange = onNameChange,
+                        placeholder = "Full Name",
+                        icon = Icons.Outlined.Person,
+                        keyboardType = KeyboardType.Text,
+                        testTag = "guardian_name_input_$index"
+                    )
+
+                    GuardianCompactField(
+                        value = draft.phoneNumber,
+                        onValueChange = onPhoneChange,
+                        placeholder = "Phone Number",
+                        icon = Icons.Outlined.Phone,
+                        keyboardType = KeyboardType.Phone,
+                        testTag = "guardian_phone_input_$index"
+                    )
+
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceVariant.copy(alpha = 0.45f))
+                                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                                .clickable { relationMenuExpanded = true }
+                                .padding(horizontal = 12.dp)
+                                .testTag("guardian_relation_dropdown_$index"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = draft.relationship.ifBlank { "Relationship" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (draft.relationship.isBlank()) {
+                                    colors.onSurfaceVariant.copy(alpha = 0.72f)
+                                } else {
+                                    colors.onSurface
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Select Relationship",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = relationMenuExpanded,
+                            onDismissRequest = { relationMenuExpanded = false },
+                            containerColor = colors.surface
+                        ) {
+                            RelationshipOptions.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = option,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        onRelationshipChange(option)
+                                        relationMenuExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Quick Guardian Actions & Status Strip for saved guardians (Verify, Live Share, Call, Details)
-        if (savedGuardian != null) {
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = GuardianCardBorder)
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onToggleVerify,
-                    shape = RoundedCornerShape(50),
-                    color = if (savedGuardian.verified) Color(0xFFE7F8EE) else GuardianStepPillBg,
-                    modifier = Modifier.testTag("guardian_verify_chip_$index")
+            if (savedGuardian != null) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = colors.outlineVariant)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        onClick = onToggleVerify,
+                        shape = RoundedCornerShape(50),
+                        color = if (savedGuardian.verified) {
+                            BrandSuccess.copy(alpha = 0.14f)
+                        } else {
+                            colors.primaryContainer
+                        },
+                        modifier = Modifier.testTag("guardian_verify_chip_$index")
                     ) {
-                        Icon(
-                            imageVector = if (savedGuardian.verified) Icons.Filled.CheckCircle else Icons.Filled.VerifiedUser,
-                            contentDescription = "Verify guardian",
-                            tint = if (savedGuardian.verified) Color(0xFF15803D) else GuardianPurplePrimary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (savedGuardian.verified) Icons.Filled.CheckCircle else Icons.Filled.VerifiedUser,
+                                contentDescription = "Verify guardian",
+                                tint = if (savedGuardian.verified) BrandSuccess else colors.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (savedGuardian.verified) "Verified" else "Verify",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (savedGuardian.verified) BrandSuccess else colors.primary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onToggleLiveShare,
+                        shape = RoundedCornerShape(50),
+                        color = if (savedGuardian.liveShareEnabled) {
+                            colors.primaryContainer
+                        } else {
+                            colors.surfaceVariant
+                        },
+                        modifier = Modifier.testTag("guardian_liveshare_chip_$index")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LocationOn,
+                                contentDescription = "Toggle live location share",
+                                tint = if (savedGuardian.liveShareEnabled) colors.primary else colors.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = if (savedGuardian.liveShareEnabled) "Live GPS" else "GPS Off",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (savedGuardian.liveShareEnabled) colors.primary else colors.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    Surface(
+                        onClick = onInspectDetails,
+                        shape = RoundedCornerShape(50),
+                        color = colors.surfaceVariant,
+                        modifier = Modifier.testTag("guardian_details_btn_$index")
+                    ) {
                         Text(
-                            text = if (savedGuardian.verified) "Verified" else "Verify",
-                            fontFamily = InterFont,
-                            fontSize = 11.5.sp,
+                            text = "Details",
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (savedGuardian.verified) Color(0xFF15803D) else GuardianPurplePrimary
+                            color = colors.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
-                }
 
-                Surface(
-                    onClick = onToggleLiveShare,
-                    shape = RoundedCornerShape(50),
-                    color = if (savedGuardian.liveShareEnabled) GuardianBannerBg else Color(0xFFF3F4F6),
-                    modifier = Modifier.testTag("guardian_liveshare_chip_$index")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        onClick = onCall,
+                        shape = CircleShape,
+                        color = BrandSuccess,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("guardian_call_btn_$index")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.LocationOn,
-                            contentDescription = "Toggle live location share",
-                            tint = if (savedGuardian.liveShareEnabled) GuardianPurplePrimary else GuardianMutedGray,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = if (savedGuardian.liveShareEnabled) "Live GPS ON" else "GPS Off",
-                            fontFamily = InterFont,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (savedGuardian.liveShareEnabled) GuardianPurplePrimary else GuardianMutedGray
-                        )
-                    }
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                Surface(
-                    onClick = onInspectDetails,
-                    shape = RoundedCornerShape(50),
-                    color = GuardianStepPillBg,
-                    modifier = Modifier.testTag("guardian_details_btn_$index")
-                ) {
-                    Text(
-                        text = "Details",
-                        fontFamily = InterFont,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = GuardianNavy,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                    )
-                }
-
-                Surface(
-                    onClick = onCall,
-                    shape = CircleShape,
-                    color = GuardianPurplePrimary,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("guardian_call_btn_$index")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Call,
-                            contentDescription = "Call ${savedGuardian.name}",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = "Call ${savedGuardian.name}",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1078,20 +929,21 @@ private fun GuardianCompactField(
     keyboardType: KeyboardType,
     testTag: String
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFFFCFBFE))
-            .border(1.dp, GuardianInputBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = 11.dp),
+            .height(42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceVariant.copy(alpha = 0.45f))
+            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = GuardianInputIconTint,
+            tint = colors.onSurfaceVariant,
             modifier = Modifier.size(18.dp)
         )
         Spacer(Modifier.width(10.dp))
@@ -1102,10 +954,8 @@ private fun GuardianCompactField(
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 13.5.sp,
-                    color = GuardianPlaceholderGray
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.72f)
                 )
             }
             BasicTextField(
@@ -1116,10 +966,10 @@ private fun GuardianCompactField(
                 textStyle = TextStyle(
                     fontFamily = InterFont,
                     fontWeight = FontWeight.Normal,
-                    fontSize = 13.5.sp,
-                    color = GuardianNavy
+                    fontSize = 14.sp,
+                    color = colors.onSurface
                 ),
-                cursorBrush = SolidColor(GuardianPurplePrimary),
+                cursorBrush = SolidColor(colors.primary),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(testTag)

@@ -2,9 +2,10 @@ package com.example.core
 
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 data class CredentialVerifyOutcome(
     val valid: Boolean,
@@ -28,11 +29,18 @@ object CredentialHasher {
 
     private val secureRandom = SecureRandom()
 
+    @OptIn(ExperimentalEncodingApi::class)
+    private val urlSafeNoPadEncoder = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private val urlSafeOptionalPadDecoder = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
+
+    @OptIn(ExperimentalEncodingApi::class)
     fun hash(secret: String, iterations: Int = CURRENT_ITERATIONS): String {
         val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
         val derived = deriveKey(secret, salt, iterations)
-        val saltB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(salt)
-        val hashB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(derived)
+        val saltB64 = urlSafeNoPadEncoder.encode(salt)
+        val hashB64 = urlSafeNoPadEncoder.encode(derived)
         return "$PREFIX$$iterations$$saltB64$$hashB64"
     }
 
@@ -53,9 +61,11 @@ object CredentialHasher {
             val iterations = parts[1].toIntOrNull() ?: return CredentialVerifyOutcome(valid = false)
             if (iterations < 10_000 || iterations > 2_000_000) return CredentialVerifyOutcome(valid = false)
 
-            val salt = runCatching { Base64.getUrlDecoder().decode(parts[2]) }.getOrNull()
+            @OptIn(ExperimentalEncodingApi::class)
+            val salt = runCatching { urlSafeOptionalPadDecoder.decode(parts[2]) }.getOrNull()
                 ?: return CredentialVerifyOutcome(valid = false)
-            val expectedBytes = runCatching { Base64.getUrlDecoder().decode(parts[3]) }.getOrNull()
+            @OptIn(ExperimentalEncodingApi::class)
+            val expectedBytes = runCatching { urlSafeOptionalPadDecoder.decode(parts[3]) }.getOrNull()
                 ?: return CredentialVerifyOutcome(valid = false)
 
             val computedBytes = deriveKey(inputSecret, salt, iterations)

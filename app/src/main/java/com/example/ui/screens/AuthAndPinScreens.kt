@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,12 +12,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,37 +24,34 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,701 +59,696 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.onGoogleSignInClicked
+import com.example.auth.EmailAuthResult
+import com.example.auth.registerWithEmailPassword
+import com.example.auth.sendPasswordResetEmailSafe
+import com.example.auth.signInWithEmailPassword
 import com.example.data.local.SecurityPrefsStore
 import com.example.ui.components.SafeHerBrandMark
-import com.example.ui.components.SafeHerCalloutBanner
 import com.example.ui.components.SafeHerCard
-import com.example.ui.components.SafeHerIconSquareButton
 import com.example.ui.components.SafeHerOutlinedButton
+import com.example.ui.components.SafeHerSoftBackdrop
 import com.example.ui.components.VioletGradientButton
-import com.example.ui.theme.CardBorderLavender
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.InputBorderLavender
-import com.example.ui.theme.InterFont
-import com.example.ui.theme.LavenderCanvas
-import com.example.ui.theme.LavenderMist
-import com.example.ui.theme.LavenderSurfaceTint
-import com.example.ui.theme.MidnightIndigo
-import com.example.ui.theme.PlusJakartaSans
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.SlateLavender
-import com.example.ui.theme.SosCrimson
-import com.example.ui.theme.VioletGlow
-import kotlinx.coroutines.delay
+import com.example.ui.theme.BrandEmergency
+import com.example.ui.theme.BrandEmergencySoft
+import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandSecondary
 import kotlinx.coroutines.launch
 
-// Reference-exact login screen palette tokens matching image_2929752d.png
-private val LoginTopBg = Color(0xFFFAF8FD)
-private val LoginTopBlob = Color(0xFFEFE7FA)
-private val LoginHeadingNavy = Color(0xFF1D173A)
-private val LoginSubtitleGray = Color(0xFF7B788E)
-private val LoginPlaceholderGray = Color(0xFF9C98AE)
-private val LoginPurplePrimary = Color(0xFF8B45D8)
-private val LoginPurpleGradTop = Color(0xFFB37BF6)
-private val LoginPurpleGradMid = Color(0xFF9B56EA)
-private val LoginPurpleGradBot = Color(0xFF863FD9)
-private val LoginInputBorder = Color(0xFFC5A8F3)
-private val LoginDividerGray = Color(0xFFE7E4F0)
-private val LoginGoogleBorder = Color(0xFFE2E0EA)
-private val LoginBadgeBg = Color(0xFFF4F0FC)
-private val LoginPillBarGray = Color(0xFF5A5D68)
+private enum class AuthTab(val label: String, val tag: String) {
+    EMAIL_SIGN_IN("Sign In", "auth_tab_sign_in"),
+    EMAIL_REGISTER("Create Account", "auth_tab_register")
+}
 
 @Composable
 fun SafeHerAuthScreen(
     onAuthSuccess: () -> Unit,
-    onEmergency112Click: () -> Unit
+    onEmergency112Click: () -> Unit,
+    onLocalOfflineAuth: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val prefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
 
+    var selectedTab by remember { mutableStateOf(AuthTab.EMAIL_SIGN_IN) }
+
+    // Email/Password form state
+    var fullName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
+
+    // Optional mobile field for registration
     var countryCode by remember { mutableStateOf("+91") }
     var countryMenuExpanded by remember { mutableStateOf(false) }
     var mobileNumber by remember { mutableStateOf("") }
+
+    // Operation & modal states
     var isLoading by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var showOfflineModeOption by remember { mutableStateOf(false) }
+    var validatedIdentifier by remember { mutableStateOf("") }
+
     var showTermsDialog by remember { mutableStateOf(false) }
-    var showRecoveryDialog by remember { mutableStateOf(false) }
-    var showOtpScreen by remember { mutableStateOf(false) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
+    var resetEmailInput by remember { mutableStateOf("") }
+    var resetFeedback by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
-    }
-
-    fun launchGoogleAuth() {
+    fun submitEmailSignIn() {
         feedbackMessage = null
+        showOfflineModeOption = false
         isLoading = true
-        if (mobileNumber.length >= 6) {
-            scope.launch {
-                prefsStore.setCachedPhone("$countryCode $mobileNumber")
-            }
-        }
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isLoading = false
-                onAuthSuccess()
-            },
-            onAuthError = { msg ->
-                isLoading = false
-                feedbackMessage = msg
-            },
+        signInWithEmailPassword(
+            email = email,
+            password = password,
             scope = scope,
-            onAuthCancelled = {
+            onResult = { result ->
                 isLoading = false
+                when (result) {
+                    is EmailAuthResult.SignedIn -> {
+                        password = ""
+                        onAuthSuccess()
+                    }
+                    is EmailAuthResult.ProviderUnavailable -> {
+                        validatedIdentifier = email.trim()
+                        feedbackMessage = result.userMessage
+                        showOfflineModeOption = true
+                    }
+                    is EmailAuthResult.Failed -> {
+                        feedbackMessage = result.userMessage
+                    }
+                    is EmailAuthResult.RegisteredVerificationSent -> {
+                        password = ""
+                        onAuthSuccess()
+                    }
+                }
             }
         )
     }
 
-    if (showOtpScreen) {
-        val formattedNumber = if (mobileNumber.length >= 10) {
-            "$countryCode ${mobileNumber.take(5)} ${mobileNumber.drop(5)}"
-        } else if (mobileNumber.isNotBlank()) {
-            "$countryCode $mobileNumber"
-        } else {
-            "+91 XXXXXX XXXXX"
-        }
-        IdentityPinVerificationScreen(
-            mode = PinVerificationMode.OTP_LOGIN,
-            phoneNumberDisplay = formattedNumber,
-            biometricEnabled = false,
-            errorText = feedbackMessage,
-            onVerifyPin = { _ ->
-                showOtpScreen = false
-                launchGoogleAuth()
-            },
-            onDismiss = {
-                showOtpScreen = false
+    fun submitEmailRegistration() {
+        feedbackMessage = null
+        showOfflineModeOption = false
+        isLoading = true
+        registerWithEmailPassword(
+            fullName = fullName,
+            email = email,
+            password = password,
+            confirmPassword = confirmPassword,
+            countryCode = countryCode,
+            optionalMobile = mobileNumber,
+            scope = scope,
+            onResult = { result ->
+                isLoading = false
+                when (result) {
+                    is EmailAuthResult.RegisteredVerificationSent -> {
+                        password = ""
+                        confirmPassword = ""
+                        if (result.optionalE164Phone.isNotBlank()) {
+                            scope.launch { prefsStore.setCachedPhone(result.optionalE164Phone) }
+                        }
+                        onAuthSuccess()
+                    }
+                    is EmailAuthResult.SignedIn -> {
+                        password = ""
+                        confirmPassword = ""
+                        onAuthSuccess()
+                    }
+                    is EmailAuthResult.ProviderUnavailable -> {
+                        validatedIdentifier = email.trim()
+                        feedbackMessage = result.userMessage
+                        showOfflineModeOption = true
+                    }
+                    is EmailAuthResult.Failed -> {
+                        feedbackMessage = result.userMessage
+                    }
+                }
             }
         )
-        return
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(MaterialTheme.colorScheme.background)
     ) {
+        SafeHerSoftBackdrop()
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top seamless light lavender band behind system status bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(LoginTopBg)
-            ) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                ) {
-                    drawCircle(
-                        color = LoginTopBlob,
-                        radius = size.width * 0.30f,
-                        center = Offset(size.width * 0.04f, size.height * 0.35f)
-                    )
-                }
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                )
-            }
-
-            // SafeHer Hero Illustration with the custom SafeHer shield logo centered in the crest
-            Box(
+            // Top bar: Brand + Direct Emergency 112 pill (accessible without sign-in)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp),
-                contentAlignment = Alignment.TopCenter
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_safeher_login_hero),
-                    contentDescription = "SafeHer - Your Safety. Your Journey. Always Protected.",
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(851f / 680f)
-                )
+                SafeHerBrandMark(compact = true)
+                Surface(
+                    onClick = onEmergency112Click,
+                    shape = RoundedCornerShape(999.dp),
+                    color = BrandEmergencySoft,
+                    border = BorderStroke(1.dp, BrandEmergency.copy(alpha = 0.25f)),
+                    modifier = Modifier.testTag("login_emergency_112_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Call,
+                            contentDescription = "Emergency Dial 112",
+                            tint = BrandEmergency,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "SOS 112",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BrandEmergency,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // Fintech-grade hero emblem & heading
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Brush.linearGradient(listOf(BrandPrimary, BrandSecondary)))
+                    .padding(2.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFFFDF5FD),
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, CardBorderLavender),
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .size(66.dp)
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_safeher_logo_shield),
-                        contentDescription = "SafeHer Logo",
+                        contentDescription = "SafeHer Shield",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(5.dp)
+                            .padding(10.dp)
                     )
                 }
             }
 
-            // Main White Login Card Body (continues seamlessly from hero's curved white card top)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .background(Color.White)
-                    .padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = when (selectedTab) {
+                    AuthTab.EMAIL_SIGN_IN -> "Welcome back"
+                    AuthTab.EMAIL_REGISTER -> "Create your account"
+                },
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                text = when (selectedTab) {
+                    AuthTab.EMAIL_SIGN_IN -> "Sign in to access live journeys, guardians, and encrypted safety tools."
+                    AuthTab.EMAIL_REGISTER -> "Set up your protected SafeHer profile with end-to-end encryption."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 380.dp)
+            )
+
+            Spacer(Modifier.height(22.dp))
+
+            // Elevated Form Card
+            SafeHerCard(
+                modifier = Modifier.widthIn(max = 520.dp),
+                cornerRadius = 22.dp,
+                elevation = 3.dp
             ) {
-                Spacer(Modifier.height(14.dp))
-
-                Text(
-                    text = "Welcome Back",
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 27.sp,
-                    lineHeight = 33.sp,
-                    letterSpacing = (-0.3).sp,
-                    color = LoginHeadingNavy,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                Text(
-                    text = "Sign in to continue your protected journey",
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    color = LoginSubtitleGray,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(Modifier.height(24.dp))
-
-                // Single Horizontal Mobile Number Input Field matching reference exactly
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .shadow(
-                            elevation = 6.dp,
-                            shape = RoundedCornerShape(16.dp),
-                            ambientColor = LoginPurplePrimary.copy(alpha = 0.28f),
-                            spotColor = LoginPurplePrimary.copy(alpha = 0.32f)
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
-                        .border(1.2.dp, LoginInputBorder, RoundedCornerShape(16.dp)),
-                    contentAlignment = Alignment.CenterStart
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    // Segmented Tab Switcher
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Call,
-                            contentDescription = "Mobile Number",
-                            tint = LoginPurplePrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-
-                        Spacer(Modifier.width(14.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(26.dp)
-                                .background(LoginDividerGray)
-                        )
-
-                        Spacer(Modifier.width(12.dp))
-
-                        Box {
-                            Row(
+                        AuthTab.entries.forEach { tab ->
+                            val active = selectedTab == tab
+                            val bg by animateColorAsState(
+                                targetValue = if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                animationSpec = tween(180),
+                                label = "auth_tab_bg"
+                            )
+                            val fg by animateColorAsState(
+                                targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(180),
+                                label = "auth_tab_fg"
+                            )
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { countryMenuExpanded = true }
-                                    .padding(vertical = 6.dp, horizontal = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bg)
+                                    .then(
+                                        if (active) Modifier.border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline,
+                                            RoundedCornerShape(10.dp)
+                                        ) else Modifier
+                                    )
+                                    .clickable {
+                                        selectedTab = tab
+                                        feedbackMessage = null
+                                        showOfflineModeOption = false
+                                    }
+                                    .testTag(tab.tag),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = countryCode,
-                                    fontFamily = InterFont,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.5.sp,
-                                    color = LoginHeadingNavy
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = "Country Code",
-                                    tint = LoginHeadingNavy,
-                                    modifier = Modifier.size(18.dp)
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = fg,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             }
-                            DropdownMenu(
-                                expanded = countryMenuExpanded,
-                                onDismissRequest = { countryMenuExpanded = false },
-                                containerColor = Color.White
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+
+                    when (selectedTab) {
+                        AuthTab.EMAIL_SIGN_IN -> {
+                            AuthOutlinedField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = "Email address",
+                                leadingIcon = Icons.Outlined.Email,
+                                keyboardType = KeyboardType.Email,
+                                testTag = "login_email_input"
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            AuthOutlinedField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = "Password",
+                                leadingIcon = Icons.Outlined.Lock,
+                                keyboardType = KeyboardType.Password,
+                                isPassword = true,
+                                passwordVisible = passwordVisible,
+                                onTogglePasswordVisible = { passwordVisible = !passwordVisible },
+                                testTag = "login_password_input"
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
                             ) {
-                                listOf("+91", "+1", "+44", "+61", "+971").forEach { code ->
-                                    DropdownMenuItem(
-                                        text = { Text(code, color = LoginHeadingNavy) },
-                                        onClick = {
-                                            countryCode = code
-                                            countryMenuExpanded = false
-                                        }
+                                TextButton(
+                                    onClick = {
+                                        resetEmailInput = email
+                                        resetFeedback = null
+                                        showForgotPasswordDialog = true
+                                    },
+                                    modifier = Modifier.testTag("forgot_password_link")
+                                ) {
+                                    Text(
+                                        text = "Forgot password?",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
-                        }
 
-                        Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.height(8.dp))
 
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(26.dp)
-                                .background(LoginDividerGray)
-                        )
-
-                        Spacer(Modifier.width(14.dp))
-
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (mobileNumber.isEmpty()) {
-                                Text(
-                                    text = "Enter mobile number",
-                                    fontFamily = InterFont,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 15.sp,
-                                    color = LoginPlaceholderGray
-                                )
-                            }
-                            BasicTextField(
-                                value = mobileNumber,
-                                onValueChange = { raw ->
-                                    mobileNumber = raw.filter { it.isDigit() }.take(12)
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                textStyle = TextStyle(
-                                    fontFamily = InterFont,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.5.sp,
-                                    color = LoginHeadingNavy
-                                ),
-                                cursorBrush = SolidColor(LoginPurplePrimary),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("login_mobile_input")
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(20.dp))
-
-                // Large Purple Gradient "Send OTP" Button matching reference exactly
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .shadow(
-                            elevation = 10.dp,
-                            shape = RoundedCornerShape(16.dp),
-                            ambientColor = LoginPurplePrimary,
-                            spotColor = LoginPurplePrimary
-                        )
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    LoginPurpleGradTop,
-                                    LoginPurpleGradMid,
-                                    LoginPurpleGradBot
-                                )
-                            )
-                        )
-                        .clickable(enabled = !isLoading) {
-                            feedbackMessage = null
-                            if (mobileNumber.length >= 6) {
-                                scope.launch {
-                                    prefsStore.setCachedPhone("$countryCode $mobileNumber")
+                            if (isLoading) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(26.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 2.5.dp
+                                    )
                                 }
+                            } else {
+                                VioletGradientButton(
+                                    text = "Sign In",
+                                    trailingArrow = true,
+                                    onClick = { submitEmailSignIn() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("email_login_button")
+                                )
                             }
-                            showOtpScreen = true
                         }
-                        .testTag("send_otp_button")
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .align(Alignment.Center),
-                            color = Color.White,
-                            strokeWidth = 2.5.dp
-                        )
-                    } else {
-                        Text(
-                            text = "Send OTP",
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 17.5.sp,
-                            color = Color.White,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 22.dp)
-                                .size(22.dp)
-                        )
-                    }
-                }
 
-                if (!feedbackMessage.isNullOrBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = feedbackMessage.orEmpty(),
-                        fontFamily = InterFont,
-                        fontSize = 12.sp,
-                        color = SosCrimson,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                // Alternative Login Divider ("or continue with")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    HorizontalDivider(
-                        modifier = Modifier.weight(1f),
-                        thickness = 1.dp,
-                        color = LoginDividerGray
-                    )
-                    Text(
-                        text = "or continue with",
-                        fontFamily = InterFont,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 13.5.sp,
-                        color = Color(0xFF6E6A80),
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.weight(1f),
-                        thickness = 1.dp,
-                        color = LoginDividerGray
-                    )
-                }
-
-                Spacer(Modifier.height(20.dp))
-
-                // White Google Login Button matching reference exactly
-                Surface(
-                    onClick = { if (!isLoading) launchGoogleAuth() },
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, LoginGoogleBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("google_sign_in_button")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        GoogleGLogo(modifier = Modifier.size(21.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Continue with Google",
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 15.5.sp,
-                            color = LoginHeadingNavy
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                Text(
-                    text = "Need help signing in or recovering account?",
-                    fontFamily = InterFont,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp,
-                    color = LoginPurplePrimary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showRecoveryDialog = true }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                        .testTag("login_account_recovery_link")
-                )
-
-                Spacer(Modifier.height(16.dp))
-
-                // Security Features 3-Column Section with Vertical Separators matching reference exactly
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Column 1: End-to-End Protected
-                    LoginSecurityColumn(
-                        labelTop = "End-to-End",
-                        labelBottom = "Protected",
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.VerifiedUser,
-                            contentDescription = "End-to-End Protected",
-                            tint = LoginPurplePrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(74.dp)
-                            .background(LoginDividerGray)
-                    )
-
-                    // Column 2: Emergency SOS Ready (Purple bell with white SOS inside)
-                    LoginSecurityColumn(
-                        labelTop = "Emergency",
-                        labelBottom = "SOS Ready",
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Notifications,
-                                contentDescription = "Emergency SOS Ready",
-                                tint = LoginPurplePrimary,
-                                modifier = Modifier.size(27.dp)
+                        AuthTab.EMAIL_REGISTER -> {
+                            AuthOutlinedField(
+                                value = fullName,
+                                onValueChange = { fullName = it },
+                                label = "Full name",
+                                leadingIcon = Icons.Outlined.Person,
+                                keyboardType = KeyboardType.Text,
+                                testTag = "register_name_input"
                             )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            AuthOutlinedField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = "Email address",
+                                leadingIcon = Icons.Outlined.Email,
+                                keyboardType = KeyboardType.Email,
+                                testTag = "register_email_input"
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box {
+                                    Surface(
+                                        onClick = { countryMenuExpanded = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.height(56.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = countryCode,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                                contentDescription = "Select country code",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = countryMenuExpanded,
+                                        onDismissRequest = { countryMenuExpanded = false }
+                                    ) {
+                                        listOf("+91", "+1", "+44", "+61", "+971").forEach { code ->
+                                            DropdownMenuItem(
+                                                text = { Text(code) },
+                                                onClick = {
+                                                    countryCode = code
+                                                    countryMenuExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                AuthOutlinedField(
+                                    value = mobileNumber,
+                                    onValueChange = { raw -> mobileNumber = raw.filter { it.isDigit() }.take(12) },
+                                    label = "Mobile (optional)",
+                                    leadingIcon = Icons.Outlined.Call,
+                                    keyboardType = KeyboardType.Phone,
+                                    testTag = "register_mobile_input",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+
+                            AuthOutlinedField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = "Create password",
+                                leadingIcon = Icons.Outlined.Lock,
+                                keyboardType = KeyboardType.Password,
+                                isPassword = true,
+                                passwordVisible = passwordVisible,
+                                onTogglePasswordVisible = { passwordVisible = !passwordVisible },
+                                testTag = "register_password_input"
+                            )
+
+                            Spacer(Modifier.height(4.dp))
+
                             Text(
-                                text = "SOS",
-                                color = Color.White,
-                                fontFamily = PlusJakartaSans,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 6.5.sp,
-                                modifier = Modifier.offset(y = (-1).dp)
+                                text = "Minimum 12 characters with uppercase, lowercase, number, and symbol.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(Modifier.height(10.dp))
+
+                            AuthOutlinedField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it },
+                                label = "Confirm password",
+                                leadingIcon = Icons.Outlined.Lock,
+                                keyboardType = KeyboardType.Password,
+                                isPassword = true,
+                                passwordVisible = confirmPasswordVisible,
+                                onTogglePasswordVisible = { confirmPasswordVisible = !confirmPasswordVisible },
+                                testTag = "register_confirm_password_input"
+                            )
+
+                            Spacer(Modifier.height(18.dp))
+
+                            if (isLoading) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(26.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 2.5.dp
+                                    )
+                                }
+                            } else {
+                                VioletGradientButton(
+                                    text = "Create Account",
+                                    trailingArrow = true,
+                                    onClick = { submitEmailRegistration() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("email_register_button")
+                                )
+                            }
+                        }
+                    }
+
+                    if (!feedbackMessage.isNullOrBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = feedbackMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp),
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
 
-                    Box(
+                    Spacer(Modifier.height(12.dp))
+                    SafeHerOutlinedButton(
+                        text = if (showOfflineModeOption) {
+                            "Continue in Local Offline Safety Mode"
+                        } else {
+                            "Use Offline Safety Mode (No Internet)"
+                        },
+                        icon = Icons.Outlined.Lock,
+                        onClick = {
+                            val fallbackId = validatedIdentifier.ifBlank { email.trim() }
+                            onLocalOfflineAuth(fallbackId)
+                        },
                         modifier = Modifier
-                            .width(1.dp)
-                            .height(74.dp)
-                            .background(LoginDividerGray)
+                            .fillMaxWidth()
+                            .testTag("offline_safety_mode_button")
                     )
-
-                    // Column 3: Guardian Connected
-                    LoginSecurityColumn(
-                        labelTop = "Guardian",
-                        labelBottom = "Connected",
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.People,
-                            contentDescription = "Guardian Connected",
-                            tint = LoginPurplePrimary,
-                            modifier = Modifier.size(25.dp)
-                        )
-                    }
                 }
+            }
 
-                Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
 
-                // Terms & Privacy Policy Footer matching reference exactly
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = LoginSubtitleGray)) {
-                            append("By continuing, you agree to our ")
-                        }
-                        withStyle(SpanStyle(color = LoginPurplePrimary, fontWeight = FontWeight.Medium)) {
-                            append("Terms & Privacy Policy")
-                        }
-                    },
-                    fontFamily = InterFont,
-                    fontSize = 12.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showTermsDialog = true }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+            // Clean 3-column security trust strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AuthTrustChip(
+                    icon = Icons.Filled.VerifiedUser,
+                    title = "AES-256 Vault",
+                    modifier = Modifier.weight(1f)
                 )
-
-                Spacer(Modifier.height(14.dp))
-
-                // Centered dark gray bottom indicator bar matching screenshot
-                Box(
-                    modifier = Modifier
-                        .width(134.dp)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(LoginPillBarGray)
+                AuthTrustChip(
+                    icon = Icons.Filled.Notifications,
+                    title = "Instant SOS",
+                    modifier = Modifier.weight(1f)
                 )
-
-                Spacer(
-                    modifier = Modifier
-                        .height(10.dp)
-                        .navigationBarsPadding()
+                AuthTrustChip(
+                    icon = Icons.Filled.People,
+                    title = "Guardians",
+                    modifier = Modifier.weight(1f)
                 )
             }
+
+            Spacer(Modifier.height(18.dp))
+
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                        append("By continuing, you agree to our ")
+                    }
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)) {
+                        append("Terms & Privacy Policy")
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showTermsDialog = true }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            )
         }
     }
 
     if (showTermsDialog) {
         AlertDialog(
             onDismissRequest = { showTermsDialog = false },
-            containerColor = Color.White,
-            title = { Text("Terms & Privacy Policy", color = LoginHeadingNavy) },
+            title = { Text("Terms & Privacy Policy") },
             text = {
                 Text(
-                    text = "SafeHer encrypts your Evidence Vault locally with AES-256 and syncs your profile, trusted guardians, and emergency alerts securely with your Google account. You can export or permanently delete your data anytime from Profile.",
-                    color = LoginSubtitleGray,
+                    text = "SafeHer encrypts your Evidence Vault locally with AES-256-GCM and protects your profile, trusted guardians, and emergency alerts with verified email and password authentication. You can delete your data anytime from Profile.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
             confirmButton = {
                 TextButton(onClick = { showTermsDialog = false }) {
-                    Text("Close", color = LoginPurplePrimary)
+                    Text("Close")
                 }
             }
         )
     }
 
-    if (showRecoveryDialog) {
+    if (showForgotPasswordDialog) {
         AlertDialog(
-            onDismissRequest = { showRecoveryDialog = false },
-            containerColor = Color.White,
-            title = { Text("Account Recovery & Emergency Help", color = LoginHeadingNavy) },
+            onDismissRequest = { showForgotPasswordDialog = false },
+            title = { Text("Reset Password") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "• SafeHer uses your Google Account for passwordless zero-trust sign-in. If you lost access to your Google Account, recover it via Google Account Recovery on your device Settings.",
-                        color = LoginSubtitleGray,
+                        text = "Enter your registered email address and we will send a password reset link.",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Text(
-                        text = "• Forgot your 6-digit Safety PIN? Once signed in, you can reset your Safety PIN anytime from Profile → Security & Privacy.",
-                        color = LoginSubtitleGray,
-                        style = MaterialTheme.typography.bodySmall
+                    OutlinedTextField(
+                        value = resetEmailInput,
+                        onValueChange = { resetEmailInput = it },
+                        singleLine = true,
+                        label = { Text("Email address") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reset_password_email_input")
                     )
-                    Text(
-                        text = "• In an immediate emergency, you never need to sign in to call 112.",
-                        color = SosCrimson,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
+                    if (!resetFeedback.isNullOrBlank()) {
+                        Text(
+                            text = resetFeedback.orEmpty(),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showRecoveryDialog = false
-                        onEmergency112Click()
-                    }
+                        sendPasswordResetEmailSafe(
+                            rawEmail = resetEmailInput,
+                            scope = scope,
+                            onComplete = { message -> resetFeedback = message }
+                        )
+                    },
+                    modifier = Modifier.testTag("send_reset_link_button")
                 ) {
-                    Text("Call 112 Now", color = SosCrimson, fontWeight = FontWeight.Bold)
+                    Text("Send Reset Link", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRecoveryDialog = false }) {
-                    Text("Close", color = LoginPurplePrimary)
+                TextButton(onClick = { showForgotPasswordDialog = false }) {
+                    Text("Close")
                 }
             }
         )
@@ -765,108 +756,105 @@ fun SafeHerAuthScreen(
 }
 
 @Composable
-private fun LoginSecurityColumn(
-    labelTop: String,
-    labelBottom: String,
+private fun AuthOutlinedField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    leadingIcon: ImageVector,
+    keyboardType: KeyboardType,
+    testTag: String,
     modifier: Modifier = Modifier,
-    iconContent: @Composable () -> Unit
+    isPassword: Boolean = false,
+    passwordVisible: Boolean = false,
+    onTogglePasswordVisible: (() -> Unit)? = null
 ) {
-    Column(
-        modifier = modifier.padding(horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(LoginBadgeBg),
-            contentAlignment = Alignment.Center
-        ) {
-            iconContent()
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = "$labelTop\n$labelBottom",
-            fontFamily = InterFont,
-            fontWeight = FontWeight.Medium,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            color = LoginHeadingNavy,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(10.dp))
-        Icon(
-            imageVector = Icons.Outlined.CheckCircle,
-            contentDescription = null,
-            tint = LoginPurplePrimary,
-            modifier = Modifier.size(17.dp)
-        )
-    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, style = MaterialTheme.typography.bodySmall) },
+        leadingIcon = {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        },
+        trailingIcon = if (isPassword && onTogglePasswordVisible != null) {
+            {
+                IconButton(onClick = onTogglePasswordVisible) {
+                    Icon(
+                        imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        } else null,
+        singleLine = true,
+        visualTransformation = if (isPassword && !passwordVisible) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            cursorColor = MaterialTheme.colorScheme.primary
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    )
 }
 
-/**
- * Crisp authentic 4-color Google "G" mark matching the reference button.
- */
 @Composable
-private fun GoogleGLogo(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = size.minDimension * 0.21f
-        val inset = strokeWidth / 2f
-        val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
-        val topLeft = Offset(inset, inset)
-
-        // Red top-left arc
-        drawArc(
-            color = Color(0xFFEA4335),
-            startAngle = -145f,
-            sweepAngle = 100f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-        )
-        // Yellow left arc
-        drawArc(
-            color = Color(0xFFFBBC05),
-            startAngle = 135f,
-            sweepAngle = 80f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-        )
-        // Green bottom arc
-        drawArc(
-            color = Color(0xFF34A853),
-            startAngle = 40f,
-            sweepAngle = 98f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-        )
-        // Blue right-bottom arc
-        drawArc(
-            color = Color(0xFF4285F4),
-            startAngle = -10f,
-            sweepAngle = 55f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = arcSize,
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-        )
-        // Blue horizontal crossbar
-        drawLine(
-            color = Color(0xFF4285F4),
-            start = Offset(size.width * 0.52f, size.height * 0.50f),
-            end = Offset(size.width * 0.94f, size.height * 0.50f),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Butt
-        )
+private fun AuthTrustChip(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
-
-// PinVerificationMode and IdentityPinVerificationScreen now reside in OtpVerificationScreen.kt
 
 /**
  * Blocks unverified email-based accounts from accessing protected screens or Firestore writes
@@ -884,11 +872,12 @@ fun EmailVerificationRequiredScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LavenderCanvas)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
+        SafeHerSoftBackdrop()
         SafeHerCard(
             modifier = Modifier
                 .padding(24.dp)
@@ -907,37 +896,33 @@ fun EmailVerificationRequiredScreen(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .background(LavenderSurfaceTint),
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Filled.VerifiedUser,
                         contentDescription = "Verify Email",
-                        tint = RoyalViolet,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(28.dp)
                     )
                 }
                 Text(
-                    text = "Verify Your Email",
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = MidnightIndigo,
+                    text = "Verify your email",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Please verify your email address ($emailDisplay) to unlock your SafeHer profile, guardians, and cloud safety sync.",
-                    fontFamily = InterFont,
-                    fontSize = 14.sp,
-                    color = SlateLavender,
+                    text = "Please verify $emailDisplay to unlock your SafeHer profile, guardians, and cloud safety sync.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
                 if (!statusMessage.isNullOrBlank()) {
                     Text(
                         text = statusMessage,
-                        fontFamily = InterFont,
-                        fontSize = 13.sp,
-                        color = RoyalViolet,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -960,11 +945,9 @@ fun EmailVerificationRequiredScreen(
                     onClick = onSignOut,
                     modifier = Modifier.testTag("verify_email_sign_out_button")
                 ) {
-                    Text("Sign Out", color = SlateLavender)
+                    Text("Sign Out", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
 }
-
-

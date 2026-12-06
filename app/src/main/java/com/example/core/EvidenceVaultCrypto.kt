@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -31,7 +32,7 @@ object EvidenceVaultCrypto {
         runCatching {
             val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
             if (legacy.contains("aes_key_v1")) {
-                legacy.edit().clear().apply()
+                legacy.edit { clear() }
             }
         }
 
@@ -74,22 +75,36 @@ object EvidenceVaultCrypto {
         return target
     }
 
+    internal fun encryptWithKey(key: SecretKey, plainBytes: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plainBytes)
+        return ByteArray(iv.size + encrypted.size).apply {
+            System.arraycopy(iv, 0, this, 0, iv.size)
+            System.arraycopy(encrypted, 0, this, iv.size, encrypted.size)
+        }
+    }
+
+    internal fun decryptWithKey(key: SecretKey, payload: ByteArray): ByteArray {
+        require(payload.size > 12) { "Corrupted encrypted evidence payload." }
+        val iv = payload.copyOfRange(0, 12)
+        val ciphertext = payload.copyOfRange(12, payload.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return cipher.doFinal(ciphertext)
+    }
+
     fun encryptBytesToVault(
         context: Context,
         fileName: String,
         plainBytes: ByteArray
     ): Pair<File, String> {
         val key = getOrCreateVaultKey(context)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(plainBytes)
+        val payload = encryptWithKey(key, plainBytes)
 
         val outFile = resolveConfinedFile(vaultDirectory(context), fileName)
-        outFile.outputStream().use { fos ->
-            fos.write(iv)
-            fos.write(encrypted)
-        }
+        outFile.writeBytes(payload)
         val checksum = sha256Hex(plainBytes)
         return outFile to checksum
     }
@@ -97,13 +112,8 @@ object EvidenceVaultCrypto {
     fun decryptVaultFile(context: Context, encryptedFile: File): ByteArray {
         val confined = resolveConfinedFile(vaultDirectory(context), encryptedFile.name)
         val raw = confined.readBytes()
-        require(raw.size > 12) { "Corrupted encrypted evidence payload." }
-        val iv = raw.copyOfRange(0, 12)
-        val ciphertext = raw.copyOfRange(12, raw.size)
         val key = getOrCreateVaultKey(context)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        return cipher.doFinal(ciphertext)
+        return decryptWithKey(key, raw)
     }
 
     fun encryptExistingFileInPlace(context: Context, rawFile: File, targetFileName: String): Pair<File, String> {

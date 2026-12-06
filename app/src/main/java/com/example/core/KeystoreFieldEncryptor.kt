@@ -4,12 +4,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * Encrypts sensitive local preference fields (phone numbers, home/work addresses) at rest
@@ -33,7 +34,9 @@ object KeystoreFieldEncryptor {
     private fun getOrCreateKey(): SecretKey {
         return try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            val existing = keyStore.getKey(PREFS_KEY_ALIAS, null) as? SecretKey
+            val existing = runCatching { keyStore.getKey(PREFS_KEY_ALIAS, null) as? SecretKey }
+                .onFailure { runCatching { keyStore.deleteEntry(PREFS_KEY_ALIAS) } }
+                .getOrNull()
             if (existing != null) return existing
 
             val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
@@ -69,8 +72,11 @@ object KeystoreFieldEncryptor {
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val iv = cipher.iv
             val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-            val enc = Base64.getEncoder()
-            "$PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(cipherBytes)}"
+            @OptIn(ExperimentalEncodingApi::class)
+            val ivB64 = Base64.Default.encode(iv)
+            @OptIn(ExperimentalEncodingApi::class)
+            val cipherB64 = Base64.Default.encode(cipherBytes)
+            "$PREFIX$ivB64:$cipherB64"
         } catch (e: Exception) {
             SafeHerSecurityLogger.logInternalError("CRYPTO", "Local preference encryption failed", e)
             throw IllegalStateException("Unable to protect sensitive local preference.", e)
@@ -87,9 +93,10 @@ object KeystoreFieldEncryptor {
             val body = storedValue.removePrefix(PREFIX)
             val parts = body.split(":", limit = 2)
             if (parts.size != 2) return fallback
-            val dec = Base64.getDecoder()
-            val iv = dec.decode(parts[0])
-            val cipherBytes = dec.decode(parts[1])
+            @OptIn(ExperimentalEncodingApi::class)
+            val iv = Base64.Default.decode(parts[0])
+            @OptIn(ExperimentalEncodingApi::class)
+            val cipherBytes = Base64.Default.decode(parts[1])
             if (iv.size != IV_LENGTH_BYTES || cipherBytes.isEmpty()) return fallback
             val key = getOrCreateKey()
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")

@@ -197,19 +197,21 @@ class DependencyCircuitBreaker(
         publishSnapshotLocked()
     }
 
-    private fun recordFailure(reason: String, wasHalfOpenProbe: Boolean) = synchronized(stateLock) {
-        if (wasHalfOpenProbe) {
-            halfOpenInFlight = (halfOpenInFlight - 1).coerceAtLeast(0)
-            // Failed probe immediately re-opens circuit
-            tripOpenLocked(reason)
-            return
-        }
-        consecutiveFailures++
-        lastFailureReason = reason
-        if (consecutiveFailures >= failureThreshold) {
-            tripOpenLocked(reason)
-        } else {
-            publishSnapshotLocked()
+    private fun recordFailure(reason: String, wasHalfOpenProbe: Boolean) {
+        synchronized(stateLock) {
+            if (wasHalfOpenProbe) {
+                halfOpenInFlight = (halfOpenInFlight - 1).coerceAtLeast(0)
+                // Failed probe immediately re-opens circuit
+                tripOpenLocked(reason)
+                return
+            }
+            consecutiveFailures++
+            lastFailureReason = reason
+            if (consecutiveFailures >= failureThreshold) {
+                tripOpenLocked(reason)
+            } else {
+                publishSnapshotLocked()
+            }
         }
     }
 

@@ -37,9 +37,11 @@ data class SecurityPreferences(
     val weatherWarnings: Boolean = true,
     val longStopAlerts: Boolean = true,
     val shareLiveLocationDefault: Boolean = true,
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val localSessionPhone: String = ""
 ) {
     val hasPinConfigured: Boolean get() = pinHash.isNotBlank()
+    val hasLocalSession: Boolean get() = localSessionPhone.isNotBlank()
 }
 
 class SecurityPrefsStore(private val context: Context) {
@@ -68,6 +70,7 @@ class SecurityPrefsStore(private val context: Context) {
         val LONG_STOP_ALERTS = booleanPreferencesKey("long_stop_alerts")
         val SHARE_LIVE_LOCATION = booleanPreferencesKey("share_live_location")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val LOCAL_SESSION_PHONE = stringPreferencesKey("local_session_phone")
     }
 
     val prefsFlow: Flow<SecurityPreferences> = context.securityDataStore.data.map { p ->
@@ -104,7 +107,11 @@ class SecurityPrefsStore(private val context: Context) {
             weatherWarnings = p[Keys.WEATHER_WARNINGS] ?: true,
             longStopAlerts = p[Keys.LONG_STOP_ALERTS] ?: true,
             shareLiveLocationDefault = p[Keys.SHARE_LIVE_LOCATION] ?: true,
-            onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false
+            onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
+            localSessionPhone = KeystoreFieldEncryptor.decryptOrLegacy(
+                p[Keys.LOCAL_SESSION_PHONE].orEmpty(),
+                fallback = ""
+            )
         )
     }
 
@@ -241,6 +248,13 @@ class SecurityPrefsStore(private val context: Context) {
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.securityDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
+    }
+
+    suspend fun setLocalSessionPhone(phone: String) {
+        val clean = phone.trim()
+        context.securityDataStore.edit {
+            it[Keys.LOCAL_SESSION_PHONE] = if (clean.isEmpty()) "" else KeystoreFieldEncryptor.encrypt(clean)
+        }
     }
 
     suspend fun clearAll() {

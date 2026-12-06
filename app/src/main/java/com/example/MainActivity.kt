@@ -2,12 +2,14 @@ package com.example
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.net.toUri
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -32,11 +35,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.initializeEmailPasswordAuth
 import com.example.auth.performSafeSignOut
 import com.example.core.DeepLinkValidationResult
 import com.example.core.DeepLinkValidator
@@ -64,7 +67,6 @@ import com.example.ui.screens.SafeMapNavigatorScreen
 import com.example.ui.screens.SafetyGuidesAndHelplinesScreen
 import com.example.ui.screens.SosCommandScreen
 import com.example.ui.screens.TrustedGuardiansScreen
-import com.example.ui.theme.LavenderCanvas
 import com.example.ui.theme.SafeHerTheme
 import com.example.viewmodel.SafeHerViewModel
 import com.google.firebase.Firebase
@@ -88,8 +90,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent BEFORE Compose UI, ViewModels, or Firebase calls
+        // STEP 1: Configure Firebase App Check and Email/Password Firebase Auth BEFORE Compose UI or ViewModels
         configureAppCheck(this, intent)
+        initializeEmailPasswordAuth()
         handleIncomingIntent(intent)
 
         enableEdgeToEdge(
@@ -152,9 +155,25 @@ private fun SafeHerRootApp(
     }
 
     val scope = rememberCoroutineScope()
-    val rootCredentialManager = remember(context) { CredentialManager.create(context) }
     var emailVerifyNotice by remember { mutableStateOf<String?>(null) }
     var emailVerifyChecking by remember { mutableStateOf(false) }
+    val isSignedIn = currentUser != null || rootPrefs.hasLocalSession
+
+    DisposableEffect(rootPrefs.darkModeEnabled) {
+        val activity = context as? ComponentActivity
+        if (activity != null) {
+            val barStyle = if (rootPrefs.darkModeEnabled) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+            activity.enableEdgeToEdge(
+                statusBarStyle = barStyle,
+                navigationBarStyle = barStyle
+            )
+        }
+        onDispose {}
+    }
 
     SafeHerTheme(
         darkTheme = rootPrefs.darkModeEnabled,
@@ -165,7 +184,7 @@ private fun SafeHerRootApp(
                 SafeHerSplashScreen(onFinished = { showSplash = false })
             }
 
-            currentUser == null && !rootPrefs.onboardingCompleted -> {
+            !isSignedIn && !rootPrefs.onboardingCompleted -> {
                 SafeHerOnboardingScreen(
                     selectedLanguage = rootPrefs.language,
                     onSelectLanguage = { lang ->
@@ -175,23 +194,36 @@ private fun SafeHerRootApp(
                         scope.launch { rootPrefsStore.setOnboardingCompleted(true) }
                     },
                     onEmergency112Click = {
-                        val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))
-                        context.startActivity(dial)
+                        runCatching {
+                            val dial = Intent(Intent.ACTION_DIAL, "tel:112".toUri())
+                            context.startActivity(dial)
+                        }
                     }
                 )
             }
 
-            currentUser == null -> {
+            !isSignedIn -> {
                 SafeHerAuthScreen(
                     onAuthSuccess = { currentUser = Firebase.auth.currentUser },
                     onEmergency112Click = {
-                        val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))
-                        context.startActivity(dial)
+                        runCatching {
+                            val dial = Intent(Intent.ACTION_DIAL, "tel:112".toUri())
+                            context.startActivity(dial)
+                        }
+                    },
+                    onLocalOfflineAuth = { identifier ->
+                        scope.launch {
+                            val cleanId = identifier.trim().ifBlank { "local_offline_session" }
+                            if (!cleanId.contains("@") && cleanId != "local_offline_session") {
+                                rootPrefsStore.setCachedPhone(cleanId)
+                            }
+                            rootPrefsStore.setLocalSessionPhone(cleanId)
+                        }
                     }
                 )
             }
 
-            !currentUser!!.email.isNullOrBlank() && !currentUser!!.isEmailVerified -> {
+            currentUser != null && !currentUser!!.email.isNullOrBlank() && !currentUser!!.isEmailVerified -> {
                 val unverifiedUser = currentUser!!
                 EmailVerificationRequiredScreen(
                     emailDisplay = unverifiedUser.email.orEmpty(),
@@ -217,15 +249,15 @@ private fun SafeHerRootApp(
                     },
                     onSignOut = {
                         performSafeSignOut(
-                            credentialManager = rootCredentialManager,
-                            scope = scope
+                            scope = scope,
+                            beforeSignOut = { rootPrefsStore.setLocalSessionPhone("") }
                         )
                     }
                 )
             }
 
             else -> {
-                val uid = currentUser!!.uid
+                val uid = currentUser?.uid ?: "local_offline_user"
                 key(uid) {
                     AuthenticatedSafeHerShell(
                         currentUserId = uid,
@@ -246,7 +278,7 @@ private fun AuthenticatedSafeHerShell(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val localPrefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
 
     val viewModel: SafeHerViewModel = viewModel(
         key = currentUserId,
@@ -402,9 +434,11 @@ private fun AuthenticatedSafeHerShell(
                     // Biometrics strictly control local device access (vault/app unlock);
                     // all cloud operations still re-verify Firebase Auth tokens server-side in firestore.rules.
                     scope.launch {
+                        val isLocalSession = currentUserId == "local_offline_user"
                         val user = Firebase.auth.currentUser
-                        val tokenValid = runCatching { user?.getIdToken(false)?.await()?.token != null }
-                            .getOrDefault(false)
+                        val tokenValid = isLocalSession ||
+                            runCatching { user?.getIdToken(false)?.await()?.token != null }
+                                .getOrDefault(false)
                         if (!tokenValid) {
                             SafeHerSecurityLogger.logEvent(
                                 category = "AUTH",
@@ -438,7 +472,7 @@ private fun AuthenticatedSafeHerShell(
     when (subScreen) {
         SubOverlayScreen.GUARDIANS -> {
             Scaffold(
-                containerColor = LavenderCanvas,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets(0, 0, 0, 0)
             ) { inner ->
@@ -461,7 +495,7 @@ private fun AuthenticatedSafeHerShell(
 
         SubOverlayScreen.VAULT -> {
             Scaffold(
-                containerColor = LavenderCanvas,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing
             ) { inner ->
@@ -492,7 +526,7 @@ private fun AuthenticatedSafeHerShell(
 
         SubOverlayScreen.GUIDES -> {
             Scaffold(
-                containerColor = LavenderCanvas,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing
             ) { inner ->
@@ -515,7 +549,7 @@ private fun AuthenticatedSafeHerShell(
 
         SubOverlayScreen.AI_ASSISTANT -> {
             Scaffold(
-                containerColor = LavenderCanvas,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing
             ) { inner ->
@@ -538,7 +572,7 @@ private fun AuthenticatedSafeHerShell(
 
         SubOverlayScreen.ONBOARDING_TOUR -> {
             Scaffold(
-                containerColor = LavenderCanvas,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing
             ) { inner ->
@@ -583,7 +617,7 @@ private fun AuthenticatedSafeHerShell(
 
             Scaffold(
                 modifier = Modifier.weight(1f),
-                containerColor = LavenderCanvas,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
@@ -604,12 +638,18 @@ private fun AuthenticatedSafeHerShell(
                         .statusBarsPadding()
                         .padding(bottom = innerPadding.calculateBottomPadding())
                 ) {
-                    when (selectedTab) {
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "safeher_tab_crossfade"
+                    ) { activeTab ->
+                    when (activeTab) {
                         SafeHerTab.HOME -> HomeDashboardScreen(
                             isHindi = isHindi,
                             languageCode = prefs.language,
                             prefs = prefs,
                             journeys = journeys,
+                            incidents = incidents,
                             profile = profile,
                             hardware = hardware,
                             meshState = meshState,
@@ -681,6 +721,7 @@ private fun AuthenticatedSafeHerShell(
                             onSimulateDeviation = viewModel::simulateRouteDeviationOrDelay,
                             onEmergencyReroute = viewModel::emergencyRerouteToSafeHaven,
                             onCompleteJourney = viewModel::completeSafeJourneyArrived,
+                            onCancelJourney = viewModel::cancelSafeJourney,
                             onSubmitJourneyFeedback = viewModel::submitJourneyFeedback,
                             onToggleFavoriteRoute = viewModel::toggleFavoriteRoute,
                             onDownloadOfflineMap = viewModel::downloadOfflineMapArea,
@@ -719,6 +760,7 @@ private fun AuthenticatedSafeHerShell(
                             activeSos = activeSos,
                             offlinePackets = offlinePackets,
                             incidentHistory = incidents,
+                            guardians = guardians,
                             onTriggerSos = viewModel::triggerSos,
                             onRequestCancelSos = {
                                 if (prefs.pinLockEnabled && prefs.hasPinConfigured) {
@@ -801,13 +843,12 @@ private fun AuthenticatedSafeHerShell(
                             onUpdateSmartNotifications = viewModel::updateSmartNotificationPrefs,
                             onSignOut = {
                                 performSafeSignOut(
-                                    credentialManager = credentialManager,
-                                    scope = scope
+                                    scope = scope,
+                                    beforeSignOut = { localPrefsStore.setLocalSessionPhone("") }
                                 )
                             },
                             onDeleteAccount = {
                                 performSafeSignOut(
-                                    credentialManager = credentialManager,
                                     scope = scope,
                                     beforeSignOut = { viewModel.clearAllLocalAndCloudAccountData() }
                                 )
@@ -816,6 +857,7 @@ private fun AuthenticatedSafeHerShell(
                             onReplayOnboarding = { subScreen = SubOverlayScreen.ONBOARDING_TOUR },
                             onDialEmergency = viewModel::dialEmergency
                         )
+                    }
                     }
                 }
             }

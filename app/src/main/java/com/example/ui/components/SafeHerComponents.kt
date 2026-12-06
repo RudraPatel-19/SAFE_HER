@@ -1,11 +1,18 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
@@ -51,18 +58,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -71,141 +80,78 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.theme.CardBorderLavender
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.InputBorderLavender
-import com.example.ui.theme.LavenderMist
-import com.example.ui.theme.LavenderSurfaceTint
-import com.example.ui.theme.MidnightIndigo
-import com.example.ui.theme.MutedLilacText
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.RoyalVioletDark
-import com.example.ui.theme.RoyalVioletLight
+import com.example.ui.theme.BrandEmergency
+import com.example.ui.theme.BrandEmergencyDark
+import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandSecondary
 import com.example.ui.theme.SafeHerPrimaryGradient
-import com.example.ui.theme.SlateLavender
-import com.example.ui.theme.SosCrimson
-import com.example.ui.theme.SosCrimsonDark
-import com.example.ui.theme.VioletGlow
 
 enum class SafeHerTab(val labelEn: String, val labelHi: String, val tag: String) {
     HOME("Home", "होम", "tab_home"),
     MAP("Journey", "यात्रा", "tab_map"),
     SOS("SOS", "SOS", "tab_sos"),
-    ALERTS("Reports", "रिपोर्ट", "tab_alerts"),
+    ALERTS("Safety", "सुरक्षा", "tab_alerts"),
     PROFILE("Profile", "प्रोफ़ाइल", "tab_profile")
 }
 
 /**
- * Reusable subtle lavender decorative backdrop matching the SafeHer Login, Guardian Setup,
- * and OTP Verification master screenshots: light lavender curved shapes, soft circles,
- * subtle dotted patterns, thin curved orbit lines, and delicate 4-point sparkle stars.
+ * Clean, minimal ambient backdrop inspired by modern fintech & personal safety apps.
+ * Adapts automatically to Light and Dark Material 3 color schemes without visual clutter.
  */
 @Composable
 fun SafeHerSoftBackdrop(
     modifier: Modifier = Modifier
 ) {
+    val primaryGlow = MaterialTheme.colorScheme.primary
+    val secondaryGlow = MaterialTheme.colorScheme.secondary
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
 
-        // Top-left soft lavender organic blob
         drawCircle(
-            color = LavenderSurfaceTint.copy(alpha = 0.72f),
-            radius = w * 0.36f,
-            center = Offset(x = w * 0.06f, y = h * 0.04f)
+            brush = Brush.radialGradient(
+                colors = listOf(primaryGlow.copy(alpha = 0.08f), Color.Transparent),
+                center = Offset(w * 0.08f, h * 0.05f),
+                radius = w * 0.65f
+            ),
+            radius = w * 0.65f,
+            center = Offset(w * 0.08f, h * 0.05f)
         )
 
-        // Top-right gentle lavender crescent halo
         drawCircle(
-            color = LavenderSurfaceTint.copy(alpha = 0.50f),
-            radius = w * 0.42f,
-            center = Offset(x = w * 0.96f, y = h * 0.14f)
+            brush = Brush.radialGradient(
+                colors = listOf(secondaryGlow.copy(alpha = 0.06f), Color.Transparent),
+                center = Offset(w * 0.94f, h * 0.16f),
+                radius = w * 0.55f
+            ),
+            radius = w * 0.55f,
+            center = Offset(w * 0.94f, h * 0.16f)
         )
-
-        // Soft bottom-left decorative lavender circle
-        drawCircle(
-            color = LavenderSurfaceTint.copy(alpha = 0.45f),
-            radius = w * 0.34f,
-            center = Offset(x = w * 0.02f, y = h * 0.88f)
-        )
-
-        // Subtle curved accent arcs (matching OTP & Guardian reference orbit lines)
-        val topCurve = Path().apply {
-            moveTo(w * 0.68f, 0f)
-            quadraticTo(w * 0.76f, h * 0.09f, w, h * 0.11f)
-        }
-        drawPath(
-            path = topCurve,
-            color = VioletGlow.copy(alpha = 0.48f),
-            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
-        )
-
-        val midCurve = Path().apply {
-            moveTo(0f, h * 0.16f)
-            quadraticTo(w * 0.14f, h * 0.19f, w * 0.24f, h * 0.13f)
-        }
-        drawPath(
-            path = midCurve,
-            color = VioletGlow.copy(alpha = 0.38f),
-            style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
-        )
-
-        // Subtle dotted matrix in upper-left margin (matching Login screen top-left dots)
-        val dotSpacing = 12.dp.toPx()
-        val dotRadius = 1.6.dp.toPx()
-        for (row in 0 until 4) {
-            for (col in 0 until 4) {
-                drawCircle(
-                    color = RoyalVioletLight.copy(alpha = 0.16f),
-                    radius = dotRadius,
-                    center = Offset(
-                        x = 18.dp.toPx() + col * dotSpacing,
-                        y = 24.dp.toPx() + row * dotSpacing
-                    )
-                )
-            }
-        }
-
-        // Delicate 4-point lavender sparkle stars (matching OTP screen aesthetic)
-        fun drawSparkle(cx: Float, cy: Float, r: Float, alpha: Float) {
-            val sparkle = Path().apply {
-                moveTo(cx, cy - r)
-                quadraticTo(cx, cy, cx + r, cy)
-                quadraticTo(cx, cy, cx, cy + r)
-                quadraticTo(cx, cy, cx - r, cy)
-                quadraticTo(cx, cy, cx, cy - r)
-                close()
-            }
-            drawPath(sparkle, color = RoyalVioletLight.copy(alpha = alpha))
-        }
-
-        drawSparkle(w * 0.86f, h * 0.07f, 6.dp.toPx(), 0.28f)
-        drawSparkle(w * 0.78f, h * 0.12f, 3.8.dp.toPx(), 0.22f)
-        drawSparkle(w * 0.16f, h * 0.11f, 4.2.dp.toPx(), 0.20f)
     }
 }
 
 /**
- * Unified SafeHer White Card matching all reference screens:
- * crisp white surface, 20dp rounded corners, thin #E5E1EA border, subtle soft shadow.
+ * Unified elevated SafeHer surface card with hairline border and subtle ambient shadow.
+ * Adapts automatically to Light, Dark, and High-Contrast themes.
  */
 @Composable
 fun SafeHerCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = CardWhite,
-    borderColor: Color = CardBorderLavender,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    borderColor: Color = MaterialTheme.colorScheme.outline,
     cornerRadius: Dp = 20.dp,
     elevation: Dp = 2.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shadowTint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.06f)
     Card(
         modifier = modifier
             .fillMaxWidth()
             .shadow(
                 elevation = elevation,
                 shape = RoundedCornerShape(cornerRadius),
-                ambientColor = RoyalViolet.copy(alpha = 0.08f),
-                spotColor = RoyalViolet.copy(alpha = 0.10f)
+                ambientColor = shadowTint,
+                spotColor = shadowTint
             ),
         shape = RoundedCornerShape(cornerRadius),
         colors = CardDefaults.cardColors(containerColor = containerColor),
@@ -216,8 +162,54 @@ fun SafeHerCard(
 }
 
 /**
- * Signature SafeHer Primary Gradient Button (#A855E8 -> #8B45D8) matching Send OTP,
- * Continue, and Verify & Continue across the master reference screenshots.
+ * Consistent section title row with optional trailing action link.
+ */
+@Composable
+fun SafeHerSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontWeight = FontWeight.SemiBold
+        )
+        if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onActionClick)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Signature SafeHer Primary CTA Button with Cobalt-to-Violet gradient (#2563EB -> #7C3AED),
+ * tactile spring press animation, and ripple feedback.
  */
 @Composable
 fun VioletGradientButton(
@@ -227,13 +219,13 @@ fun VioletGradientButton(
     icon: ImageVector? = null,
     trailingArrow: Boolean = false,
     enabled: Boolean = true,
-    containerColor: Color = RoyalViolet
+    containerColor: Color = BrandPrimary
 ) {
-    val shape = RoundedCornerShape(15.dp)
-    val gradientColors = if (containerColor == RoyalViolet) {
+    val shape = RoundedCornerShape(14.dp)
+    val gradientColors = if (containerColor == BrandPrimary) {
         SafeHerPrimaryGradient
     } else {
-        listOf(containerColor.copy(alpha = 0.90f), containerColor)
+        listOf(containerColor, containerColor.copy(alpha = 0.88f))
     }
     val brush = if (enabled) {
         Brush.horizontalGradient(gradientColors)
@@ -241,18 +233,36 @@ fun VioletGradientButton(
         Brush.horizontalGradient(gradientColors.map { it.copy(alpha = 0.42f) })
     }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.975f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "primary_btn_scale"
+    )
+    val haptic = LocalHapticFeedback.current
+
     Box(
         modifier = modifier
+            .scale(scale)
             .height(52.dp)
             .shadow(
-                elevation = if (enabled) 7.dp else 0.dp,
+                elevation = if (enabled) 6.dp else 0.dp,
                 shape = shape,
-                ambientColor = containerColor.copy(alpha = 0.28f),
-                spotColor = containerColor.copy(alpha = 0.36f)
+                ambientColor = containerColor.copy(alpha = 0.24f),
+                spotColor = containerColor.copy(alpha = 0.30f)
             )
             .clip(shape)
             .background(brush)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(color = Color.White),
+                enabled = enabled,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -291,7 +301,7 @@ fun VioletGradientButton(
 }
 
 /**
- * Secondary SafeHer Button: crisp white surface, purple text/icon, thin lavender border.
+ * Secondary SafeHer Outlined Button adapting cleanly to Light & Dark surfaces.
  */
 @Composable
 fun SafeHerOutlinedButton(
@@ -299,9 +309,9 @@ fun SafeHerOutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    borderColor: Color = InputBorderLavender,
-    contentColor: Color = RoyalViolet,
-    iconTint: Color = RoyalViolet,
+    borderColor: Color = MaterialTheme.colorScheme.outline,
+    contentColor: Color = MaterialTheme.colorScheme.primary,
+    iconTint: Color = contentColor,
     enabled: Boolean = true
 ) {
     OutlinedButton(
@@ -310,7 +320,7 @@ fun SafeHerOutlinedButton(
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, borderColor),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = CardWhite,
+            containerColor = MaterialTheme.colorScheme.surface,
             contentColor = contentColor
         ),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -336,8 +346,7 @@ fun SafeHerOutlinedButton(
 }
 
 /**
- * Crisp white rounded-square top-bar icon button seen across all reference screens
- * (Back arrow, Notification bell, etc.) with guaranteed 48dp accessible touch target.
+ * Rounded-square top-bar icon button with guaranteed 48dp accessible touch target.
  */
 @Composable
 fun SafeHerIconSquareButton(
@@ -345,20 +354,19 @@ fun SafeHerIconSquareButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = MidnightIndigo,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     badgeCount: Int = 0
 ) {
     Box(
-        modifier = modifier
-            .minimumInteractiveComponentSize(),
+        modifier = modifier.minimumInteractiveComponentSize(),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             onClick = onClick,
-            shape = RoundedCornerShape(13.dp),
-            color = CardWhite,
-            border = BorderStroke(1.dp, CardBorderLavender),
-            shadowElevation = 2.dp,
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shadowElevation = 1.dp,
             modifier = Modifier.size(42.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -377,8 +385,8 @@ fun SafeHerIconSquareButton(
                     .offset(x = 2.dp, y = (-2).dp)
                     .size(18.dp)
                     .clip(CircleShape)
-                    .background(RoyalViolet)
-                    .border(1.5.dp, CardWhite, CircleShape),
+                    .background(BrandEmergency)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -393,8 +401,7 @@ fun SafeHerIconSquareButton(
 }
 
 /**
- * Signature SafeHer emblem + purple wordmark displaying the custom SafeHer shield logo
- * consistently across Home, Verification, and secondary headers.
+ * Signature SafeHer shield emblem + modern wordmark adapting to light & dark headers.
  */
 @Composable
 fun SafeHerBrandMark(
@@ -408,9 +415,9 @@ fun SafeHerBrandMark(
     ) {
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = Color(0xFFFDF5FD),
-            border = BorderStroke(1.dp, CardBorderLavender),
-            shadowElevation = 2.dp,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = 1.dp,
             modifier = Modifier.size(shieldSize)
         ) {
             Image(
@@ -422,19 +429,18 @@ fun SafeHerBrandMark(
                     .padding(3.dp)
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(9.dp))
         Text(
             text = "SafeHer",
             style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-            color = RoyalViolet,
+            color = MaterialTheme.colorScheme.onBackground,
             fontWeight = FontWeight.Bold
         )
     }
 }
 
 /**
- * Standardized SafeHer OutlinedTextField matching the clean crisp white forms in
- * Login, Guardian Setup, and OTP screens.
+ * Standardized Material 3 OutlinedTextField with crisp Cobalt focus ring and dark-theme parity.
  */
 @Composable
 fun SafeHerTextField(
@@ -457,7 +463,7 @@ fun SafeHerTextField(
             Text(
                 text = placeholder,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MutedLilacText
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
             )
         },
         leadingIcon = leadingIcon?.let {
@@ -465,7 +471,7 @@ fun SafeHerTextField(
                 Icon(
                     imageVector = it,
                     contentDescription = null,
-                    tint = RoyalViolet,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -476,21 +482,20 @@ fun SafeHerTextField(
         maxLines = maxLines,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = RoyalViolet,
-            unfocusedBorderColor = InputBorderLavender,
-            focusedContainerColor = CardWhite,
-            unfocusedContainerColor = CardWhite,
-            focusedTextColor = MidnightIndigo,
-            unfocusedTextColor = MidnightIndigo,
-            cursorColor = RoyalViolet
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            cursorColor = MaterialTheme.colorScheme.primary
         ),
         modifier = modifier.fillMaxWidth()
     )
 }
 
 /**
- * Soft lavender info callout banner with shield/lock circle badge matching
- * Guardian Setup and OTP Verification reference screens.
+ * Calm tinted callout banner with circular icon container adapting cleanly to theme colors.
  */
 @Composable
 fun SafeHerCalloutBanner(
@@ -498,9 +503,9 @@ fun SafeHerCalloutBanner(
     icon: ImageVector,
     modifier: Modifier = Modifier,
     title: String? = null,
-    containerColor: Color = LavenderSurfaceTint,
-    borderColor: Color = VioletGlow,
-    iconTint: Color = RoyalViolet
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    iconTint: Color = MaterialTheme.colorScheme.primary
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -516,7 +521,7 @@ fun SafeHerCalloutBanner(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(CardWhite)
+                    .background(MaterialTheme.colorScheme.surface)
                     .border(1.dp, borderColor, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -533,14 +538,14 @@ fun SafeHerCalloutBanner(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
-                        color = MidnightIndigo
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.height(2.dp))
                 }
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodySmall,
-                    color = SlateLavender
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -588,10 +593,10 @@ fun StatusPill(
 @Composable
 fun LavenderIconBadge(
     icon: ImageVector,
-    tint: Color = RoyalViolet,
-    containerColor: Color = LavenderSurfaceTint,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     sizeDp: Int = 42,
-    cornerRadiusDp: Int = 13
+    cornerRadiusDp: Int = 12
 ) {
     Box(
         modifier = Modifier
@@ -617,15 +622,17 @@ fun SafeHerBottomBar(
     unreadAlertsCount: Int,
     onSelectTab: (SafeHerTab) -> Unit
 ) {
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val borderColor = MaterialTheme.colorScheme.outline
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color.Transparent)
     ) {
         Surface(
-            color = CardWhite,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, CardBorderLavender),
+            color = surfaceColor,
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, borderColor),
             shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -670,7 +677,11 @@ fun SafeHerBottomBar(
                     Text(
                         text = if (sosActive) "ACTIVE" else "SOS",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (sosActive || selectedTab == SafeHerTab.SOS) SosCrimson else SlateLavender,
+                        color = if (sosActive || selectedTab == SafeHerTab.SOS) {
+                            BrandEmergency
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -695,19 +706,40 @@ fun SafeHerBottomBar(
             }
         }
 
-        // Raised tactile circular emergency SOS trigger with crisp white halo border
+        // Raised tactile circular emergency SOS trigger with press-scale & haptic feedback
+        val sosInteraction = remember { MutableInteractionSource() }
+        val sosPressed by sosInteraction.collectIsPressedAsState()
+        val sosScale by animateFloatAsState(
+            targetValue = if (sosPressed) 0.93f else 1f,
+            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            label = "sos_fab_scale"
+        )
+        val haptic = LocalHapticFeedback.current
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = (-14).dp)
-                .size(60.dp)
-                .shadow(elevation = 8.dp, shape = CircleShape, spotColor = SosCrimson.copy(alpha = 0.45f))
+                .offset(y = (-15).dp)
+                .scale(sosScale)
+                .size(62.dp)
+                .shadow(elevation = 10.dp, shape = CircleShape, spotColor = BrandEmergency.copy(alpha = 0.45f))
                 .clip(CircleShape)
-                .background(CardWhite)
+                .background(surfaceColor)
                 .padding(4.dp)
                 .clip(CircleShape)
-                .background(if (sosActive) SosCrimsonDark else SosCrimson)
-                .clickable { onSelectTab(SafeHerTab.SOS) }
+                .background(
+                    Brush.verticalGradient(
+                        if (sosActive) listOf(BrandEmergencyDark, Color(0xFF991B1B))
+                        else listOf(Color(0xFFEF4444), BrandEmergency)
+                    )
+                )
+                .clickable(
+                    interactionSource = sosInteraction,
+                    indication = androidx.compose.material3.ripple(color = Color.White),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSelectTab(SafeHerTab.SOS)
+                    }
+                )
                 .testTag(SafeHerTab.SOS.tag),
             contentAlignment = Alignment.Center
         ) {
@@ -732,32 +764,49 @@ private fun BottomBarItem(
     badgeCount: Int = 0,
     onClick: () -> Unit
 ) {
+    val pillBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = tween(durationMillis = 180),
+        label = "nav_pill_bg"
+    )
+    val contentTint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 180),
+        label = "nav_content_tint"
+    )
+
     Column(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag(tab.tag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(pillBg)
+                .padding(horizontal = 12.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Icon(
                 imageVector = if (selected) activeIcon else inactiveIcon,
                 contentDescription = tab.labelEn,
-                tint = if (selected) RoyalViolet else SlateLavender,
-                modifier = Modifier.size(23.dp)
+                tint = contentTint,
+                modifier = Modifier.size(22.dp)
             )
             if (badgeCount > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 5.dp, y = (-3).dp)
+                        .offset(x = 8.dp, y = (-4).dp)
                         .size(16.dp)
                         .clip(CircleShape)
-                        .background(RoyalViolet)
-                        .border(1.dp, CardWhite, CircleShape),
+                        .background(BrandEmergency)
+                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -769,11 +818,11 @@ private fun BottomBarItem(
                 }
             }
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = if (isHindi) tab.labelHi else tab.labelEn,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) RoyalViolet else SlateLavender,
+            color = contentTint,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
@@ -787,8 +836,8 @@ fun SafeHerNavigationRail(
     onSelectTab: (SafeHerTab) -> Unit
 ) {
     NavigationRail(
-        containerColor = CardWhite,
-        contentColor = MidnightIndigo
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Spacer(Modifier.height(16.dp))
         SafeHerTab.entries.forEach { tab ->
@@ -798,7 +847,7 @@ fun SafeHerNavigationRail(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(if (sosActive) SosCrimsonDark else SosCrimson)
+                        .background(if (sosActive) BrandEmergencyDark else BrandEmergency)
                         .clickable { onSelectTab(SafeHerTab.SOS) }
                         .testTag(tab.tag),
                     contentAlignment = Alignment.Center
@@ -825,11 +874,11 @@ fun SafeHerNavigationRail(
                     icon = { Icon(icon, contentDescription = tab.labelEn) },
                     label = { Text(if (isHindi) tab.labelHi else tab.labelEn) },
                     colors = NavigationRailItemDefaults.colors(
-                        selectedIconColor = RoyalViolet,
-                        selectedTextColor = RoyalViolet,
-                        indicatorColor = LavenderSurfaceTint,
-                        unselectedIconColor = SlateLavender,
-                        unselectedTextColor = SlateLavender
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     modifier = Modifier.testTag(tab.tag)
                 )

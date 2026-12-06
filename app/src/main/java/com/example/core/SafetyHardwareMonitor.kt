@@ -22,6 +22,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import java.io.File
+import java.util.Locale
 import kotlin.math.sqrt
 
 private const val HW_TAG = "SafetyHardware"
@@ -123,10 +125,11 @@ class SafetyHardwareMonitor(private val context: Context) {
     }
 
     fun updateShakeListener(enabled: Boolean) {
-        val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        sensorManager?.unregisterListener(accelListener)
-        if (enabled && accel != null) {
-            sensorManager?.registerListener(accelListener, accel, SensorManager.SENSOR_DELAY_UI)
+        val sm = sensorManager
+        val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        sm?.unregisterListener(accelListener)
+        if (enabled && sm != null && accel != null) {
+            sm.registerListener(accelListener, accel, SensorManager.SENSOR_DELAY_UI)
             _status.value = _status.value.copy(shakeGuardActive = true)
         } else {
             _status.value = _status.value.copy(shakeGuardActive = false)
@@ -168,8 +171,8 @@ class SafetyHardwareMonitor(private val context: Context) {
                 val fused = LocationServices.getFusedLocationProviderClient(context)
                 val loc = fused.lastLocation.await()
                     ?: fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null).await()
-                if (loc != null) {
-                    val formatted = "GPS ${String.format("%.4f", loc.latitude)}, ${String.format("%.4f", loc.longitude)}"
+                if (loc != null && LocationValidator.isValidCoordinate(loc.latitude, loc.longitude)) {
+                    val formatted = "GPS ${String.format(Locale.US, "%.4f", loc.latitude)}, ${String.format(Locale.US, "%.4f", loc.longitude)}"
                     _status.value = _status.value.copy(
                         latitude = loc.latitude,
                         longitude = loc.longitude,
@@ -183,7 +186,7 @@ class SafetyHardwareMonitor(private val context: Context) {
             }
         }
 
-        if (fallbackLat != null && fallbackLng != null) {
+        if (fallbackLat != null && fallbackLng != null && LocationValidator.isValidCoordinate(fallbackLat, fallbackLng)) {
             _status.value = _status.value.copy(
                 latitude = fallbackLat,
                 longitude = fallbackLng,
@@ -282,21 +285,33 @@ class SafetyHardwareMonitor(private val context: Context) {
         }
     }
 
-    fun launchEmergencyDial(number: String) {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun launchEmergencyDial(number: String): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_DIAL, "tel:$number".toUri()).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(HW_TAG, "Unable to launch emergency dialer for $number", e)
+            false
         }
-        context.startActivity(intent)
     }
 
-    fun launchEmergencySms(phoneNumbers: List<String>, body: String) {
-        val recipients = phoneNumbers.filter { it.isNotBlank() }.joinToString(";")
-        val uri = Uri.parse("smsto:$recipients")
-        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
-            putExtra("sms_body", body)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun launchEmergencySms(phoneNumbers: List<String>, body: String): Boolean {
+        return try {
+            val recipients = phoneNumbers.filter { it.isNotBlank() }.joinToString(";")
+            val uri = "smsto:$recipients".toUri()
+            val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+                putExtra("sms_body", body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(HW_TAG, "Unable to launch emergency SMS client", e)
+            false
         }
-        context.startActivity(intent)
     }
 
     fun stopMonitoring() {

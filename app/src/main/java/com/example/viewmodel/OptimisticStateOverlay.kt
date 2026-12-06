@@ -148,7 +148,15 @@ data class OptimisticGuardiansOverlay(
                 }
                 !alreadyInServer && !alreadyMatchedByPhone && add.guardian.id !in deletedIds
             }
-            .map { it.guardian }
+            .map { add ->
+                var patched = add.guardian
+                pendingUpdates.forEach { upd ->
+                    if (upd.guardianId == patched.id) {
+                        patched = upd.applyTo(patched)
+                    }
+                }
+                patched
+            }
 
         return (updatedServer + visibleOptimisticAdds).sortedBy { it.priority }
     }

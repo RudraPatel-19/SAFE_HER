@@ -2,54 +2,98 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Master SafeHer Design System Palette (matched to Login, Guardian Setup & OTP Verification references)
-val LavenderCanvas = Color(0xFFF7F2FF)       // Primary soft lavender canvas
-val LavenderMist = Color(0xFFF7F2FF)         // Soft lavender section tint
-val LavenderSurfaceTint = Color(0xFFF0E6FF)  // Light lavender badge, circle & pill fill
-val LavenderChipBg = Color(0xFFF0E6FF)       // Light lavender chip fill
-val CardWhite = Color(0xFFFFFFFF)            // Crisp white card & input surface
-val CardBorderLavender = Color(0xFFE5E1EA)   // Thin light gray-lavender card border
-val InputBorderLavender = Color(0xFFE5E1EA)  // Thin light gray-lavender input border
+// =============================================================================
+// SafeHer Modern Fintech & Personal Safety Design System Palette
+// =============================================================================
 
-// Primary SafeHer Purple Brand Family (#A855E8 -> #8B45D8 gradient + #673AB7 deep)
-val RoyalViolet = Color(0xFF8B45D8)          // Primary Purple
-val RoyalVioletLight = Color(0xFFA855E8)     // Light Purple (Gradient Start)
-val RoyalVioletDark = Color(0xFF673AB7)      // Deep Purple
-val RoyalVioletDeep = Color(0xFF5A2CA0)      // Deep Purple Accent
-val VioletGlow = Color(0xFFDEC9FA)           // Soft lavender halo / border highlight
+// Core Brand Accents
+val BrandPrimary = Color(0xFF2563EB)          // Cobalt Blue (#2563EB)
+val BrandPrimaryDark = Color(0xFF1D4ED8)      // Deep Cobalt
+val BrandPrimaryLight = Color(0xFF3B82F6)     // Bright Cobalt
+val BrandPrimarySoft = Color(0xFFEFF6FF)      // Soft Cobalt Tint (Blue 50)
+val BrandPrimaryBorder = Color(0xFFBFDBFE)    // Subtle Cobalt Border (Blue 200)
 
-// Signature primary button & highlight gradient (#A855E8 -> #8B45D8)
-val SafeHerPrimaryGradient = listOf(RoyalVioletLight, RoyalViolet)
+val BrandSecondary = Color(0xFF7C3AED)        // Electric Violet (#7C3AED)
+val BrandSecondaryDark = Color(0xFF6D28D9)    // Deep Violet
+val BrandSecondarySoft = Color(0xFFF5F3FF)    // Soft Violet Tint (Violet 50)
 
-// Typography Neutrals (Dark Navy headings + Secondary Gray body text)
-val MidnightIndigo = Color(0xFF241B4B)       // Dark Navy Headings & Primary Text
-val SlateLavender = Color(0xFF777783)        // Secondary Gray Text
-val MutedLilacText = Color(0xFF9694A3)       // Placeholder & subtle muted text
+// Semantic Safety Status Colors
+val BrandSuccess = Color(0xFF22C55E)          // Emerald Green (#22C55E)
+val BrandSuccessDark = Color(0xFF15803D)      // Accessible Emerald text
+val BrandSuccessSoft = Color(0xFFECFDF5)      // Soft Emerald Tint
 
-// Semantic Safety Accent Colors (kept restrained and harmonious for SOS & status indicators)
-val SosCrimson = Color(0xFFE5252A)
-val SosCrimsonDark = Color(0xFFC01B20)
-val SosCrimsonSoft = Color(0xFFFEECEC)
+val BrandWarning = Color(0xFFF59E0B)          // Amber (#F59E0B)
+val BrandWarningDark = Color(0xFFB45309)      // Accessible Amber text
+val BrandWarningSoft = Color(0xFFFFFBEB)      // Soft Amber Tint
 
-val SafeEmerald = Color(0xFF16A34A)
-val SafeEmeraldSoft = Color(0xFFE9F9EF)
+val BrandEmergency = Color(0xFFDC2626)        // Emergency Red (#DC2626)
+val BrandEmergencyDark = Color(0xFFB91C1C)    // Deep Emergency Red
+val BrandEmergencySoft = Color(0xFFFEF2F2)    // Soft Emergency Tint
 
-val AmberWarn = Color(0xFFD97706)
-val AmberWarnSoft = Color(0xFFFEF5E6)
+// Light Mode Surfaces & Typography Neutrals
+val SlateCanvas = Color(0xFFF8FAFC)           // Background (#F8FAFC)
+val SurfaceWhite = Color(0xFFFFFFFF)          // Surface (#FFFFFF)
+val SlateSurfaceMuted = Color(0xFFF1F5F9)     // Muted Surface (Slate 100)
+val SlateBorder = Color(0xFFE2E8F0)           // Subtle Hairline Border (Slate 200)
+val SlateTextPrimary = Color(0xFF0F172A)      // Primary Text (#0F172A)
+val SlateTextSecondary = Color(0xFF64748B)    // Secondary Text (#64748B)
+val SlateTextMuted = Color(0xFF94A3B8)        // Placeholder / Muted Text (Slate 400)
 
-val CommunityBlue = Color(0xFF673AB7)
-val CommunityBlueSoft = Color(0xFFF0E6FF)
+// Dark Mode Surfaces & Typography Neutrals
+val DarkSlateCanvas = Color(0xFF0B1120)       // Deep Slate Navy Canvas
+val DarkSlateSurface = Color(0xFF111827)      // Elevated Surface
+val DarkSlateCard = Color(0xFF1E293B)         // Card Surface
+val DarkSlateBorder = Color(0xFF334155)       // Crisp Dark Border
+val DarkSlateTextPrimary = Color(0xFFF8FAFC)  // High-contrast Light Text
+val DarkSlateTextSecondary = Color(0xFF94A3B8)// Muted Slate Secondary Text
 
-// Map Vector Surface Colors (kept natural and readable for route navigation)
-val MapBaseBg = Color(0xFFF5F6FA)
-val MapParkSage = Color(0xFFE3F2E7)
-val MapWaterMist = Color(0xFFE2EEFA)
-val MapBlockNeutral = Color(0xFFECEEF6)
+// Primary Signature Brand Gradient (#2563EB -> #7C3AED)
+val SafeHerPrimaryGradient = listOf(BrandPrimary, BrandSecondary)
 
-// Optional Dark theme counterparts preserving SafeHer purple identity
-val DarkLavenderBg = Color(0xFF141026)
-val DarkLavenderSurface = Color(0xFF1D1736)
-val DarkLavenderCard = Color(0xFF272047)
-val DarkBorderViolet = Color(0xFF3E3369)
-val DarkTextPrimary = Color(0xFFF7F2FF)
-val DarkTextSecondary = Color(0xFFBDB6D6)
+// =============================================================================
+// Legacy Token Aliases (remapped to the new palette for 100% app consistency)
+// =============================================================================
+val LavenderCanvas = SlateCanvas
+val LavenderMist = SlateSurfaceMuted
+val LavenderSurfaceTint = BrandPrimarySoft
+val LavenderChipBg = BrandPrimarySoft
+val CardWhite = SurfaceWhite
+val CardBorderLavender = SlateBorder
+val InputBorderLavender = SlateBorder
+
+val RoyalViolet = BrandPrimary
+val RoyalVioletLight = BrandSecondary
+val RoyalVioletDark = BrandPrimaryDark
+val RoyalVioletDeep = BrandSecondaryDark
+val VioletGlow = BrandPrimaryBorder
+
+val MidnightIndigo = SlateTextPrimary
+val SlateLavender = SlateTextSecondary
+val MutedLilacText = SlateTextMuted
+
+val SosCrimson = BrandEmergency
+val SosCrimsonDark = BrandEmergencyDark
+val SosCrimsonSoft = BrandEmergencySoft
+
+val SafeEmerald = BrandSuccess
+val SafeEmeraldSoft = BrandSuccessSoft
+
+val AmberWarn = BrandWarning
+val AmberWarnSoft = BrandWarningSoft
+
+val CommunityBlue = BrandPrimary
+val CommunityBlueSoft = BrandPrimarySoft
+
+// Map Vector Surface Colors
+val MapBaseBg = Color(0xFFF1F5F9)
+val MapParkSage = Color(0xFFDCFCE7)
+val MapWaterMist = Color(0xFFDBEAFE)
+val MapBlockNeutral = Color(0xFFE2E8F0)
+
+// Dark Theme Legacy Aliases
+val DarkLavenderBg = DarkSlateCanvas
+val DarkLavenderSurface = DarkSlateSurface
+val DarkLavenderCard = DarkSlateCard
+val DarkBorderViolet = DarkSlateBorder
+val DarkTextPrimary = DarkSlateTextPrimary
+val DarkTextSecondary = DarkSlateTextSecondary

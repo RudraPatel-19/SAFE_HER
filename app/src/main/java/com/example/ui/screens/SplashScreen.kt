@@ -15,13 +15,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -43,22 +45,18 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.components.SafeHerSoftBackdrop
-import com.example.ui.theme.CardBorderLavender
-import com.example.ui.theme.CardWhite
-import com.example.ui.theme.LavenderCanvas
-import com.example.ui.theme.LavenderSurfaceTint
-import com.example.ui.theme.MidnightIndigo
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.SlateLavender
+import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.BrandSecondary
 import kotlinx.coroutines.delay
 
 @Composable
 fun SafeHerSplashScreen(
     onFinished: () -> Unit
 ) {
-    val scale = remember { Animatable(0.86f) }
+    val scale = remember { Animatable(0.88f) }
     val alpha = remember { Animatable(0f) }
     val progress = remember { Animatable(0f) }
 
@@ -69,22 +67,15 @@ fun SafeHerSplashScreen(
         alpha.animateTo(1f, animationSpec = tween(360))
     }
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, animationSpec = tween(950, easing = FastOutSlowInEasing))
-        delay(120L)
+        progress.animateTo(1f, animationSpec = tween(900, easing = FastOutSlowInEasing))
+        delay(100L)
         onFinished()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        LavenderCanvas,
-                        CardWhite
-                    )
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .clickable { onFinished() }
             .testTag("safeher_splash_screen")
     ) {
@@ -99,34 +90,47 @@ fun SafeHerSplashScreen(
                 .alpha(alpha.value),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Custom SafeHer Logo Lockup (Shield + SAFEHER + Stay Alert. Stay Safe. We've Got You.)
-            Surface(
-                shape = RoundedCornerShape(32.dp),
-                color = Color(0xFFFDF5FD),
-                shadowElevation = 10.dp,
-                border = BorderStroke(1.dp, CardBorderLavender),
-                modifier = Modifier.size(218.dp)
+            Box(
+                modifier = Modifier
+                    .size(112.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(
+                        Brush.linearGradient(listOf(BrandPrimary, BrandSecondary))
+                    )
+                    .padding(3.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(14.dp),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(25.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_safeher_logo_full),
-                        contentDescription = "SafeHer - Stay Alert. Stay Safe. We've Got You.",
+                        painter = painterResource(id = R.drawable.ic_safeher_logo_shield),
+                        contentDescription = "SafeHer Shield Logo",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(22.dp))
+
             Text(
-                text = "AI Safe Routes • Guardian Network • Offline SOS",
-                style = MaterialTheme.typography.bodySmall,
-                color = SlateLavender,
+                text = "SafeHer",
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                letterSpacing = (-0.5).sp
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                text = "Personal Safety • Live Journeys • Offline SOS",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
@@ -135,38 +139,48 @@ fun SafeHerSplashScreen(
             LinearProgressIndicator(
                 progress = { progress.value },
                 modifier = Modifier
-                    .fillMaxWidth(0.58f)
-                    .height(6.dp)
+                    .fillMaxWidth(0.56f)
+                    .height(5.dp)
                     .clip(RoundedCornerShape(999.dp)),
-                color = RoyalViolet,
-                trackColor = LavenderSurfaceTint
+                color = BrandPrimary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
         }
 
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = CardWhite,
-            border = BorderStroke(1.dp, CardBorderLavender),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 48.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Shield,
-                    contentDescription = "Safety Shield",
-                    tint = RoyalViolet,
-                    modifier = Modifier.size(16.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VerifiedUser,
+                        contentDescription = "End-to-End Protected",
+                        tint = BrandPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Your safety is our priority",
+                    text = "Encrypted • Always Ready",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MidnightIndigo,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold
                 )
             }

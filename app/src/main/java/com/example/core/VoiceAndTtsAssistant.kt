@@ -30,9 +30,9 @@ class VoiceAndTtsAssistant(context: Context) {
         currentLangCode = langCode
         if (!ready) return
         val locale = when (langCode) {
-            "hi" -> Locale("hi", "IN")
-            "gu" -> Locale("gu", "IN")
-            else -> Locale("en", "IN")
+            "hi" -> Locale.forLanguageTag("hi-IN")
+            "gu" -> Locale.forLanguageTag("gu-IN")
+            else -> Locale.forLanguageTag("en-IN")
         }
         val res = tts?.setLanguage(locale)
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {

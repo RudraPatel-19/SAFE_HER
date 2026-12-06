@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.core.AiQuotaExceededException
 import com.example.core.DependencyCircuitBreaker
+import com.example.core.SafeHerDomainRules
 import com.example.core.SafeHerSecurityLogger
 import com.example.core.SecurityInputValidator
 import com.google.firebase.Firebase
@@ -198,7 +199,7 @@ class SafeHerCloudRepository(
         if (uid.isNullOrBlank()) {
             throw IllegalStateException("Authentication required before accessing cloud safety data.")
         }
-        // Block writes/access from unverified email accounts (Google Sign-In always sets isEmailVerified = true)
+        // Block cloud access until the email/password account has verified its email address
         if (!user.email.isNullOrBlank() && !user.isEmailVerified) {
             throw IllegalStateException("Please verify your email address before continuing.")
         }
@@ -881,6 +882,8 @@ class SafeHerCloudRepository(
             require(!SecurityInputValidator.containsHtmlOrScript(cleanLoc)) {
                 "Invalid characters in location label."
             }
+            val safeCategory = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category)
+            val safeSeverity = SafeHerDomainRules.normalizeSeverity(severity)
             val docRef = db.collection("community_reports").document()
             path = docRef.path
             val payload = mapOf(
@@ -888,8 +891,8 @@ class SafeHerCloudRepository(
                 "visibility" to "COMMUNITY",
                 "anonymous" to anonymous,
                 "reporterLabel" to if (anonymous) "Anonymous Member" else SecurityInputValidator.stripHtmlTags(reporterLabel).ifBlank { "SafeHer Member" }.take(60),
-                "category" to category,
-                "severity" to severity,
+                "category" to safeCategory,
+                "severity" to safeSeverity,
                 "locationLabel" to cleanLoc,
                 "mapX" to mapX.coerceIn(0.0, 1.0),
                 "mapY" to mapY.coerceIn(0.0, 1.0),

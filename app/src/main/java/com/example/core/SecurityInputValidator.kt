@@ -149,6 +149,75 @@ object SecurityInputValidator {
         return ValidationResult.Valid(trimmed)
     }
 
+    /**
+     * Validates mobile number input on the SafeHer Login screen and returns normalized E.164 string.
+     * Enforces 10 digits for +91 (India) and 7–15 digits for international country codes.
+     */
+    fun validateLoginMobileNumber(
+        countryCode: String,
+        rawLocalNumber: String,
+        context: String = "login_mobile"
+    ): ValidationResult {
+        val cleanCode = countryCode.trim()
+        if (!Regex("^\\+[0-9]{1,4}$").matches(cleanCode)) {
+            recordRejectedSubmission(context, "countryCode", "invalid_country_code")
+            return ValidationResult.Invalid(
+                fieldName = "countryCode",
+                internalReason = "invalid_country_code",
+                publicMessage = "Please select a valid country code."
+            )
+        }
+        val trimmed = rawLocalNumber.trim()
+        if (trimmed.isEmpty()) {
+            recordRejectedSubmission(context, "mobileNumber", "empty_mobile_number")
+            return ValidationResult.Invalid(
+                fieldName = "mobileNumber",
+                internalReason = "empty_mobile_number",
+                publicMessage = "Please enter your mobile number to continue."
+            )
+        }
+        if (containsHtmlOrScript(trimmed) || !trimmed.all { it.isDigit() || it == ' ' || it == '-' }) {
+            recordRejectedSubmission(context, "mobileNumber", "non_numeric_mobile")
+            return ValidationResult.Invalid(
+                fieldName = "mobileNumber",
+                internalReason = "non_numeric_mobile",
+                publicMessage = "Mobile number must contain digits only."
+            )
+        }
+        val digits = trimmed.filter { it.isDigit() }
+        val validLength = if (cleanCode == "+91") {
+            digits.length == 10 && digits.first() in '6'..'9'
+        } else {
+            digits.length in 7..15
+        }
+        if (!validLength) {
+            recordRejectedSubmission(context, "mobileNumber", "invalid_mobile_length")
+            return ValidationResult.Invalid(
+                fieldName = "mobileNumber",
+                internalReason = "invalid_mobile_length",
+                publicMessage = if (cleanCode == "+91") {
+                    "Enter a valid 10-digit Indian mobile number."
+                } else {
+                    "Enter a valid mobile number (7–15 digits)."
+                }
+            )
+        }
+        return ValidationResult.Valid("$cleanCode$digits")
+    }
+
+    fun validateOtpCode(rawOtp: String, context: String = "otp_verify"): ValidationResult {
+        val trimmed = rawOtp.trim()
+        if (trimmed.length != 6 || !trimmed.all { it.isDigit() }) {
+            recordRejectedSubmission(context, "otp", "invalid_otp_format")
+            return ValidationResult.Invalid(
+                fieldName = "otp",
+                internalReason = "invalid_otp_format",
+                publicMessage = "Please enter the complete 6-digit verification code."
+            )
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+
     fun validateFreeText(
         raw: String,
         fieldName: String,

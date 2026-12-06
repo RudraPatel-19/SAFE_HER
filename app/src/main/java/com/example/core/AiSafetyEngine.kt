@@ -18,6 +18,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.util.Locale
 
 private const val AI_TAG = "SafeHerAiEngine"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -512,7 +513,7 @@ class AiSafetyEngine(
         val safeLocation = sanitizeTelemetryField(locationLabel, 120).ifBlank { "Recorded Location" }
         val offlineSummary = "OFFLINE SOS PACKET • $safeUserName activated $triggerType SOS " +
             "${if (silentMode) "(Silent Mode) " else ""}near $safeLocation " +
-            "(${String.format("%.4f", latitude)}, ${String.format("%.4f", longitude)}). " +
+            "(${String.format(Locale.US, "%.4f", latitude)}, ${String.format(Locale.US, "%.4f", longitude)}). " +
             "Battery: $batteryPercent%. Relayed across $meshHops offline mesh hop(s). " +
             "Please call/verify safety or contact 112."
 
@@ -533,7 +534,7 @@ class AiSafetyEngine(
                 "triggerType" to triggerType,
                 "silentMode" to silentMode,
                 "location" to safeLocation,
-                "coordinates" to "${String.format("%.4f", latitude)}, ${String.format("%.4f", longitude)}",
+                "coordinates" to "${String.format(Locale.US, "%.4f", latitude)}, ${String.format(Locale.US, "%.4f", longitude)}",
                 "batteryPercent" to batteryPercent.coerceIn(0, 100),
                 "offlineMeshRelayHops" to meshHops.coerceAtLeast(0)
             )
