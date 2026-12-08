@@ -59,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -90,7 +89,6 @@ import com.example.ui.components.VioletGradientButton
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.BrandEmergencySoft
 import com.example.ui.theme.BrandPrimary
-import com.example.ui.theme.BrandSecondary
 import kotlinx.coroutines.launch
 
 private enum class AuthTab(val label: String, val tag: String) {
@@ -260,34 +258,26 @@ fun SafeHerAuthScreen(
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Fintech-grade hero emblem & heading
-            Box(
+            // SafeHer Purple-Lavender Hero Banner
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(BrandPrimary, BrandSecondary)))
-                    .padding(2.5.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_safeher_logo_shield),
-                        contentDescription = "SafeHer Shield",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(10.dp)
-                    )
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.img_safeher_login_hero),
+                    contentDescription = "SafeHer — Your Safety. Your Journey. Always Protected.",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             Text(
                 text = when (selectedTab) {

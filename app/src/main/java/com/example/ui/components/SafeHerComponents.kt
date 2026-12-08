@@ -95,43 +95,71 @@ enum class SafeHerTab(val labelEn: String, val labelHi: String, val tag: String)
 }
 
 /**
- * Clean, minimal ambient backdrop inspired by modern fintech & personal safety apps.
- * Adapts automatically to Light and Dark Material 3 color schemes without visual clutter.
+ * Soft lavender ambient backdrop with subtle decorative shapes and delicate dotted accents.
+ * Adapts automatically to Light and Dark Material 3 color schemes without obstructing controls.
  */
 @Composable
 fun SafeHerSoftBackdrop(
     modifier: Modifier = Modifier
 ) {
     val primaryGlow = MaterialTheme.colorScheme.primary
-    val secondaryGlow = MaterialTheme.colorScheme.secondary
+    val containerGlow = MaterialTheme.colorScheme.primaryContainer
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
 
+        // Top-left soft lavender glow
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(primaryGlow.copy(alpha = 0.08f), Color.Transparent),
-                center = Offset(w * 0.08f, h * 0.05f),
-                radius = w * 0.65f
+                colors = listOf(primaryGlow.copy(alpha = 0.11f), Color.Transparent),
+                center = Offset(w * 0.05f, h * 0.04f),
+                radius = w * 0.72f
             ),
-            radius = w * 0.65f,
-            center = Offset(w * 0.08f, h * 0.05f)
+            radius = w * 0.72f,
+            center = Offset(w * 0.05f, h * 0.04f)
         )
 
+        // Upper-right organic lavender curve
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(secondaryGlow.copy(alpha = 0.06f), Color.Transparent),
-                center = Offset(w * 0.94f, h * 0.16f),
-                radius = w * 0.55f
+                colors = listOf(containerGlow.copy(alpha = 0.65f), Color.Transparent),
+                center = Offset(w * 0.96f, h * 0.18f),
+                radius = w * 0.60f
             ),
-            radius = w * 0.55f,
-            center = Offset(w * 0.94f, h * 0.16f)
+            radius = w * 0.60f,
+            center = Offset(w * 0.96f, h * 0.18f)
         )
+
+        // Subtle lower-left ambient wash
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(primaryGlow.copy(alpha = 0.06f), Color.Transparent),
+                center = Offset(w * 0.12f, h * 0.86f),
+                radius = w * 0.62f
+            ),
+            radius = w * 0.62f,
+            center = Offset(w * 0.12f, h * 0.86f)
+        )
+
+        // Minimal decorative dot cluster (top-left, subtle lavender)
+        val dotColor = primaryGlow.copy(alpha = 0.11f)
+        val startX = w * 0.04f
+        val startY = h * 0.08f
+        val step = 12.dp.toPx()
+        for (row in 0 until 3) {
+            for (col in 0 until 3) {
+                drawCircle(
+                    color = dotColor,
+                    radius = 2.dp.toPx(),
+                    center = Offset(startX + col * step, startY + row * step)
+                )
+            }
+        }
     }
 }
 
 /**
- * Unified elevated SafeHer surface card with hairline border and subtle ambient shadow.
+ * Unified elevated SafeHer white surface card with thin lavender border and soft shadow.
  * Adapts automatically to Light, Dark, and High-Contrast themes.
  */
 @Composable
@@ -140,10 +168,10 @@ fun SafeHerCard(
     containerColor: Color = MaterialTheme.colorScheme.surface,
     borderColor: Color = MaterialTheme.colorScheme.outline,
     cornerRadius: Dp = 20.dp,
-    elevation: Dp = 2.dp,
+    elevation: Dp = 4.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shadowTint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.06f)
+    val shadowTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -208,8 +236,8 @@ fun SafeHerSectionHeader(
 }
 
 /**
- * Signature SafeHer Primary CTA Button with Cobalt-to-Violet gradient (#2563EB -> #7C3AED),
- * tactile spring press animation, and ripple feedback.
+ * Signature SafeHer Primary CTA Button with Purple gradient (#A855E8 -> #8B45D8),
+ * tactile spring press animation, soft purple shadow, and ripple feedback.
  */
 @Composable
 fun VioletGradientButton(
@@ -221,7 +249,7 @@ fun VioletGradientButton(
     enabled: Boolean = true,
     containerColor: Color = BrandPrimary
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     val gradientColors = if (containerColor == BrandPrimary) {
         SafeHerPrimaryGradient
     } else {
@@ -245,12 +273,12 @@ fun VioletGradientButton(
     Box(
         modifier = modifier
             .scale(scale)
-            .height(52.dp)
+            .height(54.dp)
             .shadow(
-                elevation = if (enabled) 6.dp else 0.dp,
+                elevation = if (enabled) 8.dp else 0.dp,
                 shape = shape,
-                ambientColor = containerColor.copy(alpha = 0.24f),
-                spotColor = containerColor.copy(alpha = 0.30f)
+                ambientColor = BrandPrimary.copy(alpha = 0.28f),
+                spotColor = BrandPrimary.copy(alpha = 0.34f)
             )
             .clip(shape)
             .background(brush)
@@ -401,7 +429,7 @@ fun SafeHerIconSquareButton(
 }
 
 /**
- * Signature SafeHer shield emblem + modern wordmark adapting to light & dark headers.
+ * Signature SafeHer purple shield-heart emblem + purple wordmark.
  */
 @Composable
 fun SafeHerBrandMark(
@@ -413,27 +441,19 @@ fun SafeHerBrandMark(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 1.dp,
-            modifier = Modifier.size(shieldSize)
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_safeher_logo_shield),
-                contentDescription = "SafeHer Logo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(3.dp)
-            )
-        }
-        Spacer(Modifier.width(9.dp))
+        Image(
+            painter = painterResource(id = R.drawable.img_safeher_shield_heart),
+            contentDescription = "SafeHer Logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(shieldSize)
+                .clip(RoundedCornerShape(10.dp))
+        )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = "SafeHer",
             style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Bold
         )
     }

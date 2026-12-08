@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,9 +60,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
@@ -72,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.components.SafeHerBrandMark
 import com.example.ui.components.SafeHerCard
 import com.example.ui.components.SafeHerIconSquareButton
@@ -80,7 +84,6 @@ import com.example.ui.components.SafeHerSoftBackdrop
 import com.example.ui.components.VioletGradientButton
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.BrandPrimary
-import com.example.ui.theme.BrandSecondary
 import com.example.ui.theme.PoppinsFont
 import androidx.core.net.toUri
 import kotlinx.coroutines.delay
@@ -152,7 +155,7 @@ fun IdentityPinVerificationScreen(
     }
 
     val headerSubtitle = when (mode) {
-        PinVerificationMode.OTP_LOGIN -> "Enter the 6-digit verification code sent to your mobile number."
+        PinVerificationMode.OTP_LOGIN -> "Enter the 6-digit code sent to your mobile number."
         PinVerificationMode.APP_UNLOCK -> "Enter your 6-digit Safety PIN to access your protection dashboard."
         PinVerificationMode.SETUP_NEW_PIN -> "Choose a 6-digit PIN to guard SOS cancellation and encrypted evidence."
         PinVerificationMode.CANCEL_SOS_VERIFICATION -> "Enter your 6-digit Safety PIN to stand down the active SOS alert."
@@ -256,42 +259,50 @@ fun IdentityPinVerificationScreen(
                     }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(14.dp))
 
-                // Security Shield Medallion
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(CircleShape)
-                        .background(heroAccent.copy(alpha = 0.14f))
-                        .border(1.5.dp, heroAccent.copy(alpha = 0.30f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
+                // Security Shield Illustration (purple shield + lock + phone + shield-check artwork)
+                if (isSosCancel) {
                     Box(
                         modifier = Modifier
-                            .size(58.dp)
+                            .size(88.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    colors = if (isSosCancel) {
-                                        listOf(BrandEmergency, Color(0xFFEF4444))
-                                    } else {
-                                        listOf(BrandPrimary, BrandSecondary)
-                                    }
-                                )
-                            ),
+                            .background(BrandEmergency.copy(alpha = 0.14f))
+                            .border(1.5.dp, BrandEmergency.copy(alpha = 0.30f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = heroIcon,
-                            contentDescription = headerTitle,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(BrandEmergency, Color(0xFFEF4444))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = heroIcon,
+                                contentDescription = headerTitle,
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
                     }
+                } else {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_otp_security_hero),
+                        contentDescription = headerTitle,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                    )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
 
                 Text(
                     text = headerTitle,
@@ -475,7 +486,7 @@ fun IdentityPinVerificationScreen(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Auto-fill code from clipboard",
+                                    text = "Auto-fill OTP from messages",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -483,7 +494,7 @@ fun IdentityPinVerificationScreen(
                             }
 
                             Spacer(Modifier.height(12.dp))
-                            HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
+                            HorizontalDivider(thickness = 1.dp, color = colors.outline)
                             Spacer(Modifier.height(12.dp))
 
                             val mins = countdownSec / 60
@@ -508,7 +519,7 @@ fun IdentityPinVerificationScreen(
                                     Text(
                                         text = buildAnnotatedString {
                                             withStyle(SpanStyle(color = colors.onSurfaceVariant)) {
-                                                append("Resend code in ")
+                                                append("Resend OTP in ")
                                             }
                                             withStyle(
                                                 SpanStyle(
@@ -523,7 +534,7 @@ fun IdentityPinVerificationScreen(
                                     )
                                 } else {
                                     Text(
-                                        text = "Resend Code",
+                                        text = "Resend OTP",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = colors.primary,
                                         fontWeight = FontWeight.SemiBold
@@ -536,11 +547,11 @@ fun IdentityPinVerificationScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Security Info Banner
+                // Soft Lavender Security Info Banner
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = colors.primaryContainer.copy(alpha = 0.42f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.18f)),
+                    color = colors.primaryContainer,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -563,13 +574,13 @@ fun IdentityPinVerificationScreen(
                             )
                         }
                         Text(
-                            text = if (isSosCancel) {
-                                "PIN verification prevents an attacker from silently cancelling your SOS broadcast."
-                            } else {
-                                "Your 6-digit PIN is hashed locally with PBKDF2-SHA256 and never shared in plaintext."
+                            text = when {
+                                isOtpFlow -> "Your phone verification helps prevent misuse and ensures emergency alerts reach trusted contacts."
+                                isSosCancel -> "PIN verification prevents an attacker from silently cancelling your SOS broadcast."
+                                else -> "Your 6-digit PIN is hashed locally with PBKDF2-SHA256 and never shared in plaintext."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
+                            color = colors.onPrimaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                     }

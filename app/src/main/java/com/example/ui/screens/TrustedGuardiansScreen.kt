@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Delete
@@ -70,7 +70,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
@@ -78,6 +77,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,17 +85,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.cloud.GuardianBatchOp
 import com.example.data.cloud.TrustedGuardian
 import com.example.ui.components.SafeHerBrandMark
 import com.example.ui.components.SafeHerCard
 import com.example.ui.components.SafeHerIconSquareButton
 import com.example.ui.components.SafeHerSoftBackdrop
-import com.example.ui.components.StatusPill
 import com.example.ui.components.VioletGradientButton
 import com.example.ui.theme.BrandEmergency
-import com.example.ui.theme.BrandPrimary
-import com.example.ui.theme.BrandSecondary
 import com.example.ui.theme.BrandSuccess
 import com.example.ui.theme.InterFont
 import java.util.UUID
@@ -273,173 +271,192 @@ fun TrustedGuardiansScreen(
                     .widthIn(max = 560.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                // Top Header: Back Button + Centered SafeHer Logo + Step 1 of 3
+                Box(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     SafeHerIconSquareButton(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
                         onClick = onBack,
-                        modifier = Modifier.testTag("subscreen_back_button")
+                        tint = colors.primary,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .testTag("subscreen_back_button")
                     )
 
-                    SafeHerBrandMark(compact = true)
+                    SafeHerBrandMark(
+                        compact = true,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
 
-                    StatusPill(
-                        text = "${guardians.size}/5 Active",
-                        containerColor = colors.primaryContainer,
-                        contentColor = colors.primary
+                    Text(
+                        text = "Step 1 of 3",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.align(Alignment.CenterEnd)
                     )
                 }
 
-                // Hero Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(BrandPrimary, BrandSecondary)
-                            )
-                        )
-                        .padding(18.dp)
+                // 3-Segment Horizontal Progress Indicator (Step 1 active purple, rest light gray)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.primary)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.outline)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.outline)
+                    )
+                }
+
+                // Hero Illustration Banner ("Build Your Safety Network")
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_guardian_hero_band),
+                        contentDescription = "Build Your Safety Network — Add people who can help during emergencies.",
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // White Rounded Container Card holding Guardian Cards + Add Another Button
+                SafeHerCard(cornerRadius = 24.dp) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        drafts.forEachIndexed { index, draft ->
+                            val savedGuardian = remember(guardians, draft.existingId) {
+                                draft.existingId?.let { id -> guardians.firstOrNull { it.id == id } }
+                            }
+                            GuardianSetupCard(
+                                index = index,
+                                draft = draft,
+                                savedGuardian = savedGuardian,
+                                onNameChange = { updated ->
+                                    drafts[index] = draft.copy(fullName = updated)
+                                },
+                                onPhoneChange = { updated ->
+                                    drafts[index] = draft.copy(phoneNumber = updated)
+                                },
+                                onRelationshipChange = { updated ->
+                                    drafts[index] = draft.copy(relationship = updated)
+                                },
+                                onPickPhoto = {
+                                    activePhotoIndex = index
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onDelete = {
+                                    if (draft.existingId != null) {
+                                        pendingDeleteIndex = index
+                                    } else if (drafts.size > 1) {
+                                        drafts.removeAt(index)
+                                    } else {
+                                        drafts[0] = GuardianCardDraft()
+                                    }
+                                },
+                                onCall = {
+                                    val targetPhone = draft.phoneNumber.trim()
+                                    if (targetPhone.isNotEmpty()) onCallGuardian(targetPhone)
+                                },
+                                onToggleVerify = { savedGuardian?.let(onToggleVerified) },
+                                onToggleLiveShare = { savedGuardian?.let(onToggleLiveShare) },
+                                onInspectDetails = { savedGuardian?.let { selectedGuardianDetail = it } }
+                            )
+                        }
+
+                        // Full-Width Dashed Purple Outlined Button
+                        val canAddMore = drafts.size < 5
+                        val dashColor = colors.primary.copy(alpha = 0.72f)
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.18f)),
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .alpha(if (canAddMore) 1f else 0.45f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.primaryContainer.copy(alpha = 0.35f))
+                                .drawBehind {
+                                    val strokePx = 1.5.dp.toPx()
+                                    val cornerPx = 14.dp.toPx()
+                                    drawRoundRect(
+                                        color = dashColor,
+                                        style = Stroke(
+                                            width = strokePx,
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                        ),
+                                        cornerRadius = CornerRadius(cornerPx, cornerPx)
+                                    )
+                                }
+                                .clickable(enabled = canAddMore) {
+                                    if (drafts.size < 5) {
+                                        drafts.add(GuardianCardDraft())
+                                    }
+                                }
+                                .testTag("guardian_add_button"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Trusted Contacts",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Add up to 5 family members or close friends who receive instant SOS alerts & live location links.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.88f)
-                            )
-                        }
-                    }
-                }
-
-                // Guardian Draft Cards
-                drafts.forEachIndexed { index, draft ->
-                    val savedGuardian = remember(guardians, draft.existingId) {
-                        draft.existingId?.let { id -> guardians.firstOrNull { it.id == id } }
-                    }
-                    GuardianSetupCard(
-                        index = index,
-                        draft = draft,
-                        savedGuardian = savedGuardian,
-                        onNameChange = { updated ->
-                            drafts[index] = draft.copy(fullName = updated)
-                        },
-                        onPhoneChange = { updated ->
-                            drafts[index] = draft.copy(phoneNumber = updated)
-                        },
-                        onRelationshipChange = { updated ->
-                            drafts[index] = draft.copy(relationship = updated)
-                        },
-                        onPickPhoto = {
-                            activePhotoIndex = index
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        onDelete = {
-                            if (draft.existingId != null) {
-                                pendingDeleteIndex = index
-                            } else if (drafts.size > 1) {
-                                drafts.removeAt(index)
-                            } else {
-                                drafts[0] = GuardianCardDraft()
-                            }
-                        },
-                        onCall = {
-                            val targetPhone = draft.phoneNumber.trim()
-                            if (targetPhone.isNotEmpty()) onCallGuardian(targetPhone)
-                        },
-                        onToggleVerify = { savedGuardian?.let(onToggleVerified) },
-                        onToggleLiveShare = { savedGuardian?.let(onToggleLiveShare) },
-                        onInspectDetails = { savedGuardian?.let { selectedGuardianDetail = it } }
-                    )
-                }
-
-                // Add Another Contact Dashed CTA
-                val canAddMore = drafts.size < 5
-                val dashColor = colors.primary.copy(alpha = 0.65f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .alpha(if (canAddMore) 1f else 0.45f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.surface)
-                        .drawBehind {
-                            val strokePx = 1.4.dp.toPx()
-                            val cornerPx = 16.dp.toPx()
-                            drawRoundRect(
-                                color = dashColor,
-                                style = Stroke(
-                                    width = strokePx,
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                                ),
-                                cornerRadius = CornerRadius(cornerPx, cornerPx)
-                            )
-                        }
-                        .clickable(enabled = canAddMore) {
-                            if (drafts.size < 5) {
-                                drafts.add(GuardianCardDraft())
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddCircleOutline,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (canAddMore) "Add Another Guardian" else "Maximum 5 Guardians Added",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-                        .testTag("guardian_add_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AddCircleOutline,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
+
                         Text(
-                            text = if (canAddMore) "Add Another Trusted Contact" else "Maximum 5 Contacts Reached",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Maximum 5 Guardians (${guardians.size} saved)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
-                // Info Banner
+                // Light Lavender Shield-Check Info Banner
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = colors.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.20f)),
+                    color = colors.primaryContainer,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -447,51 +464,54 @@ fun TrustedGuardiansScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
+                        Image(
+                            painter = painterResource(id = R.drawable.img_guardian_shield_check),
+                            contentDescription = "Protected Guardian Alerts",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(colors.surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.VerifiedUser,
-                                contentDescription = null,
-                                tint = BrandSuccess,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
                         Text(
-                            text = "Trusted contacts receive SOS SMS, live GPS links, and journey delay alerts based on priority rank.",
+                            text = "Guardians receive SOS alerts, live location updates, and journey monitoring notifications.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
+                            color = colors.onPrimaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
-                // Save & Continue CTA
+                // Purple Gradient Continue CTA Button
                 VioletGradientButton(
-                    text = "Save Trusted Contacts",
+                    text = "Continue",
                     onClick = { persistDraftsAndContinue() },
                     trailingArrow = true,
                     modifier = Modifier.testTag("guardian_continue_button")
                 )
 
-                TextButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .testTag("guardian_skip_button")
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("guardian_skip_button")
+                    ) {
+                        Text(
+                            text = "Skip for Now",
+                            color = colors.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     Text(
-                        text = "Back Without Saving",
+                        text = "You can manage guardians anytime from Settings.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium
+                        textAlign = TextAlign.Center
                     )
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
@@ -613,40 +633,28 @@ private fun GuardianSetupCard(
     val colors = MaterialTheme.colorScheme
     var relationMenuExpanded by remember { mutableStateOf(false) }
 
-    SafeHerCard(cornerRadius = 20.dp) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.background.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, colors.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.primaryContainer
-                    ) {
-                        Text(
-                            text = "#${index + 1}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    Text(
-                        text = "Trusted Contact",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.onSurface,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = "Trusted Guardian ${index + 1}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface,
+                    fontWeight = FontWeight.Bold
+                )
 
                 Box(
                     modifier = Modifier
@@ -659,7 +667,7 @@ private fun GuardianSetupCard(
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Remove Trusted Guardian ${index + 1}",
-                        tint = colors.onSurfaceVariant,
+                        tint = colors.primary,
                         modifier = Modifier.size(19.dp)
                     )
                 }

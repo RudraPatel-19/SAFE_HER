@@ -22,6 +22,7 @@ import com.example.core.OfflineMeshController
 import com.example.core.OfflineSosMeshProtocol
 import com.example.core.RenderedFragmentCache
 import com.example.core.SafeHerDomainRules
+import com.example.core.SafeHerNotificationHelper
 import com.example.core.SafeHerSecurityLogger
 import com.example.core.SafetyHardwareMonitor
 import com.example.core.SecurityInputValidator
@@ -130,6 +131,7 @@ class SafeHerViewModel(
     private val meshProtocol = OfflineSosMeshProtocol()
     private val hardwareMonitor = SafetyHardwareMonitor(appContext)
     private val voiceAssistant = VoiceAndTtsAssistant(appContext)
+    private val notificationHelper = SafeHerNotificationHelper(appContext)
 
     private val isCloudSignedIn: Boolean
         get() = currentUserId != "local_offline_user" && Firebase.auth.currentUser?.uid == currentUserId
@@ -2077,6 +2079,22 @@ class SafeHerViewModel(
                 severity = severity
             )
         )
+        val prefs = securityPrefs.value
+        val shouldNotify = prefs.notificationsEnabled && (
+            severity.equals("CRITICAL", ignoreCase = true) ||
+                severity.equals("WARNING", ignoreCase = true) ||
+                category.equals("SOS", ignoreCase = true) ||
+                category.equals("JOURNEY", ignoreCase = true)
+            )
+        if (shouldNotify) {
+            notificationHelper.postSafetyAlert(
+                category = category,
+                title = title,
+                message = message,
+                severity = severity,
+                silent = _activeSos.value.active && _activeSos.value.silentMode
+            )
+        }
     }
 
     override fun onCleared() {
