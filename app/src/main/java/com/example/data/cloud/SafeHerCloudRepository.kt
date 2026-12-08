@@ -1050,4 +1050,148 @@ class SafeHerCloudRepository(
             Result.failure(e)
         }
     }
+
+    // --- 8. EMERGENCY EVENTS (Normal & Duress SOS Sync — Never Stores PINs) ---
+    suspend fun createEmergencyEvent(
+        incidentId: String,
+        emergencyType: String,
+        latitude: Double,
+        longitude: Double,
+        locationLabel: String,
+        locationAvailable: Boolean,
+        locationAccuracyMeters: Float,
+        relayStatus: String
+    ): Result<String> {
+        val safeIncidentId = incidentId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            .ifBlank { "INC-${System.currentTimeMillis()}" }
+            .take(128)
+        var path = "emergency_events/$safeIncidentId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("emergency_events").document(safeIncidentId)
+            path = docRef.path
+            val safeLabel = locationLabel.trim().ifBlank { "Location unavailable" }.take(160)
+            rejectMarkupOrUnsafeStrings(mapOf("locationLabel" to safeLabel), "create_emergency_event")
+
+            val normalizedType = if (emergencyType.equals("DURESS", ignoreCase = true)) "DURESS" else "NORMAL"
+            val normalizedRelay = when (relayStatus.uppercase()) {
+                "NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED" -> relayStatus.uppercase()
+                else -> "SYNCED"
+            }
+            val safeLat = if (latitude.isNaN() || latitude.isInfinite()) 0.0 else latitude.coerceIn(-90.0, 90.0)
+            val safeLng = if (longitude.isNaN() || longitude.isInfinite()) 0.0 else longitude.coerceIn(-180.0, 180.0)
+            val safeAccuracy = if (locationAccuracyMeters.isNaN() || locationAccuracyMeters.isInfinite()) {
+                -1.0
+            } else {
+                locationAccuracyMeters.toDouble().coerceIn(-1.0, 50000.0)
+            }
+
+            val payload = mapOf(
+                "incidentId" to safeIncidentId,
+                "userId" to uid,
+                "emergencyType" to normalizedType,
+                "status" to "ACTIVE",
+                "location" to mapOf(
+                    "latitude" to safeLat,
+                    "longitude" to safeLng,
+                    "label" to safeLabel,
+                    "available" to locationAvailable
+                ),
+                "locationAccuracy" to safeAccuracy,
+                "relayStatus" to normalizedRelay,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            executeGuarded { docRef.set(payload).await() }
+            Result.success(safeIncidentId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateEmergencyEventStatus(
+        incidentId: String,
+        status: String,
+        relayStatus: String
+    ): Result<Unit> {
+        val safeIncidentId = incidentId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(128)
+        if (safeIncidentId.isBlank()) return Result.failure(IllegalArgumentException("Missing incident ID"))
+        val path = "emergency_events/$safeIncidentId"
+        return try {
+            requireUserId()
+            val normalizedStatus = when (status.uppercase()) {
+                "ACTIVE", "RESOLVED", "CANCELLED" -> status.uppercase()
+                else -> "RESOLVED"
+            }
+            val normalizedRelay = when (relayStatus.uppercase()) {
+                "NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED" -> relayStatus.uppercase()
+                else -> "SYNCED"
+            }
+            executeGuarded {
+                db.collection("emergency_events").document(safeIncidentId).update(
+                    mapOf(
+                        "status" to normalizedStatus,
+                        "relayStatus" to normalizedRelay,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 9. EMERGENCY RELAY LOGS (Authenticated BLE Relay Participation Audit) ---
+    suspend fun logEmergencyRelay(
+        incidentToken: String,
+        relayDeviceReference: String,
+        relayStatus: String,
+        hopCount: Int,
+        includeForwardedAt: Boolean
+    ): Result<String> {
+        val safeIncident = incidentToken.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            .ifBlank { "TOKEN-${System.currentTimeMillis()}" }
+            .take(64)
+        var path = "emergency_relay_logs"
+        return try {
+            val uid = requireUserId()
+            val docId = "${safeIncident}_${uid.take(12)}"
+            val docRef = db.collection("emergency_relay_logs").document(docId)
+            path = docRef.path
+
+            val safeDeviceRef = relayDeviceReference.trim().ifBlank { "BLE-NODE" }.take(64)
+            rejectMarkupOrUnsafeStrings(mapOf("relayDeviceReference" to safeDeviceRef), "log_emergency_relay")
+
+            val normalizedStatus = when (relayStatus.uppercase()) {
+                "DETECTED", "ACCEPTED", "FORWARDED", "SYNCED_CLOUD" -> relayStatus.uppercase()
+                else -> "DETECTED"
+            }
+
+            val payload = mutableMapOf<String, Any>(
+                "incidentId" to safeIncident,
+                "relayUserId" to uid,
+                "relayDeviceReference" to safeDeviceRef,
+                "receivedAt" to FieldValue.serverTimestamp(),
+                "relayStatus" to normalizedStatus,
+                "hopCount" to hopCount.coerceIn(0, 10).toLong()
+            )
+            if (includeForwardedAt) {
+                payload["forwardedAt"] = FieldValue.serverTimestamp()
+            }
+            executeGuarded { docRef.set(payload).await() }
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
 }

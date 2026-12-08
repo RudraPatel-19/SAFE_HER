@@ -38,9 +38,17 @@ data class SecurityPreferences(
     val longStopAlerts: Boolean = true,
     val shareLiveLocationDefault: Boolean = true,
     val onboardingCompleted: Boolean = false,
-    val localSessionPhone: String = ""
+    val localSessionPhone: String = "",
+    // 4-Digit Dual PIN system (stored encrypted via Keystore, never uploaded to Firebase)
+    val normalPinHash4: String = "",
+    val duressPinHash4: String = "",
+    // Opt-in SafeHer-to-SafeHer BLE emergency relay participation
+    val bleRelayOptIn: Boolean = false,
+    // Persisted active emergency session across app restarts (encrypted via Keystore)
+    val activeEmergencySnapshot: String = ""
 ) {
     val hasPinConfigured: Boolean get() = pinHash.isNotBlank()
+    val hasFourDigitDualPinConfigured: Boolean get() = normalPinHash4.isNotBlank() && duressPinHash4.isNotBlank()
     val hasLocalSession: Boolean get() = localSessionPhone.isNotBlank()
 }
 
@@ -71,6 +79,10 @@ class SecurityPrefsStore(private val context: Context) {
         val SHARE_LIVE_LOCATION = booleanPreferencesKey("share_live_location")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val LOCAL_SESSION_PHONE = stringPreferencesKey("local_session_phone")
+        val NORMAL_PIN_HASH_4 = stringPreferencesKey("normal_pin_hash_4_enc")
+        val DURESS_PIN_HASH_4 = stringPreferencesKey("duress_pin_hash_4_enc")
+        val BLE_RELAY_OPT_IN = booleanPreferencesKey("ble_relay_opt_in")
+        val ACTIVE_EMERGENCY_SNAPSHOT = stringPreferencesKey("active_emergency_snapshot_enc")
     }
 
     val prefsFlow: Flow<SecurityPreferences> = context.securityDataStore.data.map { p ->
@@ -110,6 +122,19 @@ class SecurityPrefsStore(private val context: Context) {
             onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
             localSessionPhone = KeystoreFieldEncryptor.decryptOrLegacy(
                 p[Keys.LOCAL_SESSION_PHONE].orEmpty(),
+                fallback = ""
+            ),
+            normalPinHash4 = KeystoreFieldEncryptor.decryptOrLegacy(
+                p[Keys.NORMAL_PIN_HASH_4].orEmpty(),
+                fallback = ""
+            ),
+            duressPinHash4 = KeystoreFieldEncryptor.decryptOrLegacy(
+                p[Keys.DURESS_PIN_HASH_4].orEmpty(),
+                fallback = ""
+            ),
+            bleRelayOptIn = p[Keys.BLE_RELAY_OPT_IN] ?: false,
+            activeEmergencySnapshot = KeystoreFieldEncryptor.decryptOrLegacy(
+                p[Keys.ACTIVE_EMERGENCY_SNAPSHOT].orEmpty(),
                 fallback = ""
             )
         )
@@ -254,6 +279,32 @@ class SecurityPrefsStore(private val context: Context) {
         val clean = phone.trim()
         context.securityDataStore.edit {
             it[Keys.LOCAL_SESSION_PHONE] = if (clean.isEmpty()) "" else KeystoreFieldEncryptor.encrypt(clean)
+        }
+    }
+
+    /**
+     * Persists PBKDF2-HMAC-SHA256 hashes of the 4-digit Normal PIN and Duress PIN wrapped with
+     * Android Keystore AES-GCM encryption. Never leaves the device.
+     */
+    suspend fun saveFourDigitDualPins(normalPinHash: String, duressPinHash: String) {
+        context.securityDataStore.edit {
+            it[Keys.NORMAL_PIN_HASH_4] = KeystoreFieldEncryptor.encrypt(normalPinHash)
+            it[Keys.DURESS_PIN_HASH_4] = KeystoreFieldEncryptor.encrypt(duressPinHash)
+            it[Keys.PIN_LOCK_ENABLED] = true
+        }
+    }
+
+    suspend fun setBleRelayOptIn(enabled: Boolean) {
+        context.securityDataStore.edit { it[Keys.BLE_RELAY_OPT_IN] = enabled }
+    }
+
+    suspend fun saveActiveEmergencySnapshot(serializedSnapshot: String) {
+        context.securityDataStore.edit {
+            it[Keys.ACTIVE_EMERGENCY_SNAPSHOT] = if (serializedSnapshot.isBlank()) {
+                ""
+            } else {
+                KeystoreFieldEncryptor.encrypt(serializedSnapshot)
+            }
         }
     }
 

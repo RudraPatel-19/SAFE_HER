@@ -119,9 +119,12 @@ fun SosCommandScreen(
     onToggleSilentDefault: (Boolean) -> Unit,
     onToggleAutoAudio: (Boolean) -> Unit,
     onFlushOfflineQueue: () -> Unit,
-    onShareIncident: (SosIncident) -> Unit = {}
+    onShareIncident: (SosIncident) -> Unit = {},
+    onOpenDualPinSetup: () -> Unit = {},
+    onOpenPinVerify: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
+    val showVisibleSos = activeSos.active && !activeSos.discreetMode
     var countdownActive by remember { mutableStateOf(false) }
     var countdownSeconds by remember { mutableIntStateOf(3) }
     var selectedIncident by remember { mutableStateOf<SosIncident?>(null) }
@@ -240,16 +243,70 @@ fun SosCommandScreen(
                 }
             }
 
-            // 3. Main SOS Trigger / Active Broadcast Card
+            // 2b. 4-Digit Normal & Duress PIN Quick Access Card
             item {
                 SafeHerCard(
                     modifier = Modifier.widthIn(max = 640.dp),
-                    containerColor = if (activeSos.active) {
+                    containerColor = colors.surfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "4-Digit Safety & Duress PIN",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface
+                            )
+                            Text(
+                                text = if (prefs.hasFourDigitDualPinConfigured) {
+                                    "Configured locally with Android Keystore protection"
+                                } else {
+                                    "Set separate Normal & Duress 4-digit PINs"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (prefs.hasFourDigitDualPinConfigured) {
+                                TextButton(
+                                    onClick = onOpenPinVerify,
+                                    modifier = Modifier.testTag("sos_verify_4digit_pin_button")
+                                ) {
+                                    Text("Verify PIN", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            TextButton(
+                                onClick = onOpenDualPinSetup,
+                                modifier = Modifier.testTag("sos_configure_dual_pin_button")
+                            ) {
+                                Text(
+                                    text = if (prefs.hasFourDigitDualPinConfigured) "Change" else "Set Up",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Main SOS Trigger / Active Broadcast Card (remains neutral during Discreet Duress SOS)
+            item {
+                SafeHerCard(
+                    modifier = Modifier.widthIn(max = 640.dp),
+                    containerColor = if (showVisibleSos) {
                         BrandEmergency.copy(alpha = 0.10f)
                     } else {
                         colors.surface
                     },
-                    borderColor = if (activeSos.active || countdownActive) {
+                    borderColor = if (showVisibleSos || countdownActive) {
                         BrandEmergency.copy(alpha = 0.50f)
                     } else {
                         colors.outline
@@ -287,7 +344,7 @@ fun SosCommandScreen(
 
                         Spacer(Modifier.height(18.dp))
 
-                        if (activeSos.active) {
+                        if (showVisibleSos) {
                             Text(
                                 text = if (activeSos.silentMode) "SILENT SOS ACTIVE" else "EMERGENCY SOS BROADCASTING",
                                 style = MaterialTheme.typography.titleLarge,
@@ -414,10 +471,18 @@ fun SosCommandScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Spacer(Modifier.height(4.dp))
-                                    SosStatusStepRow("GPS Location Captured (${hardware.locationLabel})", completed = true)
+                                    SosStatusStepRow(
+                                        if (hardware.locationAvailable) {
+                                            val acc = if (hardware.locationAccuracyMeters >= 0f) " (±${hardware.locationAccuracyMeters.toInt()}m)" else ""
+                                            "Location Captured (${hardware.locationLabel}$acc)"
+                                        } else {
+                                            "Location Unavailable (Grant GPS permission)"
+                                        },
+                                        completed = hardware.locationAvailable
+                                    )
                                     SosStatusStepRow("Stored in Local Offline Queue (${activeSos.packetId})", completed = true)
-                                    SosStatusStepRow("Offline Mesh Broadcast (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0)
-                                    SosStatusStepRow("Cloud & Guardians Notified", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
+                                    SosStatusStepRow("BLE SafeHer Relay Broadcast (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0 || meshState.broadcastingSos)
+                                    SosStatusStepRow("Synced to Cloud Backup (Emergency services are NOT auto-dialed)", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
                                 }
                             }
 
@@ -438,7 +503,11 @@ fun SosCommandScreen(
                                 Icon(Icons.Filled.Lock, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = if (prefs.hasPinConfigured) "I'm Safe — Cancel with PIN" else "I'm Safe — Deactivate SOS",
+                                    text = if (prefs.hasFourDigitDualPinConfigured || prefs.hasPinConfigured) {
+                                        "I'm Safe — Enter PIN"
+                                    } else {
+                                        "I'm Safe — Deactivate SOS"
+                                    },
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }

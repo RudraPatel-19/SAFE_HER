@@ -37,12 +37,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Map
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -88,9 +88,9 @@ import com.example.ui.theme.SafeHerPrimaryGradient
 
 enum class SafeHerTab(val labelEn: String, val labelHi: String, val tag: String) {
     HOME("Home", "होम", "tab_home"),
-    MAP("Journey", "यात्रा", "tab_map"),
+    SAFE_ROUTES("Safe Routes", "सुरक्षित मार्ग", "tab_safe_routes"),
     SOS("SOS", "SOS", "tab_sos"),
-    ALERTS("Safety", "सुरक्षा", "tab_alerts"),
+    SAFE_PLACES("Safe Places", "सुरक्षित स्थान", "tab_safe_places"),
     PROFILE("Profile", "प्रोफ़ाइल", "tab_profile")
 }
 
@@ -676,12 +676,12 @@ fun SafeHerBottomBar(
                     onClick = { onSelectTab(SafeHerTab.HOME) }
                 )
                 BottomBarItem(
-                    tab = SafeHerTab.MAP,
-                    selected = selectedTab == SafeHerTab.MAP,
+                    tab = SafeHerTab.SAFE_ROUTES,
+                    selected = selectedTab == SafeHerTab.SAFE_ROUTES,
                     isHindi = isHindi,
                     activeIcon = Icons.Filled.Map,
                     inactiveIcon = Icons.Outlined.Map,
-                    onClick = { onSelectTab(SafeHerTab.MAP) }
+                    onClick = { onSelectTab(SafeHerTab.SAFE_ROUTES) }
                 )
 
                 // Center SOS slot spacer + crisp label under raised circular SOS trigger
@@ -707,13 +707,13 @@ fun SafeHerBottomBar(
                 }
 
                 BottomBarItem(
-                    tab = SafeHerTab.ALERTS,
-                    selected = selectedTab == SafeHerTab.ALERTS,
+                    tab = SafeHerTab.SAFE_PLACES,
+                    selected = selectedTab == SafeHerTab.SAFE_PLACES,
                     isHindi = isHindi,
-                    activeIcon = Icons.Filled.Notifications,
-                    inactiveIcon = Icons.Outlined.Notifications,
+                    activeIcon = Icons.Filled.Place,
+                    inactiveIcon = Icons.Outlined.Place,
                     badgeCount = unreadAlertsCount,
-                    onClick = { onSelectTab(SafeHerTab.ALERTS) }
+                    onClick = { onSelectTab(SafeHerTab.SAFE_PLACES) }
                 )
                 BottomBarItem(
                     tab = SafeHerTab.PROFILE,
@@ -883,8 +883,8 @@ fun SafeHerNavigationRail(
             } else {
                 val icon = when (tab) {
                     SafeHerTab.HOME -> if (selectedTab == tab) Icons.Filled.Home else Icons.Outlined.Home
-                    SafeHerTab.MAP -> if (selectedTab == tab) Icons.Filled.Map else Icons.Outlined.Map
-                    SafeHerTab.ALERTS -> if (selectedTab == tab) Icons.Filled.Notifications else Icons.Outlined.Notifications
+                    SafeHerTab.SAFE_ROUTES -> if (selectedTab == tab) Icons.Filled.Map else Icons.Outlined.Map
+                    SafeHerTab.SAFE_PLACES -> if (selectedTab == tab) Icons.Filled.Place else Icons.Outlined.Place
                     SafeHerTab.PROFILE -> if (selectedTab == tab) Icons.Filled.Person else Icons.Outlined.Person
                     SafeHerTab.SOS -> Icons.Filled.Home
                 }

@@ -94,7 +94,7 @@ service cloud.firestore {
     }
 
     function isValidIncident(data) {
-      return data.triggerType is string && data.triggerType in ['BUTTON', 'SHAKE', 'SILENT', 'JOURNEY_ESCALATION', 'VOICE', 'VOICE_DISTRESS', 'POWER_SHORTCUT', 'TEST_MODE'] &&
+      return data.triggerType is string && data.triggerType in ['BUTTON', 'SHAKE', 'SILENT', 'DURESS_PIN', 'JOURNEY_ESCALATION', 'VOICE', 'VOICE_DISTRESS', 'POWER_SHORTCUT', 'TEST_MODE'] &&
         data.status is string && data.status in ['ACTIVE', 'RESOLVED', 'CANCELLED'] &&
         data.silentMode is bool &&
         data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
@@ -167,6 +167,34 @@ service cloud.firestore {
         data.verificationStatus is string && data.verificationStatus in ['SELF_REGISTERED', 'COMMUNITY_VERIFIED'] &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEmergencyEvent(data, expectedUid, expectedIncidentId) {
+      return data.incidentId == expectedIncidentId &&
+        data.userId == expectedUid &&
+        data.emergencyType is string && data.emergencyType in ['NORMAL', 'DURESS'] &&
+        data.status is string && data.status in ['ACTIVE', 'RESOLVED', 'CANCELLED'] &&
+        data.location is map &&
+        data.location.keys().hasAll(['latitude', 'longitude', 'label', 'available']) &&
+        data.location.keys().hasOnly(['latitude', 'longitude', 'label', 'available']) &&
+        data.location.latitude is number && data.location.latitude >= -90 && data.location.latitude <= 90 &&
+        data.location.longitude is number && data.location.longitude >= -180 && data.location.longitude <= 180 &&
+        hasNoMarkup(data.location.label) && data.location.label.size() >= 1 && data.location.label.size() <= 160 &&
+        data.location.available is bool &&
+        data.locationAccuracy is number && data.locationAccuracy >= -1 && data.locationAccuracy <= 50000 &&
+        data.relayStatus is string && data.relayStatus in ['NONE', 'QUEUED_OFFLINE', 'ADVERTISING_BLE', 'RELAYED', 'SYNCED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEmergencyRelayLog(data, expectedRelayUid) {
+      return isValidId(data.incidentId) &&
+        data.relayUserId == expectedRelayUid &&
+        hasNoMarkup(data.relayDeviceReference) && data.relayDeviceReference.size() >= 1 && data.relayDeviceReference.size() <= 64 &&
+        data.relayStatus is string && data.relayStatus in ['DETECTED', 'ACCEPTED', 'FORWARDED', 'SYNCED_CLOUD'] &&
+        data.hopCount is int && data.hopCount >= 0 && data.hopCount <= 10 &&
+        isValidTimestamp(data.receivedAt) &&
+        (!('forwardedAt' in data) || isValidTimestamp(data.forwardedAt));
     }
 
     // --- 1. OWNER-PRIVATE USER PROFILE & SUBCOLLECTIONS ---
@@ -418,6 +446,66 @@ service cloud.firestore {
         ]);
 
       allow delete: if isOwner(volunteerId) && isValidId(volunteerId);
+    }
+
+    // --- 4. EMERGENCY EVENTS (Owner-Private Normal & Duress SOS Sync — Never Stores PINs) ---
+    match /emergency_events/{incidentId} {
+      allow get: if hasVerifiedIdentity() && isValidId(incidentId) && existing().userId == request.auth.uid;
+      allow list: if hasVerifiedIdentity() && existing().userId == request.auth.uid;
+
+      allow create: if hasVerifiedIdentity() &&
+        isValidId(incidentId) &&
+        incoming().keys().hasAll([
+          'incidentId', 'userId', 'createdAt', 'updatedAt', 'emergencyType',
+          'status', 'location', 'locationAccuracy', 'relayStatus'
+        ]) &&
+        incoming().keys().hasOnly([
+          'incidentId', 'userId', 'createdAt', 'updatedAt', 'emergencyType',
+          'status', 'location', 'locationAccuracy', 'relayStatus'
+        ]) &&
+        isValidEmergencyEvent(incoming(), request.auth.uid, incidentId);
+
+      allow update: if hasVerifiedIdentity() &&
+        isValidId(incidentId) &&
+        existing().userId == request.auth.uid &&
+        existing().status == 'ACTIVE' &&
+        isValidEmergencyEvent(incoming(), request.auth.uid, incidentId) &&
+        incoming().incidentId == existing().incidentId &&
+        incoming().userId == existing().userId &&
+        incoming().emergencyType == existing().emergencyType &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'location', 'locationAccuracy', 'relayStatus', 'updatedAt'
+        ]);
+
+      allow delete: if hasVerifiedIdentity() && isValidId(incidentId) && existing().userId == request.auth.uid;
+    }
+
+    // --- 5. EMERGENCY RELAY LOGS (Authenticated BLE Relay Participation Audit — No Sender PII) ---
+    match /emergency_relay_logs/{relayLogId} {
+      allow get: if hasVerifiedIdentity() && isValidId(relayLogId) && existing().relayUserId == request.auth.uid;
+      allow list: if hasVerifiedIdentity() && existing().relayUserId == request.auth.uid;
+
+      allow create: if hasVerifiedIdentity() &&
+        isValidId(relayLogId) &&
+        incoming().keys().hasAll([
+          'incidentId', 'relayUserId', 'relayDeviceReference', 'receivedAt', 'relayStatus', 'hopCount'
+        ]) &&
+        incoming().keys().hasOnly([
+          'incidentId', 'relayUserId', 'relayDeviceReference', 'receivedAt', 'forwardedAt', 'relayStatus', 'hopCount'
+        ]) &&
+        isValidEmergencyRelayLog(incoming(), request.auth.uid);
+
+      allow update: if hasVerifiedIdentity() &&
+        isValidId(relayLogId) &&
+        existing().relayUserId == request.auth.uid &&
+        isValidEmergencyRelayLog(incoming(), request.auth.uid) &&
+        incoming().incidentId == existing().incidentId &&
+        incoming().relayUserId == existing().relayUserId &&
+        incoming().receivedAt == existing().receivedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['forwardedAt', 'relayStatus', 'hopCount']);
+
+      allow delete: if hasVerifiedIdentity() && isValidId(relayLogId) && existing().relayUserId == request.auth.uid;
     }
   }
 }

@@ -148,3 +148,40 @@ data class VolunteerProfile(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class EmergencyLocationPayload(
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val label: String = "Location unavailable",
+    val available: Boolean = false
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EmergencyEventRecord(
+    @DocumentId val id: String = "",
+    val incidentId: String = "",
+    val userId: String = "",
+    val emergencyType: String = "NORMAL", // NORMAL | DURESS
+    val status: String = "ACTIVE",        // ACTIVE | RESOLVED | CANCELLED
+    val location: EmergencyLocationPayload = EmergencyLocationPayload(),
+    val locationAccuracy: Double = -1.0,
+    val relayStatus: String = "NONE",     // NONE | QUEUED_OFFLINE | ADVERTISING_BLE | RELAYED | SYNCED
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EmergencyRelayLogRecord(
+    @DocumentId val id: String = "",
+    val incidentId: String = "",
+    val relayUserId: String = "",
+    val relayDeviceReference: String = "",
+    val relayStatus: String = "DETECTED", // DETECTED | ACCEPTED | FORWARDED | SYNCED_CLOUD
+    val hopCount: Long = 0L,
+    @ServerTimestamp val receivedAt: Timestamp? = null,
+    @ServerTimestamp val forwardedAt: Timestamp? = null
+)

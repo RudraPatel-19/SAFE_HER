@@ -49,6 +49,10 @@ import com.example.data.local.SafetyAlertEntity
 import com.example.data.local.SecurityPreferences
 import com.example.data.local.SecurityPrefsStore
 import com.example.data.local.VectorRouteOption
+import com.example.features.sos.duress.PersistedEmergencySession
+import com.example.features.sos.pin.DualPinConfigValidation
+import com.example.features.sos.pin.DualPinManager
+import com.example.features.sos.pin.DualPinVerifyResult
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -79,9 +83,13 @@ data class ActiveSosState(
     val incidentId: String? = null,
     val packetId: String = "",
     val triggerType: String = "BUTTON",
+    val emergencyType: String = "NORMAL", // NORMAL | DURESS
+    val discreetMode: Boolean = false,
     val silentMode: Boolean = false,
     val elapsedSeconds: Int = 0,
     val deliveryStatus: String = "QUEUED_OFFLINE",
+    val locationAvailable: Boolean = false,
+    val locationAccuracyMeters: Float = -1f,
     val meshHops: Int = 0,
     val relayedPeers: List<String> = emptyList(),
     val aiEmergencySummary: String = "",
@@ -127,11 +135,33 @@ class SafeHerViewModel(
     private val dao = SafeHerDatabase.getInstance(appContext).safeHerDao()
     private val prefsStore = SecurityPrefsStore(appContext)
     private val aiEngine = AiSafetyEngine()
-    private val meshController = OfflineMeshController(appContext)
+    private val notificationHelper = SafeHerNotificationHelper(appContext)
+    private val meshController = OfflineMeshController(
+        context = appContext,
+        onEmergencyRelayDetected = { detected ->
+            viewModelScope.launch {
+                val title = "Nearby SafeHer Emergency Relay Detected"
+                val detail = "SafeHer beacon #${detected.incidentToken.take(6)} (${detected.distanceEstimate}, hop ${detected.hopCount}). Open Offline Emergency Mode to accept & forward."
+                notificationHelper.postSafetyAlert(
+                    category = "MESH",
+                    title = title,
+                    message = detail,
+                    severity = "CRITICAL",
+                    silent = false
+                )
+                logAlert(
+                    category = "MESH",
+                    title = title,
+                    message = detail,
+                    severity = "CRITICAL"
+                )
+            }
+        }
+    )
     private val meshProtocol = OfflineSosMeshProtocol()
     private val hardwareMonitor = SafetyHardwareMonitor(appContext)
     private val voiceAssistant = VoiceAndTtsAssistant(appContext)
-    private val notificationHelper = SafeHerNotificationHelper(appContext)
+    private val dualPinManager = DualPinManager()
 
     private val isCloudSignedIn: Boolean
         get() = currentUserId != "local_offline_user" && Firebase.auth.currentUser?.uid == currentUserId
@@ -303,6 +333,50 @@ class SafeHerViewModel(
                 fallbackLabel = lastLoc?.locationLabel
             )
 
+            // Sync BLE relay opt-in preference with native controller
+            meshController.setRelayOptIn(prefs.bleRelayOptIn)
+
+            // Restore any persisted active emergency session (Normal or Discreet Duress) across restarts
+            val persisted = PersistedEmergencySession.deserialize(prefs.activeEmergencySnapshot)
+            if (persisted.active) {
+                val elapsedSec = ((System.currentTimeMillis() - persisted.startedAtMillis) / 1000L)
+                    .toInt().coerceAtLeast(0)
+                val isDuress = persisted.emergencyType == "DURESS"
+                val (hops, peers) = meshController.broadcastSosBeacon(
+                    packetId = persisted.packetId,
+                    fieldTestMode = prefs.fieldTestMode,
+                    isDuress = isDuress
+                )
+                _activeSos.value = ActiveSosState(
+                    active = true,
+                    incidentId = persisted.incidentId,
+                    packetId = persisted.packetId,
+                    triggerType = if (isDuress) "DURESS_PIN" else "BUTTON",
+                    emergencyType = persisted.emergencyType,
+                    discreetMode = persisted.discreetUiMode,
+                    silentMode = isDuress || prefs.silentSosDefault,
+                    elapsedSeconds = elapsedSec,
+                    deliveryStatus = if (hardwareMonitor.status.value.online && isCloudSignedIn) {
+                        "SYNCED_CLOUD"
+                    } else if (hops > 0) {
+                        "RELAYED_MESH"
+                    } else {
+                        "QUEUED_OFFLINE"
+                    },
+                    locationAvailable = persisted.locationAvailable,
+                    locationAccuracyMeters = persisted.locationAccuracyMeters,
+                    meshHops = hops,
+                    relayedPeers = peers
+                )
+                sosTimerJob?.cancel()
+                sosTimerJob = viewModelScope.launch {
+                    while (_activeSos.value.active) {
+                        delay(1000L)
+                        _activeSos.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+                    }
+                }
+            }
+
             hardwareMonitor.startMonitoring(
                 shakeEnabled = prefs.shakeSosEnabled,
                 onShakeDetected = {
@@ -436,6 +510,242 @@ class SafeHerViewModel(
         showMessage("Disconnected from ${peer.name}.")
     }
 
+    fun refreshBleCapabilities() {
+        meshController.refreshRadioCapabilities()
+    }
+
+    fun setBleRelayOptIn(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setBleRelayOptIn(enabled)
+            meshController.setRelayOptIn(enabled)
+            if (enabled) {
+                meshController.startNearbyDiscovery(fieldTestMode = securityPrefs.value.fieldTestMode)
+            }
+            showMessage(
+                if (enabled) {
+                    "Bluetooth emergency relay enabled. SafeHer will alert you to verified nearby beacons."
+                } else {
+                    "Bluetooth emergency relay opt-in disabled."
+                }
+            )
+        }
+    }
+
+    fun acceptAndForwardBleRelay(incidentToken: String) {
+        val forwarded = meshController.acceptAndForwardRelay(incidentToken)
+        if (forwarded == null) {
+            showMessage("Relay beacon expired or reached max hop limit.")
+            return
+        }
+        viewModelScope.launch {
+            val deviceRef = "BLE-${forwarded.sourceAddressHash.take(8)}"
+            if (hardwareMonitor.status.value.online && isCloudSignedIn) {
+                val synced = cloudRepo.logEmergencyRelay(
+                    incidentToken = forwarded.incidentToken,
+                    relayDeviceReference = deviceRef,
+                    relayStatus = "SYNCED_CLOUD",
+                    hopCount = forwarded.hopCount,
+                    includeForwardedAt = true
+                )
+                if (synced.isSuccess) {
+                    meshController.markRelaySynced(forwarded.incidentToken)
+                }
+            }
+            logAlert(
+                category = "MESH",
+                title = "Emergency Relay Accepted & Forwarded",
+                message = "Re-broadcasting beacon #${forwarded.incidentToken.take(6)} at hop ${forwarded.hopCount}.",
+                severity = "SUCCESS"
+            )
+            showMessage("Relay #${forwarded.incidentToken.take(6)} accepted & forwarded (hop ${forwarded.hopCount}).")
+        }
+    }
+
+    fun dismissBleRelay(incidentToken: String) {
+        meshController.dismissDetectedRelay(incidentToken)
+    }
+
+    // --- 4-DIGIT NORMAL & DURESS PIN SYSTEM ---
+    fun configureFourDigitDualPins(
+        currentNormalPin: String,
+        newNormalPin: String,
+        newDuressPin: String,
+        confirmDuressPin: String
+    ): String? {
+        val prefs = securityPrefs.value
+        if (prefs.hasFourDigitDualPinConfigured) {
+            val authResult = dualPinManager.evaluatePin(
+                enteredPin = currentNormalPin,
+                storedNormalHash = prefs.normalPinHash4,
+                storedDuressHash = ""
+            )
+            when (authResult) {
+                DualPinVerifyResult.NormalPinMatched -> Unit
+                is DualPinVerifyResult.LockedOut -> return authResult.message
+                else -> return "Current Normal PIN is incorrect."
+            }
+        }
+
+        val validation = dualPinManager.validatePinPair(newNormalPin, newDuressPin, confirmDuressPin)
+        if (validation is DualPinConfigValidation.Invalid) {
+            return validation.message
+        }
+
+        val normalHash = dualPinManager.hashPin(newNormalPin)
+        val duressHash = dualPinManager.hashPin(newDuressPin)
+        viewModelScope.launch {
+            prefsStore.saveFourDigitDualPins(normalHash, duressHash)
+            dualPinManager.resetThrottle()
+            logAlert(
+                category = "SECURITY",
+                title = "4-Digit Normal & Duress PINs Saved",
+                message = "Encrypted locally with Android Keystore. Plaintext PINs are never uploaded to Firebase.",
+                severity = "SUCCESS"
+            )
+            showMessage("4-digit Normal & Duress PINs configured securely on-device.")
+        }
+        return null
+    }
+
+    fun verifyFourDigitEmergencyPin(enteredPin: String): DualPinVerifyResult {
+        val prefs = securityPrefs.value
+        if (!prefs.hasFourDigitDualPinConfigured) {
+            return DualPinVerifyResult.NotConfigured
+        }
+        val result = dualPinManager.evaluatePin(
+            enteredPin = enteredPin,
+            storedNormalHash = prefs.normalPinHash4,
+            storedDuressHash = prefs.duressPinHash4
+        )
+        when (result) {
+            DualPinVerifyResult.NormalPinMatched -> {
+                if (_activeSos.value.active) {
+                    cancelOrResolveActiveSos(resolvedSafely = true)
+                } else {
+                    showMessage("Verified with Normal PIN. Status confirmed safe.")
+                }
+            }
+            DualPinVerifyResult.DuressPinMatched -> {
+                triggerDuressSos()
+            }
+            is DualPinVerifyResult.Incorrect,
+            is DualPinVerifyResult.LockedOut,
+            DualPinVerifyResult.NotConfigured -> {
+                // Never auto-trigger SOS on typing errors or lockout
+            }
+        }
+        return result
+    }
+
+    fun triggerDuressSos() {
+        viewModelScope.launch {
+            val existing = _activeSos.value
+            val hw = hardwareMonitor.status.value
+            val prefs = securityPrefs.value
+            val packetId = existing.packetId.ifBlank { meshProtocol.generateUniquePacketId() }
+            val incidentKey = existing.incidentId ?: "DUR-${System.currentTimeMillis()}"
+            val sender = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
+
+            // Silent background BLE broadcast (zero vibration, zero alarming banner)
+            val (hops, relayedPeers) = meshController.broadcastSosBeacon(
+                packetId = packetId,
+                fieldTestMode = prefs.fieldTestMode,
+                isDuress = true
+            )
+            val initialDelivery = when {
+                hw.online && isCloudSignedIn -> "SYNCED_CLOUD"
+                hops > 0 -> "RELAYED_MESH"
+                else -> "QUEUED_OFFLINE"
+            }
+
+            // Persist encrypted local emergency session so it survives navigation & app restarts
+            val persisted = PersistedEmergencySession(
+                active = true,
+                incidentId = incidentKey,
+                packetId = packetId,
+                emergencyType = "DURESS",
+                discreetUiMode = true,
+                startedAtMillis = System.currentTimeMillis(),
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                locationAccuracyMeters = hw.locationAccuracyMeters,
+                locationAvailable = hw.locationAvailable,
+                locationLabel = if (hw.locationAvailable) hw.locationLabel else "Location unavailable"
+            )
+            prefsStore.saveActiveEmergencySnapshot(persisted.serialize())
+
+            // Queue locally in Room so it syncs when internet returns
+            val offlinePacket = meshProtocol.createOfflinePacket(
+                senderLabel = sender,
+                triggerType = "DURESS_PIN",
+                silentMode = true,
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                locationLabel = persisted.locationLabel,
+                batteryPercent = hw.batteryPercent,
+                hops = hops,
+                relayedPeers = relayedPeers,
+                initialDeliveryStatus = initialDelivery,
+                packetId = packetId
+            )
+            dao.upsertSosPacket(offlinePacket)
+
+            _activeSos.value = ActiveSosState(
+                active = true,
+                incidentId = incidentKey,
+                packetId = packetId,
+                triggerType = "DURESS_PIN",
+                emergencyType = "DURESS",
+                discreetMode = true,
+                silentMode = true,
+                elapsedSeconds = existing.elapsedSeconds,
+                deliveryStatus = initialDelivery,
+                locationAvailable = hw.locationAvailable,
+                locationAccuracyMeters = hw.locationAccuracyMeters,
+                meshHops = hops,
+                relayedPeers = relayedPeers,
+                generatingSummary = false,
+                audioRecordingActive = existing.audioRecordingActive
+            )
+
+            sosTimerJob?.cancel()
+            sosTimerJob = viewModelScope.launch {
+                while (_activeSos.value.active) {
+                    delay(1000L)
+                    _activeSos.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+                }
+            }
+
+            if (hw.online && isCloudSignedIn) {
+                val relayStatus = if (hops > 0) "RELAYED" else "SYNCED"
+                cloudRepo.createEmergencyEvent(
+                    incidentId = incidentKey,
+                    emergencyType = "DURESS",
+                    latitude = hw.latitude,
+                    longitude = hw.longitude,
+                    locationLabel = persisted.locationLabel,
+                    locationAvailable = hw.locationAvailable,
+                    locationAccuracyMeters = hw.locationAccuracyMeters,
+                    relayStatus = relayStatus
+                )
+                val created = cloudRepo.createIncident(
+                    triggerType = "DURESS_PIN",
+                    silentMode = true,
+                    latitude = offlinePacket.latitude,
+                    longitude = offlinePacket.longitude,
+                    locationLabel = persisted.locationLabel,
+                    deliveryStatus = "SYNCED_CLOUD",
+                    meshHops = hops.toLong(),
+                    aiSummary = "Discreet Duress PIN incident logged. Location available: ${hw.locationAvailable}."
+                )
+                created.onSuccess {
+                    dao.markPacketSynced(packetId)
+                    _activeSos.update { it.copy(deliveryStatus = "SYNCED_CLOUD") }
+                }
+            }
+        }
+    }
+
     // --- MODULE 2 & 3: EMERGENCY SOS + OFFLINE MESH RELAY ---
     fun triggerSos(
         triggerType: String = "BUTTON",
@@ -481,13 +791,34 @@ class SafeHerViewModel(
                 hardwareMonitor.startAudioRecording()
             } else false
 
+            val incidentKey = "INC-${System.currentTimeMillis()}"
+            val persisted = PersistedEmergencySession(
+                active = true,
+                incidentId = incidentKey,
+                packetId = packetId,
+                emergencyType = "NORMAL",
+                discreetUiMode = false,
+                startedAtMillis = System.currentTimeMillis(),
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                locationAccuracyMeters = hw.locationAccuracyMeters,
+                locationAvailable = hw.locationAvailable,
+                locationLabel = if (hw.locationAvailable) hw.locationLabel else "Location unavailable"
+            )
+            prefsStore.saveActiveEmergencySnapshot(persisted.serialize())
+
             _activeSos.value = ActiveSosState(
                 active = true,
+                incidentId = incidentKey,
                 packetId = packetId,
                 triggerType = triggerType,
+                emergencyType = "NORMAL",
+                discreetMode = false,
                 silentMode = silentMode,
                 elapsedSeconds = 0,
                 deliveryStatus = initialDelivery,
+                locationAvailable = hw.locationAvailable,
+                locationAccuracyMeters = hw.locationAccuracyMeters,
                 meshHops = hops,
                 relayedPeers = relayedPeers,
                 generatingSummary = true,
@@ -532,6 +863,17 @@ class SafeHerViewModel(
 
             // 6. If online and authenticated to Firebase, sync immediately to Firestore
             if (hw.online && isCloudSignedIn) {
+                val currentIncidentKey = _activeSos.value.incidentId ?: "INC-${System.currentTimeMillis()}"
+                cloudRepo.createEmergencyEvent(
+                    incidentId = currentIncidentKey,
+                    emergencyType = "NORMAL",
+                    latitude = offlinePacket.latitude,
+                    longitude = offlinePacket.longitude,
+                    locationLabel = if (hw.locationAvailable) hw.locationLabel else "Location unavailable",
+                    locationAvailable = hw.locationAvailable,
+                    locationAccuracyMeters = hw.locationAccuracyMeters,
+                    relayStatus = if (hops > 0) "RELAYED" else "SYNCED"
+                )
                 val created = cloudRepo.createIncident(
                     triggerType = triggerType,
                     silentMode = silentMode,
@@ -547,8 +889,8 @@ class SafeHerViewModel(
                     _activeSos.update { it.copy(incidentId = docId, deliveryStatus = "SYNCED_CLOUD") }
                     logAlert(
                         category = "DELIVERY",
-                        title = "SOS Synced & Guardians Notified",
-                        message = "Incident $packetId confirmed in cloud for ${guardians.value.size} trusted contact(s).",
+                        title = "SOS Synced to Cloud Backup",
+                        message = "Incident $packetId synced for ${guardians.value.size} configured contact(s).",
                         severity = "SUCCESS"
                     )
                 }
@@ -582,8 +924,14 @@ class SafeHerViewModel(
             }
 
             val terminal = if (resolvedSafely) "RESOLVED" else "CANCELLED"
+            prefsStore.saveActiveEmergencySnapshot("")
             if (isCloudSignedIn) {
                 current.incidentId?.let { id ->
+                    cloudRepo.updateEmergencyEventStatus(
+                        incidentId = id,
+                        status = terminal,
+                        relayStatus = "SYNCED"
+                    )
                     cloudRepo.closeIncident(
                         incidentId = id,
                         terminalStatus = terminal,
@@ -662,7 +1010,8 @@ class SafeHerViewModel(
         viewModelScope.launch {
             val unsyncedPackets = meshProtocol.selectPacketsForCloudSync(dao.getUnsyncedSosPackets())
             val unsyncedEvidence = dao.getUnsyncedEvidence()
-            if (unsyncedPackets.isEmpty() && unsyncedEvidence.isEmpty()) return@launch
+            val pendingRelays = meshController.relayEngine.pendingSyncRelays()
+            if (unsyncedPackets.isEmpty() && unsyncedEvidence.isEmpty() && pendingRelays.isEmpty()) return@launch
 
             val incidentBatch = unsyncedPackets.map { pkt ->
                 OfflineIncidentBatchItem(
@@ -703,17 +1052,32 @@ class SafeHerViewModel(
                 emptyList()
             }
 
-            if (syncedPacketIds.isNotEmpty() || syncedEvidenceIds.isNotEmpty()) {
+            var syncedRelayCount = 0
+            pendingRelays.forEach { relay ->
+                val result = cloudRepo.logEmergencyRelay(
+                    incidentToken = relay.incidentToken,
+                    relayDeviceReference = "BLE-${relay.sourceAddressHash.take(8)}",
+                    relayStatus = "SYNCED_CLOUD",
+                    hopCount = relay.hopCount,
+                    includeForwardedAt = relay.acceptedByUser
+                )
+                if (result.isSuccess) {
+                    meshController.markRelaySynced(relay.incidentToken)
+                    syncedRelayCount++
+                }
+            }
+
+            if (syncedPacketIds.isNotEmpty() || syncedEvidenceIds.isNotEmpty() || syncedRelayCount > 0) {
                 // Single batched Room transaction instead of per-item UPDATE calls in a loop
                 dao.markSyncedBatch(
                     packetIds = syncedPacketIds,
                     evidenceIds = syncedEvidenceIds
                 )
-                val syncedCount = syncedPacketIds.size + syncedEvidenceIds.size
+                val syncedCount = syncedPacketIds.size + syncedEvidenceIds.size + syncedRelayCount
                 logAlert(
                     category = "DELIVERY",
                     title = "Offline Queue Synchronized",
-                    message = "$syncedCount offline item(s) batch-uploaded to cloud backup.",
+                    message = "$syncedCount offline item(s) synced to cloud backup.",
                     severity = "SUCCESS"
                 )
             }

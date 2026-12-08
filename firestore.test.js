@@ -363,3 +363,118 @@ test("Community Reports & Volunteers: filtered queries succeed, unfiltered fail,
   );
   await assertFails(bobDb.collection("volunteers").get());
 });
+
+test("Emergency Events (Normal & Duress SOS): owner-private, schema-validated, terminal-locked, never accepts PIN fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ts = pastTime(6000);
+  const eventRef = aliceDb.collection("emergency_events").doc("DUR-1001");
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("emergency_events").doc("DUR-1001").get());
+
+  // Valid DURESS event creation succeeds
+  await assertSucceeds(
+    eventRef.set({
+      incidentId: "DUR-1001",
+      userId: ALICE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+      emergencyType: "DURESS",
+      status: "ACTIVE",
+      location: {
+        latitude: 23.2156,
+        longitude: 72.6369,
+        label: "Sector 7, Gandhinagar",
+        available: true,
+      },
+      locationAccuracy: 12.5,
+      relayStatus: "ADVERTISING_BLE",
+    })
+  );
+
+  // Cross-user read & update denied
+  await assertFails(bobDb.collection("emergency_events").doc("DUR-1001").get());
+  await assertFails(
+    bobDb.collection("emergency_events").doc("DUR-1001").update({
+      status: "CANCELLED",
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Rejects shadow/PIN fields (PINs must NEVER be stored in Firestore)
+  await assertFails(
+    aliceDb.collection("emergency_events").doc("DUR-1002").set({
+      incidentId: "DUR-1002",
+      userId: ALICE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+      emergencyType: "DURESS",
+      status: "ACTIVE",
+      duressPin: "9876",
+      location: { latitude: 23.2, longitude: 72.6, label: "Area", available: true },
+      locationAccuracy: 15.0,
+      relayStatus: "SYNCED",
+    })
+  );
+
+  // Owner can resolve active emergency
+  await assertSucceeds(
+    eventRef.update({
+      status: "RESOLVED",
+      relayStatus: "SYNCED",
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Terminal lock prevents re-activating a resolved emergency
+  await assertFails(
+    eventRef.update({
+      status: "ACTIVE",
+      updatedAt: pastTime(500),
+    })
+  );
+});
+
+test("Emergency Relay Logs: authenticated relay audit succeeds; cross-user spoof denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(5000);
+  const relayRef = bobDb.collection("emergency_relay_logs").doc("TOK123_bob");
+
+  // Bob logs his own BLE relay participation
+  await assertSucceeds(
+    relayRef.set({
+      incidentId: "TOK123",
+      relayUserId: BOB_UID,
+      relayDeviceReference: "BLE-A1B2C3D4",
+      receivedAt: ts,
+      forwardedAt: pastTime(3000),
+      relayStatus: "FORWARDED",
+      hopCount: 2,
+    })
+  );
+
+  // Bob can update relay status to SYNCED_CLOUD
+  await assertSucceeds(
+    relayRef.update({
+      relayStatus: "SYNCED_CLOUD",
+      hopCount: 2,
+    })
+  );
+
+  // Alice cannot read Bob's private relay log or spoof Bob's relayUserId
+  await assertFails(aliceDb.collection("emergency_relay_logs").doc("TOK123_bob").get());
+  await assertFails(
+    aliceDb.collection("emergency_relay_logs").doc("SPOOF_1").set({
+      incidentId: "TOK123",
+      relayUserId: BOB_UID,
+      relayDeviceReference: "BLE-SPOOF",
+      receivedAt: ts,
+      relayStatus: "DETECTED",
+      hopCount: 1,
+    })
+  );
+});
+

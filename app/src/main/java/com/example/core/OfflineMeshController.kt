@@ -7,7 +7,9 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,10 +21,16 @@ import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.features.bluetooth.relay.BleRelayEngine
+import com.example.features.bluetooth.relay.DetectedBleEmergencyRelay
+import com.example.features.bluetooth.relay.RelayIngestDecision
+import com.example.features.bluetooth.security.BleEmergencyFrame
+import com.example.features.bluetooth.security.BleEmergencyPacketCodec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.security.MessageDigest
 import java.util.UUID
 
 private const val MESH_TAG = "SafeHerMesh"
@@ -41,20 +49,38 @@ data class MeshPeerDevice(
 
 data class MeshEngineState(
     val bleAvailable: Boolean = false,
+    val bluetoothEnabled: Boolean = false,
+    val hasBlePermissions: Boolean = false,
     val wifiDirectAvailable: Boolean = false,
     val scanningActive: Boolean = false,
     val broadcastingSos: Boolean = false,
-    val fieldTestMode: Boolean = true,
-    val statusMessage: String = "Offline mesh standby",
+    val relayOptInEnabled: Boolean = false,
+    val fieldTestMode: Boolean = false,
+    val statusMessage: String = "Offline BLE relay standby",
     val discoveredPeers: List<MeshPeerDevice> = emptyList(),
+    val detectedRelays: List<DetectedBleEmergencyRelay> = emptyList(),
     val connectedPeerIds: Set<String> = emptySet(),
-    val lastRelayLog: String = "Ready to discover nearby SafeHer relays via Bluetooth LE & Wi-Fi Direct."
+    val lastRelayLog: String = "BLE scanner filters exclusively for SafeHer emergency beacons (UUID 0xFE9A)."
 )
 
-class OfflineMeshController(private val context: Context) {
-
+/**
+ * Native Android Bluetooth Low Energy (BLE) + Wi-Fi Direct controller for SafeHer-to-SafeHer
+ * emergency relay communication.
+ *
+ * Key engineering invariants:
+ * - Uses ScanFilter on SAFEHER_SERVICE_UUID so non-SafeHer Bluetooth devices are ignored.
+ * - Advertises compact 18-byte HMAC-SHA256 authenticated frames with zero sender PII.
+ * - Enforces Android 12+ (BLUETOOTH_SCAN/ADVERTISE/CONNECT) and pre-12 location permissions.
+ * - Requires explicit User B opt-in (`relayOptInEnabled`) before surfacing or forwarding relays.
+ */
+class OfflineMeshController(
+    private val context: Context,
+    private val onEmergencyRelayDetected: ((DetectedBleEmergencyRelay) -> Unit)? = null
+) {
     private val _state = MutableStateFlow(MeshEngineState())
     val state: StateFlow<MeshEngineState> = _state.asStateFlow()
+
+    val relayEngine = BleRelayEngine()
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val wifiP2pManager = context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
@@ -64,25 +90,59 @@ class OfflineMeshController(private val context: Context) {
     private val bleScanCallback = object : ScanCallback() {
         @SuppressLint("MissingPermission")
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val deviceName = result.device?.name?.takeIf { it.isNotBlank() }
-                ?: "Nearby BLE Node (${result.device?.address?.takeLast(5) ?: "??"})"
+            val serviceData = result.scanRecord?.getServiceData(ParcelUuid(SAFEHER_SERVICE_UUID))
+            val deviceAddress = result.device?.address ?: "unknown"
+            val anonHash = anonymizeDeviceAddress(deviceAddress)
             val rssi = result.rssi
-            val peer = MeshPeerDevice(
-                id = result.device?.address ?: UUID.randomUUID().toString(),
-                name = deviceName,
-                transport = "BLE",
-                rssiDbm = rssi,
-                distanceEstimate = estimateDistance(rssi),
-                volunteerVerified = deviceName.contains("SafeHer", ignoreCase = true),
-                relayCapable = true,
-                simulated = false
-            )
-            upsertPeer(peer)
+
+            // Only treat devices advertising SafeHer's authenticated Service UUID as SafeHer nodes
+            if (serviceData != null && serviceData.size == BleEmergencyPacketCodec.FRAME_BYTES) {
+                val peer = MeshPeerDevice(
+                    id = anonHash,
+                    name = "SafeHer Emergency Node ($anonHash)",
+                    transport = "BLE",
+                    rssiDbm = rssi,
+                    distanceEstimate = estimateDistance(rssi),
+                    volunteerVerified = true,
+                    relayCapable = true,
+                    simulated = false
+                )
+                upsertPeer(peer)
+
+                if (_state.value.relayOptInEnabled) {
+                    when (val decision = relayEngine.ingestRawServiceData(serviceData, rssi, anonHash)) {
+                        is RelayIngestDecision.AcceptedNew -> {
+                            _state.update { cur ->
+                                cur.copy(
+                                    detectedRelays = relayEngine.currentActiveRelays(),
+                                    lastRelayLog = "Detected authenticated SafeHer relay #${decision.relay.incidentToken.take(6)} (hop ${decision.relay.hopCount}, ${estimateDistance(rssi)})."
+                                )
+                            }
+                            onEmergencyRelayDetected?.invoke(decision.relay)
+                        }
+                        RelayIngestDecision.RejectedDuplicate -> Unit
+                        RelayIngestDecision.RejectedExpired -> {
+                            Log.d(MESH_TAG, "Dropped expired SafeHer BLE relay packet")
+                        }
+                        RelayIngestDecision.RejectedInvalidSignature -> {
+                            Log.w(MESH_TAG, "Dropped unauthenticated BLE service data on 0xFE9A")
+                        }
+                        RelayIngestDecision.RejectedMaxHops -> {
+                            Log.d(MESH_TAG, "Dropped BLE relay exceeding max hop count")
+                        }
+                    }
+                }
+            }
         }
 
         override fun onScanFailed(errorCode: Int) {
             Log.w(MESH_TAG, "BLE scan failed with errorCode=$errorCode")
-            _state.update { it.copy(statusMessage = "BLE hardware unavailable (code $errorCode)") }
+            _state.update {
+                it.copy(
+                    scanningActive = false,
+                    statusMessage = "BLE scan unavailable (error $errorCode)"
+                )
+            }
         }
     }
 
@@ -91,13 +151,19 @@ class OfflineMeshController(private val context: Context) {
             _state.update {
                 it.copy(
                     broadcastingSos = true,
-                    lastRelayLog = "Active BLE SOS Beacon advertising on service UUID 0xFE9A."
+                    lastRelayLog = "Advertising authenticated 18-byte SafeHer BLE emergency beacon (0xFE9A, no PII)."
                 )
             }
         }
 
         override fun onStartFailure(errorCode: Int) {
             Log.w(MESH_TAG, "BLE advertise failed code=$errorCode")
+            _state.update {
+                it.copy(
+                    broadcastingSos = false,
+                    lastRelayLog = "BLE advertising failed (code $errorCode). Packet remains queued for offline sync."
+                )
+            }
         }
     }
 
@@ -109,18 +175,20 @@ class OfflineMeshController(private val context: Context) {
                 if (!hasWifiDirectPermission()) return
                 wifiP2pManager?.requestPeers(channel) { peerList ->
                     peerList.deviceList.forEach { device: WifiP2pDevice ->
-                        upsertPeer(
-                            MeshPeerDevice(
-                                id = device.deviceAddress,
-                                name = device.deviceName.ifBlank { "Wi-Fi Direct Device" },
-                                transport = "WIFI_DIRECT",
-                                rssiDbm = -58,
-                                distanceEstimate = "~35m (Wi-Fi P2P)",
-                                volunteerVerified = device.deviceName.contains("SafeHer", ignoreCase = true),
-                                relayCapable = true,
-                                simulated = false
+                        if (device.deviceName.contains("SafeHer", ignoreCase = true)) {
+                            upsertPeer(
+                                MeshPeerDevice(
+                                    id = anonymizeDeviceAddress(device.deviceAddress),
+                                    name = device.deviceName.ifBlank { "SafeHer Wi-Fi Direct Node" },
+                                    transport = "WIFI_DIRECT",
+                                    rssiDbm = -58,
+                                    distanceEstimate = "~35m (Wi-Fi P2P)",
+                                    volunteerVerified = true,
+                                    relayCapable = true,
+                                    simulated = false
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -128,30 +196,48 @@ class OfflineMeshController(private val context: Context) {
     }
 
     init {
-        val bleReady = bluetoothManager?.adapter != null
-        val wifiReady = wifiP2pManager != null
+        refreshRadioCapabilities()
+    }
+
+    fun refreshRadioCapabilities() {
+        val adapter = bluetoothManager?.adapter
         _state.update {
             it.copy(
-                bleAvailable = bleReady,
-                wifiDirectAvailable = wifiReady
+                bleAvailable = adapter != null,
+                bluetoothEnabled = adapter?.isEnabled == true,
+                hasBlePermissions = hasBleScanPermission() && hasBleAdvertisePermission(),
+                wifiDirectAvailable = wifiP2pManager != null
             )
+        }
+    }
+
+    fun setRelayOptIn(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                relayOptInEnabled = enabled,
+                lastRelayLog = if (enabled) {
+                    "SafeHer BLE Emergency Relay opted in. Listening for verified nearby alerts when scanning is active."
+                } else {
+                    "SafeHer BLE Emergency Relay opt-in paused."
+                }
+            )
+        }
+        if (enabled && hasBleScanPermission() && bluetoothManager?.adapter?.isEnabled == true) {
+            startNearbyDiscovery(fieldTestMode = _state.value.fieldTestMode)
         }
     }
 
     fun setFieldTestMode(enabled: Boolean) {
         _state.update { current ->
-            val filteredPeers = if (enabled) {
-                current.discoveredPeers
-            } else {
-                current.discoveredPeers.filterNot { it.simulated }
-            }
+            val filteredPeers = if (enabled) current.discoveredPeers
+            else current.discoveredPeers.filterNot { it.simulated }
             current.copy(
                 fieldTestMode = enabled,
                 discoveredPeers = filteredPeers,
                 statusMessage = if (enabled) {
-                    "Hardware Mesh + Field Test Mode active"
+                    "BLE Hardware + Field Test Simulation enabled"
                 } else {
-                    "Hardware-only BLE & Wi-Fi Direct mode"
+                    "Hardware-only BLE SafeHer Relay mode"
                 }
             )
         }
@@ -159,28 +245,32 @@ class OfflineMeshController(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun startNearbyDiscovery(fieldTestMode: Boolean) {
+        refreshRadioCapabilities()
         _state.update {
             it.copy(
                 scanningActive = true,
                 fieldTestMode = fieldTestMode,
-                statusMessage = "Scanning BLE & Wi-Fi Direct peers..."
+                statusMessage = "Scanning for SafeHer BLE beacons (0xFE9A)..."
             )
         }
 
         var hardwareStarted = false
-
-        // 1. Real Android BLE scan if permitted and enabled
         val adapter = bluetoothManager?.adapter
         if (adapter != null && adapter.isEnabled && hasBleScanPermission()) {
             try {
-                adapter.bluetoothLeScanner?.startScan(bleScanCallback)
+                val filter = ScanFilter.Builder()
+                    .setServiceUuid(ParcelUuid(SAFEHER_SERVICE_UUID))
+                    .build()
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build()
+                adapter.bluetoothLeScanner?.startScan(listOf(filter), settings, bleScanCallback)
                 hardwareStarted = true
             } catch (e: Exception) {
-                Log.w(MESH_TAG, "BLE scan start failed", e)
+                Log.w(MESH_TAG, "BLE filtered scan start failed", e)
             }
         }
 
-        // 2. Real Android Wi-Fi Direct discovery if permitted
         if (wifiP2pManager != null && hasWifiDirectPermission()) {
             try {
                 if (wifiChannel == null) {
@@ -198,118 +288,138 @@ class OfflineMeshController(private val context: Context) {
                 }
                 wifiChannel?.let { channel ->
                     wifiP2pManager.discoverPeers(channel, object : WifiP2pManager.ActionListener {
-                        override fun onSuccess() {
-                            Log.d(MESH_TAG, "Wi-Fi Direct peer discovery started")
-                        }
-
+                        override fun onSuccess() = Unit
                         override fun onFailure(reason: Int) {
                             Log.w(MESH_TAG, "Wi-Fi Direct discovery failed reason=$reason")
                         }
                     })
-                    hardwareStarted = true
                 }
             } catch (e: Exception) {
                 Log.w(MESH_TAG, "Wi-Fi Direct setup error", e)
             }
         }
 
-        // 3. Opt-in Field Test / Relay Simulator peers for single-device / emulator verification
-        if (fieldTestMode) {
-            val testPeers = listOf(
-                MeshPeerDevice(
-                    id = "sim_peer_ananya",
-                    name = "SafeHer Relay • Ananya (Volunteer)",
-                    transport = "BLE",
-                    rssiDbm = -54,
-                    distanceEstimate = "~18m",
-                    volunteerVerified = true,
-                    relayCapable = true,
-                    simulated = true
-                ),
-                MeshPeerDevice(
-                    id = "sim_peer_metro",
-                    name = "SafeHer Bridge • Metro Desk Gateway",
-                    transport = "WIFI_DIRECT",
-                    rssiDbm = -63,
-                    distanceEstimate = "~42m",
-                    volunteerVerified = true,
-                    relayCapable = true,
-                    simulated = true
-                ),
-                MeshPeerDevice(
-                    id = "sim_peer_commuter",
-                    name = "SafeHer Commuter Node #41",
-                    transport = "BLE",
-                    rssiDbm = -71,
-                    distanceEstimate = "~65m",
-                    volunteerVerified = false,
-                    relayCapable = true,
-                    simulated = true
-                )
-            )
-            testPeers.forEach { upsertPeer(it) }
-        }
-
         _state.update {
             it.copy(
+                scanningActive = hardwareStarted,
                 statusMessage = when {
-                    hardwareStarted && fieldTestMode -> "Live Hardware + Field Test Relay active"
-                    hardwareStarted -> "Live BLE & Wi-Fi Direct scanning active"
-                    fieldTestMode -> "Field Test Mode active (emulator/no radio peers)"
-                    else -> "Enable Bluetooth/Wi-Fi permissions to scan physical peers"
+                    hardwareStarted -> "BLE SafeHer beacon scanner active (short-range RF)"
+                    adapter == null -> "Bluetooth LE hardware not available on this device"
+                    !adapter.isEnabled -> "Enable Bluetooth to scan for nearby SafeHer devices"
+                    else -> "Grant Android Bluetooth permissions to scan for nearby SafeHer devices"
                 },
-                lastRelayLog = if (fieldTestMode) {
-                    "Discovered nearby SafeHer mesh relays (Field Test Mode enabled for emulator verification)."
+                lastRelayLog = if (hardwareStarted) {
+                    "Listening exclusively for authenticated SafeHer BLE emergency beacons (UUID 0xFE9A)."
                 } else {
-                    "Listening on BLE & Wi-Fi Direct radios for nearby SafeHer peers."
+                    "BLE hardware scan not active — verify Bluetooth is ON and permissions are granted."
                 }
             )
         }
     }
 
     @SuppressLint("MissingPermission")
-    fun broadcastSosBeacon(packetId: String, fieldTestMode: Boolean): Pair<Int, List<String>> {
-        val adapter = bluetoothManager?.adapter
-        if (adapter != null && adapter.isEnabled && hasBleAdvertisePermission()) {
-            try {
-                val settings = AdvertiseSettings.Builder()
-                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-                    .setConnectable(false)
-                    .build()
-                val data = AdvertiseData.Builder()
-                    .setIncludeDeviceName(false)
-                    .addServiceUuid(ParcelUuid(SAFEHER_SERVICE_UUID))
-                    .addServiceData(
-                        ParcelUuid(SAFEHER_SERVICE_UUID),
-                        packetId.take(12).toByteArray()
-                    )
-                    .build()
-                adapter.bluetoothLeAdvertiser?.startAdvertising(settings, data, bleAdvertiseCallback)
-            } catch (e: Exception) {
-                Log.w(MESH_TAG, "BLE advertise exception", e)
-            }
-        }
+    fun broadcastSosBeacon(
+        packetId: String,
+        fieldTestMode: Boolean,
+        isDuress: Boolean = false
+    ): Pair<Int, List<String>> {
+        refreshRadioCapabilities()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val token = BleEmergencyPacketCodec.deriveIncidentToken(packetId)
+        val frame = BleEmergencyFrame(
+            incidentToken = token,
+            isDuress = isDuress,
+            hopCount = 0,
+            createdAtEpochSec = nowSec,
+            ttlMinutes = BleEmergencyPacketCodec.DEFAULT_TTL_MINUTES
+        )
+        relayEngine.markOwnIncidentSeen(token, frame.expiresAtEpochSec)
+        val encodedBytes = BleEmergencyPacketCodec.encodeFrame(frame)
 
-        if (_state.value.discoveredPeers.isEmpty() && fieldTestMode) {
-            startNearbyDiscovery(true)
-        }
+        val advertisingStarted = startAdvertisingFrame(encodedBytes)
 
         val peers = _state.value.discoveredPeers
         val relayedNames = peers.map { "${it.name} [${it.transport}]" }
-        val hops = peers.size.coerceAtLeast(if (fieldTestMode) 2 else 0)
+        val hops = peers.size
 
         _state.update {
             it.copy(
-                broadcastingSos = true,
-                lastRelayLog = if (relayedNames.isNotEmpty()) {
-                    "Packet $packetId forwarded across $hops hop(s): ${relayedNames.joinToString(" -> ")}"
-                } else {
-                    "Packet $packetId stored in Room queue & broadcasting BLE beacon until a peer enters range."
+                broadcastingSos = advertisingStarted,
+                lastRelayLog = when {
+                    advertisingStarted && relayedNames.isNotEmpty() ->
+                        "BLE beacon #$token active (no PII) • Nearby SafeHer peers: ${relayedNames.joinToString(", ")}"
+                    advertisingStarted ->
+                        "BLE beacon #$token advertising locally (short-range RF). Waiting for an opted-in SafeHer device in range."
+                    else ->
+                        "BLE advertising unavailable (Bluetooth off or permission missing). Alert queued locally for sync."
                 }
             )
         }
         return hops to relayedNames
+    }
+
+    /**
+     * User B accepts a detected SafeHer emergency relay and re-advertises the incremented-hop,
+     * re-authenticated BLE frame so another nearby SafeHer device can receive it.
+     */
+    fun acceptAndForwardRelay(incidentToken: String): DetectedBleEmergencyRelay? {
+        val prepared = relayEngine.prepareForwardFrame(incidentToken) ?: return null
+        val (_, encodedNextHop) = prepared
+        val advertisingOk = startAdvertisingFrame(encodedNextHop)
+        val updatedList = relayEngine.currentActiveRelays()
+        val updatedRelay = updatedList.firstOrNull { it.incidentToken == incidentToken }
+        _state.update {
+            it.copy(
+                broadcastingSos = advertisingOk || it.broadcastingSos,
+                detectedRelays = updatedList,
+                lastRelayLog = if (advertisingOk) {
+                    "Forwarding verified SafeHer relay #${incidentToken.take(6)} (hop ${updatedRelay?.hopCount ?: 1}) via BLE."
+                } else {
+                    "Accepted SafeHer relay #${incidentToken.take(6)} and queued for cloud sync (BLE advertise unavailable)."
+                }
+            )
+        }
+        return updatedRelay
+    }
+
+    fun dismissDetectedRelay(incidentToken: String) {
+        relayEngine.dismissRelay(incidentToken)
+        _state.update {
+            it.copy(detectedRelays = relayEngine.currentActiveRelays())
+        }
+    }
+
+    fun markRelaySynced(incidentToken: String) {
+        relayEngine.markRelaySynced(incidentToken)
+        _state.update {
+            it.copy(detectedRelays = relayEngine.currentActiveRelays())
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAdvertisingFrame(encodedBytes: ByteArray): Boolean {
+        val adapter = bluetoothManager?.adapter ?: return false
+        if (!adapter.isEnabled || !hasBleAdvertisePermission()) return false
+        val advertiser = adapter.bluetoothLeAdvertiser ?: return false
+        return try {
+            advertiser.stopAdvertising(bleAdvertiseCallback)
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setConnectable(false)
+                .build()
+            val data = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceUuid(ParcelUuid(SAFEHER_SERVICE_UUID))
+                .addServiceData(ParcelUuid(SAFEHER_SERVICE_UUID), encodedBytes)
+                .build()
+            advertiser.startAdvertising(settings, data, bleAdvertiseCallback)
+            true
+        } catch (e: Exception) {
+            Log.w(MESH_TAG, "BLE advertise exception", e)
+            false
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -337,7 +447,7 @@ class OfflineMeshController(private val context: Context) {
                 scanningActive = false,
                 broadcastingSos = false,
                 connectedPeerIds = emptySet(),
-                statusMessage = "Offline mesh standby"
+                statusMessage = "Offline BLE relay standby"
             )
         }
     }
@@ -348,12 +458,8 @@ class OfflineMeshController(private val context: Context) {
             val nextSet = current.connectedPeerIds + peer.id
             current.copy(
                 connectedPeerIds = nextSet,
-                statusMessage = "Connected to ${nextSet.size} mesh relay peer(s)",
-                lastRelayLog = if (peer.simulated) {
-                    "Field Test relay handshake verified with ${peer.name} [${peer.transport}, ${peer.rssiDbm} dBm]."
-                } else {
-                    "Relay channel paired with ${peer.name} [${peer.transport}, ${peer.distanceEstimate}]. Ready for offline SOS hops."
-                }
+                statusMessage = "Paired with ${nextSet.size} SafeHer peer(s)",
+                lastRelayLog = "Relay channel ready with ${peer.name} [${peer.transport}, ${peer.distanceEstimate}]."
             )
         }
         return !alreadyConnected
@@ -378,20 +484,30 @@ class OfflineMeshController(private val context: Context) {
         }
     }
 
-    private fun estimateDistance(rssi: Int): String = when {
-        rssi >= -55 -> "~10-20m"
-        rssi >= -70 -> "~25-50m"
-        else -> "~60-100m"
+    private fun anonymizeDeviceAddress(address: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(address.toByteArray(Charsets.UTF_8))
+        return digest.take(3).joinToString("") { "%02X".format(it) }
     }
 
-    private fun hasBleScanPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    private fun estimateDistance(rssi: Int): String = when {
+        rssi >= -55 -> "~5-15m"
+        rssi >= -70 -> "~15-35m"
+        else -> "~35-70m"
+    }
+
+    fun hasBleScanPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
     } else {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun hasBleAdvertisePermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    fun hasBleAdvertisePermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+    } else true
+
+    fun hasBleConnectPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
     } else true
 
     private fun hasWifiDirectPermission(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

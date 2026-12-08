@@ -146,7 +146,11 @@ fun ProfileScreen(
     onDeleteAccount: () -> Unit,
     onUploadRejected: (String) -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
-    onDialEmergency: (String) -> Unit = {}
+    onDialEmergency: (String) -> Unit = {},
+    onOpenDualPinSetup: () -> Unit = {},
+    onOpenFourDigitPinVerify: () -> Unit = {},
+    onToggleBleRelayOptIn: (Boolean) -> Unit = {},
+    onOpenOfflineEmergency: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
@@ -547,11 +551,55 @@ fun ProfileScreen(
                         .widthIn(max = 640.dp)
                 ) {
                     ProfileActionRow(
+                        icon = Icons.Filled.Shield,
+                        iconTint = Color.White,
+                        iconBg = RoyalViolet,
+                        title = "4-Digit Normal & Duress PINs",
+                        subtitle = "Keystore-encrypted Normal cancel & discreet Duress SOS PINs",
+                        trailingBadgeText = if (prefs.hasFourDigitDualPinConfigured) "Configured" else "Set PINs",
+                        trailingBadgeColor = if (prefs.hasFourDigitDualPinConfigured) SafeEmerald else RoyalViolet,
+                        testTag = "profile_dual_pin_row",
+                        onClick = onOpenDualPinSetup
+                    )
+                    if (prefs.hasFourDigitDualPinConfigured) {
+                        ProfileDivider()
+                        ProfileActionRow(
+                            icon = Icons.Filled.Lock,
+                            iconTint = RoyalViolet,
+                            iconBg = MaterialTheme.colorScheme.primaryContainer,
+                            title = "Security PIN Verification",
+                            subtitle = "Enter your 4-digit PIN to verify safety status",
+                            testTag = "profile_verify_4digit_pin_row",
+                            onClick = onOpenFourDigitPinVerify
+                        )
+                    }
+                    ProfileDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LavenderIconBadge(Icons.Filled.Security, tint = Color.White, containerColor = RoyalVioletLight, sizeDp = 38)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Bluetooth LE Emergency Relay", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text("Opt in to detect & forward verified SafeHer beacons nearby", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = prefs.bleRelayOptIn,
+                            onCheckedChange = onToggleBleRelayOptIn,
+                            modifier = Modifier.testTag("profile_ble_relay_opt_in_switch"),
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = RoyalViolet)
+                        )
+                    }
+                    ProfileDivider()
+                    ProfileActionRow(
                         icon = Icons.Filled.Lock,
                         iconTint = Color.White,
                         iconBg = RoyalViolet,
-                        title = "Two-Factor / 6-Digit Safety PIN",
-                        subtitle = "Required to unlock Vault & cancel SOS",
+                        title = "Two-Factor / 6-Digit Vault PIN",
+                        subtitle = "Required to unlock Evidence Vault",
                         trailingBadgeText = if (prefs.pinLockEnabled) "Enabled" else "Set PIN",
                         trailingBadgeColor = if (prefs.pinLockEnabled) SafeEmerald else RoyalViolet,
                         testTag = "profile_2fa_pin_row",

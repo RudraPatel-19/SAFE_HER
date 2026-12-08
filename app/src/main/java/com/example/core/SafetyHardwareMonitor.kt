@@ -43,6 +43,8 @@ data class HardwareStatus(
     val longitude: Double = 72.6369,
     val locationLabel: String = "Sector 7, Gandhinagar, Gujarat",
     val gpsSource: String = "LAST_KNOWN",
+    val locationAccuracyMeters: Float = -1f,
+    val locationAvailable: Boolean = false,
     val recordingAudio: Boolean = false,
     val shakeGuardActive: Boolean = false
 )
@@ -172,12 +174,15 @@ class SafetyHardwareMonitor(private val context: Context) {
                 val loc = fused.lastLocation.await()
                     ?: fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null).await()
                 if (loc != null && LocationValidator.isValidCoordinate(loc.latitude, loc.longitude)) {
+                    val accuracy = if (loc.hasAccuracy() && loc.accuracy >= 0f) loc.accuracy else -1f
                     val formatted = "GPS ${String.format(Locale.US, "%.4f", loc.latitude)}, ${String.format(Locale.US, "%.4f", loc.longitude)}"
                     _status.value = _status.value.copy(
                         latitude = loc.latitude,
                         longitude = loc.longitude,
                         locationLabel = formatted,
-                        gpsSource = "GPS"
+                        gpsSource = "GPS",
+                        locationAccuracyMeters = accuracy,
+                        locationAvailable = true
                     )
                     return
                 }
@@ -191,7 +196,15 @@ class SafetyHardwareMonitor(private val context: Context) {
                 latitude = fallbackLat,
                 longitude = fallbackLng,
                 locationLabel = fallbackLabel ?: "Last Known GPS",
-                gpsSource = "LAST_KNOWN"
+                gpsSource = if (fineGranted || coarseGranted) "LAST_KNOWN" else "UNAVAILABLE",
+                locationAccuracyMeters = -1f,
+                locationAvailable = fineGranted || coarseGranted
+            )
+        } else {
+            _status.value = _status.value.copy(
+                gpsSource = "UNAVAILABLE",
+                locationAccuracyMeters = -1f,
+                locationAvailable = false
             )
         }
     }

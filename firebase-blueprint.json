@@ -142,6 +142,38 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": ["userId", "visibility", "displayName", "areaLabel", "available", "radiusKm", "skills", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "EmergencyEvent": {
+      "title": "EmergencyEvent",
+      "description": "Owner-private Normal or Duress SOS emergency event synchronized with location accuracy and BLE relay status (never stores PINs).",
+      "type": "object",
+      "properties": {
+        "incidentId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "emergencyType": { "type": "string", "enum": ["NORMAL", "DURESS"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "RESOLVED", "CANCELLED"] },
+        "location": { "type": "object" },
+        "locationAccuracy": { "type": "number" },
+        "relayStatus": { "type": "string", "enum": ["NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED"] }
+      },
+      "required": ["incidentId", "userId", "createdAt", "updatedAt", "emergencyType", "status", "location", "locationAccuracy", "relayStatus"]
+    },
+    "EmergencyRelayLog": {
+      "title": "EmergencyRelayLog",
+      "description": "Authenticated SafeHer-to-SafeHer BLE emergency relay audit log recorded by opted-in relaying devices without sender PII.",
+      "type": "object",
+      "properties": {
+        "incidentId": { "type": "string" },
+        "relayUserId": { "type": "string" },
+        "relayDeviceReference": { "type": "string" },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "forwardedAt": { "type": "string", "format": "date-time" },
+        "relayStatus": { "type": "string", "enum": ["DETECTED", "ACCEPTED", "FORWARDED", "SYNCED_CLOUD"] },
+        "hopCount": { "type": "integer" }
+      },
+      "required": ["incidentId", "relayUserId", "relayDeviceReference", "receivedAt", "relayStatus", "hopCount"]
     }
   },
   "firestore": {
@@ -172,6 +204,14 @@
     "/volunteers/{volunteerId}": {
       "schema": { "$ref": "#/entities/VolunteerProfile" },
       "description": "Shared non-PII verified volunteer discovery directory."
+    },
+    "/emergency_events/{incidentId}": {
+      "schema": { "$ref": "#/entities/EmergencyEvent" },
+      "description": "Owner-private Normal and Duress SOS emergency events."
+    },
+    "/emergency_relay_logs/{relayLogId}": {
+      "schema": { "$ref": "#/entities/EmergencyRelayLog" },
+      "description": "Authenticated SafeHer-to-SafeHer BLE relay participation logs."
     }
   }
 }
