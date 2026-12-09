@@ -18,6 +18,7 @@ import com.example.core.ValidationResult
 import com.example.data.cloud.CommunityReport
 import com.example.data.cloud.TrustedGuardian
 import com.example.data.local.IndiaSafetyDirectory
+import com.example.features.maps.RealMapEngine
 import com.example.viewmodel.OptimisticGuardianUpdate
 import com.example.viewmodel.OptimisticGuardiansOverlay
 import com.example.viewmodel.OptimisticReportsOverlay
@@ -213,7 +214,9 @@ class SafeHerQaSuiteTest {
             batteryPercent = -10
         )
 
-        assertTrue(LocationValidator.isValidCoordinate(packet.latitude, packet.longitude))
+        assertEquals(0.0, packet.latitude, 0.0001)
+        assertEquals(0.0, packet.longitude, 0.0001)
+        assertFalse(LocationValidator.isValidCoordinate(packet.latitude, packet.longitude))
         assertEquals(0, packet.batteryPercent)
     }
 
@@ -303,7 +306,9 @@ class SafeHerQaSuiteTest {
         assertEquals(72.8777, fallback.second, 0.0001)
 
         val defaultCoords = LocationValidator.resolveSafeCoordinates(Double.NaN, Double.NaN, 999.0, 0.0)
-        assertTrue(LocationValidator.isValidCoordinate(defaultCoords.first, defaultCoords.second))
+        assertEquals(0.0, defaultCoords.first, 0.0001)
+        assertEquals(0.0, defaultCoords.second, 0.0001)
+        assertFalse(LocationValidator.isValidCoordinate(defaultCoords.first, defaultCoords.second))
     }
 
     // =========================================================================
@@ -313,7 +318,7 @@ class SafeHerQaSuiteTest {
     @Test
     fun safeJourney_destinationValidation_blocksBlankAndHtmlInjection() {
         assertTrue(
-            SecurityInputValidator.validateFreeText("Infocity Metro Station", "destination", 2, 120) is ValidationResult.Valid
+            SecurityInputValidator.validateFreeText("Central Metro Station", "destination", 2, 120) is ValidationResult.Valid
         )
         assertTrue(
             SecurityInputValidator.validateFreeText("   ", "destination", 2, 120) is ValidationResult.Invalid
@@ -324,16 +329,38 @@ class SafeHerQaSuiteTest {
     }
 
     @Test
-    fun safeJourney_routeGenerator_buildsRankedRoutesWithValidScoresAndSteps() {
-        val routes = IndiaSafetyDirectory.buildRoutesForDestination("Infocity Metro Station", "en")
-        assertTrue("Expected at least 3 route alternatives", routes.size >= 3)
+    fun safeJourney_osrmRouteParser_buildsRealRoutesWithPolylineStepsAndSafetyScoring() {
+        val sampleOsrm = """
+            {
+              "code": "Ok",
+              "routes": [
+                {
+                  "distance": 1450.0,
+                  "duration": 1080.0,
+                  "geometry": { "type": "LineString", "coordinates": [[72.8697, 19.1136], [72.8740, 19.1162], [72.8790, 19.1190]] },
+                  "legs": [{ "summary": "Western Express Hwy", "steps": [{ "name": "Andheri Kurla Rd", "distance": 450, "maneuver": { "type": "depart", "modifier": "right" } }] }]
+                },
+                {
+                  "distance": 1820.0,
+                  "duration": 1320.0,
+                  "geometry": { "type": "LineString", "coordinates": [[72.8697, 19.1136], [72.8710, 19.1200], [72.8790, 19.1190]] },
+                  "legs": [{ "summary": "JVLR Main Road", "steps": [{ "name": "JVLR", "distance": 900, "maneuver": { "type": "turn", "modifier": "left" } }] }]
+                }
+              ]
+            }
+        """.trimIndent()
+        val routes = RealMapEngine.parseOsrmRoutesJson(
+            json = sampleOsrm,
+            destinationName = "Central Metro Station",
+            heatPoints = emptyList(),
+            nearbyPlaces = emptyList()
+        )
+        assertEquals(2, routes.size)
         routes.forEach { route ->
             assertTrue("Safety score must be 0..100", route.safetyScore in 0..100)
             assertTrue("ETA must be positive", route.etaMinutes > 0)
-            assertTrue("Route must contain waypoints", route.waypoints.size >= 2)
+            assertTrue("Route must contain real GeoJSON waypoints", route.polyline.size >= 2)
         }
-        // First route should be the safest lit option
-        assertTrue(routes.first().safetyScore >= routes.last().safetyScore)
     }
 
     // =========================================================================

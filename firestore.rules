@@ -146,6 +146,9 @@ service cloud.firestore {
         hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 140 &&
         data.mapX is number && data.mapX >= 0 && data.mapX <= 1 &&
         data.mapY is number && data.mapY >= 0 && data.mapY <= 1 &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('hasRealCoordinates' in data) || data.hasRealCoordinates is bool) &&
         hasNoMarkup(data.description) && data.description.size() >= 3 && data.description.size() <= 600 &&
         data.hasEvidencePhoto is bool &&
         data.status is string && data.status in ['OPEN', 'REVIEWED', 'RESOLVED'] &&
@@ -162,8 +165,48 @@ service cloud.firestore {
         data.radiusKm is int && data.radiusKm >= 1 && data.radiusKm <= 25 &&
         hasNoMarkup(data.skills) && data.skills.size() >= 1 && data.skills.size() <= 160 &&
         data.verificationStatus is string && data.verificationStatus in ['SELF_REGISTERED', 'COMMUNITY_VERIFIED'] &&
+        (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+        (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+        (!('locationSharingEnabled' in data) || data.locationSharingEnabled is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLiveLocationShare(data, expectedOwnerUid) {
+      return data.ownerUid == expectedOwnerUid &&
+        hasNoMarkup(data.ownerName) && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.accuracyMeters is number && data.accuracyMeters >= -1 && data.accuracyMeters <= 50000 &&
+        hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160 &&
+        data.sharedWithEmails is list && data.sharedWithEmails.size() <= 10 &&
+        data.active is bool &&
+        data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAssistanceRequest(data, expectedRequesterUid) {
+      return data.requesterUid == expectedRequesterUid &&
+        hasNoMarkup(data.requesterName) && data.requesterName.size() >= 1 && data.requesterName.size() <= 80 &&
+        isValidId(data.volunteerUid) &&
+        data.volunteerUid != expectedRequesterUid &&
+        hasNoMarkup(data.volunteerName) && data.volunteerName.size() >= 1 && data.volunteerName.size() <= 80 &&
+        hasNoMarkup(data.message) && data.message.size() >= 3 && data.message.size() <= 300 &&
+        hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.status is string && data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'RESOLVED', 'CANCELLED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserNotification(data) {
+      return hasNoMarkup(data.title) && data.title.size() >= 1 && data.title.size() <= 120 &&
+        hasNoMarkup(data.body) && data.body.size() >= 1 && data.body.size() <= 500 &&
+        data.category is string && data.category in ['SOS', 'LOCATION_SHARE', 'COMMUNITY', 'SYSTEM', 'SAFETY'] &&
+        data.read is bool &&
+        isValidTimestamp(data.createdAt);
     }
 
     function isValidEmergencyEvent(data, expectedUid, expectedIncidentId) {
@@ -376,9 +419,29 @@ service cloud.firestore {
         // Users cannot delete their daily usage ledger to bypass AI rate limits
         allow delete: if false;
       }
+
+      // 1f. Owner-Private Safety Notification History
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(notificationId) &&
+          incoming().keys().hasAll(['title', 'body', 'category', 'read', 'createdAt']) &&
+          incoming().keys().hasOnly(['title', 'body', 'category', 'read', 'createdAt']) &&
+          isValidUserNotification(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(notificationId) &&
+          isValidUserNotification(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+        allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
     }
 
-    // --- 2. COMMUNITY SAFETY REPORTS (Non-PII, Query-Enforced Visibility) ---
+    // --- 2. COMMUNITY SAFETY REPORTS (Non-PII, Geo-Tagged for Crime/Safety Heatmap) ---
     match /community_reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) &&
         (resource == null || existing().visibility == 'COMMUNITY' || existing().authorUid == request.auth.uid);
@@ -394,8 +457,9 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'authorUid', 'visibility', 'anonymous', 'reporterLabel', 'category',
-          'severity', 'locationLabel', 'mapX', 'mapY', 'description',
-          'hasEvidencePhoto', 'status', 'createdAt', 'updatedAt'
+          'severity', 'locationLabel', 'mapX', 'mapY', 'latitude', 'longitude',
+          'hasRealCoordinates', 'description', 'hasEvidencePhoto', 'status',
+          'createdAt', 'updatedAt'
         ]) &&
         incoming().status == 'OPEN' &&
         isValidCommunityReport(incoming(), request.auth.uid);
@@ -412,7 +476,7 @@ service cloud.firestore {
       allow delete: if hasVerifiedIdentity() && isValidId(reportId) && existing().authorUid == request.auth.uid;
     }
 
-    // --- 3. COMMUNITY VOLUNTEERS (Non-PII, Self-Managed Helper Profile) ---
+    // --- 3. COMMUNITY VOLUNTEERS (Non-PII, Opt-In Helper Profile) ---
     match /volunteers/{volunteerId} {
       allow get: if isSignedIn() && isValidId(volunteerId) &&
         (existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid);
@@ -427,7 +491,8 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'userId', 'visibility', 'displayName', 'areaLabel', 'available',
-          'radiusKm', 'skills', 'verificationStatus', 'createdAt', 'updatedAt'
+          'radiusKm', 'skills', 'verificationStatus', 'latitude', 'longitude',
+          'locationSharingEnabled', 'createdAt', 'updatedAt'
         ]) &&
         incoming().verificationStatus == 'SELF_REGISTERED' &&
         isValidVolunteer(incoming(), volunteerId);
@@ -439,7 +504,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().verificationStatus == existing().verificationStatus &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'areaLabel', 'available', 'radiusKm', 'skills', 'updatedAt'
+          'displayName', 'areaLabel', 'available', 'radiusKm', 'skills',
+          'latitude', 'longitude', 'locationSharingEnabled', 'updatedAt'
         ]);
 
       allow delete: if isOwner(volunteerId) && isValidId(volunteerId);
@@ -503,6 +569,83 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['forwardedAt', 'relayStatus', 'hopCount']);
 
       allow delete: if hasVerifiedIdentity() && isValidId(relayLogId) && existing().relayUserId == request.auth.uid;
+    }
+
+    // --- 6. LIVE LOCATION SHARES (Owner + Explicitly Authorized Recipient Emails Only) ---
+    match /location_shares/{shareId} {
+      allow get: if isSignedIn() && isValidId(shareId) && (
+        existing().ownerUid == request.auth.uid ||
+        (request.auth.token.email != null &&
+         existing().active == true &&
+         request.auth.token.email in existing().sharedWithEmails)
+      );
+
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        (request.auth.token.email != null &&
+         existing().active == true &&
+         request.auth.token.email in existing().sharedWithEmails)
+      );
+
+      allow create: if isOwner(shareId) &&
+        isValidId(shareId) &&
+        incoming().keys().hasAll([
+          'ownerUid', 'ownerName', 'latitude', 'longitude', 'accuracyMeters',
+          'locationLabel', 'sharedWithEmails', 'active', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerUid', 'ownerName', 'latitude', 'longitude', 'accuracyMeters',
+          'locationLabel', 'sharedWithEmails', 'active', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidLiveLocationShare(incoming(), shareId);
+
+      allow update: if isOwner(shareId) &&
+        isValidId(shareId) &&
+        isValidLiveLocationShare(incoming(), shareId) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName', 'latitude', 'longitude', 'accuracyMeters',
+          'locationLabel', 'sharedWithEmails', 'active', 'expiresAtMs', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(shareId) && isValidId(shareId);
+    }
+
+    // --- 7. COMMUNITY ASSISTANCE REQUESTS (Requester <-> Opted-In Volunteer Only) ---
+    match /assistance_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (existing().requesterUid == request.auth.uid || existing().volunteerUid == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+        (existing().requesterUid == request.auth.uid || existing().volunteerUid == request.auth.uid);
+
+      allow create: if hasVerifiedIdentity() &&
+        isValidId(requestId) &&
+        incoming().keys().hasAll([
+          'requesterUid', 'requesterName', 'volunteerUid', 'volunteerName',
+          'message', 'locationLabel', 'latitude', 'longitude', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'requesterUid', 'requesterName', 'volunteerUid', 'volunteerName',
+          'message', 'locationLabel', 'latitude', 'longitude', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().status == 'PENDING' &&
+        isValidAssistanceRequest(incoming(), request.auth.uid);
+
+      allow update: if hasVerifiedIdentity() &&
+        isValidId(requestId) &&
+        existing().status in ['PENDING', 'ACCEPTED'] &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().volunteerUid == existing().volunteerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        isValidTimestamp(incoming().updatedAt) && (
+          (request.auth.uid == existing().volunteerUid && incoming().status in ['ACCEPTED', 'DECLINED', 'RESOLVED']) ||
+          (request.auth.uid == existing().requesterUid && incoming().status in ['CANCELLED', 'RESOLVED'])
+        );
+
+      allow delete: if hasVerifiedIdentity() && isValidId(requestId) && existing().requesterUid == request.auth.uid;
     }
   }
 }

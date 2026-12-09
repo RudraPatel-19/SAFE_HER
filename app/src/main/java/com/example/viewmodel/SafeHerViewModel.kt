@@ -30,9 +30,12 @@ import com.example.core.SecurityInputValidator
 import com.example.core.ThrottleDecision
 import com.example.core.ValidationResult
 import com.example.core.VoiceAndTtsAssistant
+import com.example.data.cloud.CommunityAssistanceRequest
 import com.example.data.cloud.CommunityReport
+import com.example.data.cloud.EmergencyEventRecord
 import com.example.data.cloud.EvidenceMetadata
 import com.example.data.cloud.GuardianBatchOp
+import com.example.data.cloud.LiveLocationShare
 import com.example.data.cloud.OfflineEvidenceBatchItem
 import com.example.data.cloud.OfflineIncidentBatchItem
 import com.example.data.cloud.SafeHerCloudRepository
@@ -41,7 +44,6 @@ import com.example.data.cloud.SosIncident
 import com.example.data.cloud.TrustedGuardian
 import com.example.data.cloud.UserProfile
 import com.example.data.cloud.VolunteerProfile
-import com.example.data.local.IndiaSafetyDirectory
 import com.example.data.local.LocalEvidenceEntity
 import com.example.data.local.LocationBreadcrumbEntity
 import com.example.data.local.OfflineCommunityReportEntity
@@ -51,10 +53,16 @@ import com.example.data.local.SafeHerDatabase
 import com.example.data.local.SafetyAlertEntity
 import com.example.data.local.SecurityPreferences
 import com.example.data.local.SecurityPrefsStore
-import com.example.data.local.VectorRouteOption
 import com.example.features.maps.ActiveDownloadProgress
+import com.example.features.maps.CrimeHeatPoint
 import com.example.features.maps.OfflineMapCandidate
 import com.example.features.maps.OfflineMapManager
+import com.example.features.maps.RealGeoPoint
+import com.example.features.maps.RealMapDataService
+import com.example.features.maps.RealMapEngine
+import com.example.features.maps.RealPlaceItem
+import com.example.features.maps.RealRouteResult
+import com.example.features.maps.RealSearchResult
 import com.example.features.maps.StorageStats
 import com.example.features.sos.duress.EmergencyBackgroundService
 import com.example.features.sos.duress.PersistedEmergencySession
@@ -120,10 +128,10 @@ data class ActiveJourneyUiState(
     val active: Boolean = false,
     val paused: Boolean = false,
     val journeyId: String? = null,
-    val originLabel: String = "Sector 7, Gandhinagar",
-    val destinationLabel: String = "Infocity Metro Station",
-    val selectedRoute: VectorRouteOption = IndiaSafetyDirectory.buildRoutesForDestination("Infocity Metro Station").first(),
-    val etaRemainingMin: Int = 18,
+    val originLabel: String = "Location unavailable",
+    val destinationLabel: String = "",
+    val selectedRoute: RealRouteResult? = null,
+    val etaRemainingMin: Int = 0,
     val checkInCountdownSec: Int = 120,
     val checkInDue: Boolean = false,
     val missedCheckIns: Int = 0,
@@ -132,7 +140,7 @@ data class ActiveJourneyUiState(
     val longStopDetected: Boolean = false,
     val sharedWithGuardians: Boolean = true,
     val autoSosEnabled: Boolean = true,
-    val progressFraction: Float = 0.08f,
+    val progressFraction: Float = 0.0f,
     val currentStepIndex: Int = 0,
     val startedAtMillis: Long = 0L
 )
@@ -182,6 +190,12 @@ class SafeHerViewModel(
     private val voiceAssistant = VoiceAndTtsAssistant(appContext)
     private val dualPinManager = DualPinManager()
     private val offlineMapManager = OfflineMapManager(appContext, dao)
+    private val realMapService = RealMapDataService(appContext)
+    private var lastPlacesQueryLat = 0.0
+    private var lastPlacesQueryLng = 0.0
+    private var lastReverseGeoLat = 0.0
+    private var lastReverseGeoLng = 0.0
+    private var lastLiveSharePushMs = 0L
 
     private val isCloudSignedIn: Boolean
         get() = currentUserId != "local_offline_user" && Firebase.auth.currentUser?.uid == currentUserId
@@ -240,6 +254,35 @@ class SafeHerViewModel(
     val meshState: StateFlow<MeshEngineState> = meshController.state
     val aiCircuitHealth: StateFlow<CircuitHealthSnapshot> = aiEngine.circuitHealth
     val cloudCircuitHealth: StateFlow<CircuitHealthSnapshot> = cloudRepo.circuitHealth
+
+    // Real GIS / Places / Routing StateFlows (zero static/predefined locations)
+    private val _nearbyPlaces = MutableStateFlow<List<RealPlaceItem>>(emptyList())
+    val nearbyPlaces: StateFlow<List<RealPlaceItem>> = _nearbyPlaces.asStateFlow()
+    private val _placesLoading = MutableStateFlow(false)
+    val placesLoading: StateFlow<Boolean> = _placesLoading.asStateFlow()
+    private val _placesError = MutableStateFlow<String?>(null)
+    val placesError: StateFlow<String?> = _placesError.asStateFlow()
+
+    private val _mapSearchResults = MutableStateFlow<List<RealSearchResult>>(emptyList())
+    val mapSearchResults: StateFlow<List<RealSearchResult>> = _mapSearchResults.asStateFlow()
+    private val _mapSearchLoading = MutableStateFlow(false)
+    val mapSearchLoading: StateFlow<Boolean> = _mapSearchLoading.asStateFlow()
+    private val _mapSearchError = MutableStateFlow<String?>(null)
+    val mapSearchError: StateFlow<String?> = _mapSearchError.asStateFlow()
+
+    private val _calculatedRoutes = MutableStateFlow<List<RealRouteResult>>(emptyList())
+    val calculatedRoutes: StateFlow<List<RealRouteResult>> = _calculatedRoutes.asStateFlow()
+    private val _selectedMapRoute = MutableStateFlow<RealRouteResult?>(null)
+    val selectedMapRoute: StateFlow<RealRouteResult?> = _selectedMapRoute.asStateFlow()
+    private val _routeLoading = MutableStateFlow(false)
+    val routeLoading: StateFlow<Boolean> = _routeLoading.asStateFlow()
+    private val _routeError = MutableStateFlow<String?>(null)
+    val routeError: StateFlow<String?> = _routeError.asStateFlow()
+
+    private val _selectedDestination = MutableStateFlow<RealGeoPoint?>(null)
+    val selectedDestination: StateFlow<RealGeoPoint?> = _selectedDestination.asStateFlow()
+    private val _selectedDestinationLabel = MutableStateFlow("")
+    val selectedDestinationLabel: StateFlow<String> = _selectedDestinationLabel.asStateFlow()
 
     // Optimistic UI overlays merged on top of live Firestore streams with instant rollback on failure
     private val _optimisticProfile = MutableStateFlow(OptimisticProfileOverlay())
@@ -363,6 +406,54 @@ class SafeHerViewModel(
     ) { server, overlay -> overlay.merge(server) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val myEmergencyEvents: StateFlow<List<EmergencyEventRecord>> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeMyEmergencyEvents().safeCloudFlow("Failed to sync emergency events")
+        } else {
+            flowOf(emptyList())
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val crimeHeatmapPoints: StateFlow<List<CrimeHeatPoint>> = combine(
+        communityReports,
+        myEmergencyEvents
+    ) { reports, events ->
+        RealMapEngine.computeCrimeHeatmapPoints(reports, events)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myLocationShare: StateFlow<LiveLocationShare?> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeMyLocationShare().safeCloudFlow("Failed to sync live location share")
+        } else {
+            flowOf(null)
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val incomingLocationShares: StateFlow<List<LiveLocationShare>> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeSharedWithMeLocations().safeCloudFlow("Failed to sync incoming location shares")
+        } else {
+            flowOf(emptyList())
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val assistanceRequests: StateFlow<List<CommunityAssistanceRequest>> = combine(
+        if (isCloudSignedIn) {
+            cloudRepo.observeOutgoingAssistanceRequests().safeCloudFlow("Failed to sync outgoing assistance requests")
+        } else {
+            flowOf(emptyList())
+        },
+        if (isCloudSignedIn) {
+            cloudRepo.observeIncomingAssistanceRequests().safeCloudFlow("Failed to sync incoming assistance requests")
+        } else {
+            flowOf(emptyList())
+        }
+    ) { outgoing, incoming ->
+        (outgoing + incoming)
+            .distinctBy { it.id }
+            .sortedByDescending { it.createdAt?.seconds ?: 0L }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private var sosTimerJob: Job? = null
     private var journeyTimerJob: Job? = null
 
@@ -435,13 +526,18 @@ class SafeHerViewModel(
         viewModelScope.launch {
             val prefs = prefsStore.prefsFlow.first()
 
-            // 1. Load local offline state & start hardware monitoring immediately (zero network blocking)
+            // 1. Load local offline state & start real continuous GPS + hardware monitoring
             val lastLoc = dao.getLastKnownLocation()
             hardwareMonitor.refreshLocation(
                 fallbackLat = lastLoc?.latitude,
                 fallbackLng = lastLoc?.longitude,
                 fallbackLabel = lastLoc?.locationLabel
             )
+            startContinuousRealGpsTracking()
+            val initialHw = hardwareMonitor.status.value
+            if (initialHw.locationAvailable && RealMapEngine.isUsableRealCoordinate(initialHw.latitude, initialHw.longitude)) {
+                handleRealGpsUpdate(initialHw.latitude, initialHw.longitude, initialHw.locationAccuracyMeters)
+            }
 
             // Sync BLE relay opt-in preference with native controller
             meshController.setRelayOptIn(prefs.bleRelayOptIn)
@@ -1562,23 +1658,183 @@ class SafeHerViewModel(
         }
     }
 
-    // --- MODULE 6 & 7: SAFE ROUTE NAVIGATOR & SAFE JOURNEY ---
-    fun selectRouteAndDestination(destination: String, route: VectorRouteOption) {
-        _activeJourney.update {
-            it.copy(
-                destinationLabel = destination,
-                selectedRoute = route,
-                etaRemainingMin = route.etaMinutes
+    // --- MODULE 6 & 7: REAL LIVE MAP, CRIME HEATMAP, PLACES, OSRM ROUTING & SAFE JOURNEY ---
+    fun startContinuousRealGpsTracking() {
+        hardwareMonitor.startLocationUpdates { lat, lng, accuracy ->
+            viewModelScope.launch {
+                handleRealGpsUpdate(lat, lng, accuracy)
+            }
+        }
+    }
+
+    private suspend fun handleRealGpsUpdate(lat: Double, lng: Double, accuracy: Float) {
+        if (!RealMapEngine.isUsableRealCoordinate(lat, lng)) return
+
+        // Reverse-geocode street address when moved > 120m or first fix
+        val movedGeo = RealMapEngine.haversineMeters(lastReverseGeoLat, lastReverseGeoLng, lat, lng)
+        if (lastReverseGeoLat == 0.0 || movedGeo > 120.0) {
+            lastReverseGeoLat = lat
+            lastReverseGeoLng = lng
+            val resolved = realMapService.reverseGeocode(lat, lng)
+            if (!resolved.isNullOrBlank()) {
+                hardwareMonitor.updateResolvedAddress(resolved)
+            }
+        }
+
+        // Refresh real nearby emergency facilities when moved > 400m or not yet loaded
+        val movedPlaces = RealMapEngine.haversineMeters(lastPlacesQueryLat, lastPlacesQueryLng, lat, lng)
+        if (_nearbyPlaces.value.isEmpty() || movedPlaces > 400.0) {
+            loadNearbyEmergencyPlaces(lat, lng)
+        }
+
+        // Stream live coordinate update to active Firestore location_shares if enabled
+        val activeShare = myLocationShare.value
+        val now = System.currentTimeMillis()
+        if (isCloudSignedIn &&
+            activeShare != null &&
+            activeShare.active &&
+            (activeShare.expiresAtMs == 0L || activeShare.expiresAtMs > now) &&
+            now - lastLiveSharePushMs >= 10_000L
+        ) {
+            lastLiveSharePushMs = now
+            cloudRepo.startOrUpdateLiveLocationShare(
+                ownerName = userProfile.value?.fullName?.ifBlank { activeShare.ownerName } ?: activeShare.ownerName,
+                latitude = lat,
+                longitude = lng,
+                accuracyMeters = accuracy,
+                locationLabel = hardwareMonitor.status.value.locationLabel,
+                sharedWithEmails = activeShare.sharedWithEmails,
+                expiresAtMs = activeShare.expiresAtMs,
+                active = true
             )
         }
     }
 
-    fun startSafeJourney(
+    fun loadNearbyEmergencyPlaces(lat: Double? = null, lng: Double? = null) {
+        val hw = hardwareMonitor.status.value
+        val targetLat = lat ?: hw.latitude
+        val targetLng = lng ?: hw.longitude
+        if (!RealMapEngine.isUsableRealCoordinate(targetLat, targetLng)) {
+            _placesError.value = "Waiting for valid GPS coordinates to find nearby emergency places."
+            return
+        }
+        viewModelScope.launch {
+            _placesLoading.value = true
+            _placesError.value = null
+            lastPlacesQueryLat = targetLat
+            lastPlacesQueryLng = targetLng
+            realMapService.fetchNearbyEmergencyPlaces(targetLat, targetLng, radiusMeters = 5000)
+                .onSuccess { list ->
+                    _nearbyPlaces.value = list
+                    _placesLoading.value = false
+                }
+                .onFailure { err ->
+                    _placesLoading.value = false
+                    _placesError.value = err.message ?: "Unable to fetch nearby emergency services."
+                }
+        }
+    }
+
+    fun searchMapArea(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) {
+            _mapSearchResults.value = emptyList()
+            _mapSearchError.value = null
+            return
+        }
+        viewModelScope.launch {
+            _mapSearchLoading.value = true
+            _mapSearchError.value = null
+            val hw = hardwareMonitor.status.value
+            val biasLat = if (hw.locationAvailable) hw.latitude else null
+            val biasLng = if (hw.locationAvailable) hw.longitude else null
+            realMapService.searchPlaces(clean, biasLat, biasLng)
+                .onSuccess { results ->
+                    _mapSearchResults.value = results
+                    _mapSearchLoading.value = false
+                }
+                .onFailure { err ->
+                    _mapSearchResults.value = emptyList()
+                    _mapSearchLoading.value = false
+                    _mapSearchError.value = err.message ?: "Search failed."
+                }
+        }
+    }
+
+    fun clearMapSearch() {
+        _mapSearchResults.value = emptyList()
+        _mapSearchError.value = null
+    }
+
+    fun selectMapSearchResult(result: RealSearchResult) {
+        _selectedDestination.value = RealGeoPoint(result.latitude, result.longitude)
+        _selectedDestinationLabel.value = result.shortName
+        _mapSearchResults.value = emptyList()
+        _mapSearchError.value = null
+    }
+
+    fun calculateRealRouteTo(destLat: Double, destLng: Double, destName: String) {
+        val hw = hardwareMonitor.status.value
+        _selectedDestination.value = RealGeoPoint(destLat, destLng)
+        _selectedDestinationLabel.value = destName
+        if (!hw.locationAvailable || !RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            _routeError.value = "Enable GPS location to calculate a real route from your position."
+            return
+        }
+        viewModelScope.launch {
+            _routeLoading.value = true
+            _routeError.value = null
+            realMapService.calculateRoutes(
+                originLat = hw.latitude,
+                originLng = hw.longitude,
+                destLat = destLat,
+                destLng = destLng,
+                destinationName = destName,
+                reports = communityReports.value,
+                activeEvents = myEmergencyEvents.value,
+                nearbyPlaces = _nearbyPlaces.value
+            ).onSuccess { routes ->
+                _calculatedRoutes.value = routes
+                _selectedMapRoute.value = routes.firstOrNull()
+                _routeLoading.value = false
+                routes.firstOrNull()?.let { best ->
+                    _activeJourney.update {
+                        it.copy(
+                            originLabel = hw.locationLabel,
+                            destinationLabel = destName,
+                            selectedRoute = best,
+                            etaRemainingMin = best.etaMinutes
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _routeLoading.value = false
+                _routeError.value = err.message ?: "Could not calculate live route."
+            }
+        }
+    }
+
+    fun selectRealRouteOption(route: RealRouteResult) {
+        _selectedMapRoute.value = route
+        _activeJourney.update {
+            it.copy(selectedRoute = route, etaRemainingMin = route.etaMinutes)
+        }
+    }
+
+    fun clearCalculatedRoute() {
+        _calculatedRoutes.value = emptyList()
+        _selectedMapRoute.value = null
+        _routeError.value = null
+        _selectedDestination.value = null
+        _selectedDestinationLabel.value = ""
+    }
+
+    fun startSafeJourneyFromRealRoute(
+        route: RealRouteResult,
         destination: String,
-        route: VectorRouteOption,
-        checkInMinutes: Int,
-        sharedWithGuardians: Boolean,
-        autoSosEnabled: Boolean
+        checkInMinutes: Int = 5,
+        sharedWithGuardians: Boolean = true,
+        autoSosEnabled: Boolean = true
     ) {
         val destCheck = SecurityInputValidator.validateFreeText(
             raw = destination,
@@ -1588,7 +1844,7 @@ class SafeHerViewModel(
             context = "safe_journey"
         )
         if (destCheck is ValidationResult.Invalid) {
-            showMessage("Please enter a valid destination before starting your journey.")
+            showMessage("Please select a valid destination before starting your journey.")
             return
         }
         val cleanDestination = (destCheck as ValidationResult.Valid).sanitizedValue
@@ -1631,15 +1887,15 @@ class SafeHerViewModel(
                 startedAtMillis = System.currentTimeMillis()
             )
 
-            val firstStep = route.turnByTurnSteps.firstOrNull().orEmpty()
+            val firstStep = route.steps.firstOrNull().orEmpty()
             if (firstStep.isNotBlank()) {
-                voiceAssistant.speak("Safe journey started to $destination. $firstStep", securityPrefs.value.language)
+                voiceAssistant.speak("Safe journey started to $cleanDestination. $firstStep", securityPrefs.value.language)
             }
 
             logAlert(
                 category = "JOURNEY",
                 title = "Safe Journey Started",
-                message = "Tracking route to $destination (${route.titleEn}, ETA ${route.etaMinutes} min).",
+                message = "Tracking real route to $cleanDestination (${route.distanceKm} km, ETA ${route.etaMinutes} min).",
                 severity = "INFO"
             )
 
@@ -1650,15 +1906,13 @@ class SafeHerViewModel(
                     val cur = _activeJourney.value
                     if (cur.paused) continue
                     val nextCountdown = (cur.checkInCountdownSec - 1).coerceAtLeast(0)
-                    val nextProgress = (cur.progressFraction + 0.008f).coerceAtMost(0.95f)
                     if (nextCountdown == 0 && !cur.checkInDue) {
                         val missed = cur.missedCheckIns + 1
                         _activeJourney.update {
                             it.copy(
                                 checkInCountdownSec = 0,
                                 checkInDue = true,
-                                missedCheckIns = missed,
-                                progressFraction = nextProgress
+                                missedCheckIns = missed
                             )
                         }
                         logAlert(
@@ -1671,80 +1925,10 @@ class SafeHerViewModel(
                             triggerSos(triggerType = "JOURNEY_ESCALATION", silentMode = false)
                         }
                     } else {
-                        _activeJourney.update {
-                            it.copy(
-                                checkInCountdownSec = nextCountdown,
-                                progressFraction = nextProgress
-                            )
-                        }
+                        _activeJourney.update { it.copy(checkInCountdownSec = nextCountdown) }
                     }
                 }
             }
-        }
-    }
-
-    fun togglePauseJourney() {
-        val cur = _activeJourney.value
-        if (!cur.active) return
-        val nextPaused = !cur.paused
-        _activeJourney.update { it.copy(paused = nextPaused) }
-        showMessage(if (nextPaused) "Journey paused. Tap Resume when moving." else "Journey resumed.")
-    }
-
-    fun advanceTurnStep() {
-        val cur = _activeJourney.value
-        val steps = cur.selectedRoute.turnByTurnSteps
-        if (steps.isEmpty()) return
-        val nextIdx = (cur.currentStepIndex + 1).coerceAtMost(steps.lastIndex)
-        _activeJourney.update { it.copy(currentStepIndex = nextIdx) }
-        voiceAssistant.speak(steps[nextIdx], securityPrefs.value.language)
-    }
-
-    fun recalculateSafestRoute() {
-        val cur = _activeJourney.value
-        val best = IndiaSafetyDirectory.buildRoutesForDestination(
-            destination = cur.destinationLabel,
-            locale = securityPrefs.value.language
-        ).first()
-        _activeJourney.update {
-            it.copy(
-                selectedRoute = best,
-                etaRemainingMin = best.etaMinutes,
-                routeDeviated = false,
-                longStopDetected = false,
-                currentStepIndex = 0
-            )
-        }
-        val msg = "Route recalculated to ${best.titleEn} (Safety Score ${best.safetyScore}/100)."
-        voiceAssistant.speak(msg, securityPrefs.value.language)
-        showMessage(msg)
-    }
-
-    fun triggerLongStopWarning() {
-        val cur = _activeJourney.value
-        if (!cur.active) return
-        viewModelScope.launch {
-            _activeJourney.update { it.copy(longStopDetected = true) }
-            logAlert(
-                category = "LONG_STOP",
-                title = "Long-Stop Detection Alert",
-                message = "Stationary for over 5 minutes along ${cur.selectedRoute.titleEn}. Please confirm you are safe.",
-                severity = "WARNING"
-            )
-            voiceAssistant.speak("Long stop detected. Please confirm you are safe.", securityPrefs.value.language)
-            showMessage("Long-stop warning sent to safety feed.")
-        }
-    }
-
-    fun submitJourneyFeedback(rating: Int, note: String) {
-        viewModelScope.launch {
-            logAlert(
-                category = "JOURNEY",
-                title = "Journey Safety Feedback Saved ($rating/5)",
-                message = note.trim().ifBlank { "Thank you for helping improve AI route safety scores." },
-                severity = "SUCCESS"
-            )
-            showMessage("Thanks! Route safety rating ($rating/5) recorded.")
         }
     }
 
@@ -1757,64 +1941,7 @@ class SafeHerViewModel(
                 delayedWarning = false
             )
         }
-        showMessage("Check-in confirmed! Guardians updated.")
-    }
-
-    fun simulateRouteDeviationOrDelay(deviated: Boolean) {
-        val cur = _activeJourney.value
-        if (!cur.active) return
-        viewModelScope.launch {
-            _activeJourney.update {
-                it.copy(
-                    routeDeviated = deviated,
-                    delayedWarning = !deviated
-                )
-            }
-            if (isCloudSignedIn) {
-                cur.journeyId?.let { id ->
-                    cloudRepo.updateJourney(
-                        journeyId = id,
-                        status = if (deviated) "DEVIATED" else "DELAYED",
-                        missedCheckIns = cur.missedCheckIns.toLong()
-                    )
-                }
-            }
-            logAlert(
-                category = "DEVIATION",
-                title = if (deviated) "Unexpected Route Deviation Alert" else "Delayed Arrival Notification",
-                message = if (deviated) {
-                    "Movement diverged from ${cur.selectedRoute.titleEn}. Tap Emergency Reroute to navigate to the nearest Police Station."
-                } else {
-                    "ETA delayed on route to ${cur.destinationLabel}. Logged in SafeHer (share SMS/link manually to notify contacts)."
-                },
-                severity = "WARNING"
-            )
-        }
-    }
-
-    fun emergencyRerouteToSafeHaven() {
-        val nearestPolice = IndiaSafetyDirectory.nearbySafePlaces.first()
-        val safeRoute = VectorRouteOption(
-            id = "route_emergency_haven",
-            routeType = "SAFEST_LIT",
-            titleEn = "Emergency Reroute -> ${nearestPolice.name}",
-            titleHi = "आपातकालीन सुरक्षित मार्ग -> ${nearestPolice.name}",
-            etaMinutes = 4,
-            distanceKm = 0.6,
-            safetyScore = 99,
-            lightingLabel = "Direct to 24x7 Police Desk",
-            hotspotWarnings = 0,
-            waypoints = listOf(0.45f to 0.58f, 0.36f to 0.44f, nearestPolice.mapX to nearestPolice.mapY)
-        )
-        _activeJourney.update {
-            it.copy(
-                destinationLabel = nearestPolice.name,
-                selectedRoute = safeRoute,
-                etaRemainingMin = 4,
-                routeDeviated = false
-            )
-        }
-        showMessage("Rerouted to ${nearestPolice.name} (${nearestPolice.distanceLabel})")
+        showMessage("Check-in confirmed!")
     }
 
     fun completeSafeJourneyArrived() {
@@ -1831,10 +1958,10 @@ class SafeHerViewModel(
             logAlert(
                 category = "JOURNEY",
                 title = "Safe Arrival Confirmed",
-                message = "Arrived safely at ${cur.destinationLabel}. Journey marked completed in SafeHer.",
+                message = "Arrived safely at ${cur.destinationLabel}. Journey marked completed.",
                 severity = "SUCCESS"
             )
-            showMessage("Safe arrival logged. Share status manually if you wish to notify contacts.")
+            showMessage("Safe arrival logged.")
         }
     }
 
@@ -2228,6 +2355,7 @@ class SafeHerViewModel(
             _optimisticReports.update { it.addOptimistic(opId, optimisticReport) }
 
             val hw = hardwareStatus.value
+            val hasCoords = hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)
             val cleanReporterLabel = if (anonymous) {
                 "Anonymous Member"
             } else {
@@ -2244,8 +2372,8 @@ class SafeHerViewModel(
                         category = safeCategory,
                         severity = safeSeverity,
                         locationLabel = cleanLocLabel,
-                        latitude = hw.latitude,
-                        longitude = hw.longitude,
+                        latitude = if (hasCoords) hw.latitude else 0.0,
+                        longitude = if (hasCoords) hw.longitude else 0.0,
                         mapX = mapX.coerceIn(0.0, 1.0),
                         mapY = mapY.coerceIn(0.0, 1.0),
                         description = cleanDesc,
@@ -2276,23 +2404,23 @@ class SafeHerViewModel(
                 mapX = mapX,
                 mapY = mapY,
                 description = cleanDesc,
-                hasEvidencePhoto = hasEvidencePhoto
+                hasEvidencePhoto = hasEvidencePhoto,
+                latitude = if (hasCoords) hw.latitude else 0.0,
+                longitude = if (hasCoords) hw.longitude else 0.0,
+                hasRealCoordinates = hasCoords
             ).onSuccess { serverId ->
                 _optimisticReports.update { it.confirmAdd(opId, serverId) }
-                // Invalidate cached regional AI briefings & route scores on new community report
                 RenderedFragmentCache.shared.invalidateFragment(RenderedFragmentCache.FRAGMENT_AI_REGIONAL_BRIEF)
-                RenderedFragmentCache.shared.invalidateFragment(RenderedFragmentCache.FRAGMENT_VECTOR_ROUTES)
                 logAlert(
                     category = "COMMUNITY",
                     title = "Safety Report Published",
-                    message = "Marked $cleanLocLabel ($safeCategory) on the Community Safety Map.",
+                    message = "Marked $cleanLocLabel ($safeCategory) on the Community Crime Heatmap.",
                     severity = "INFO"
                 )
                 showMessage("Community report submitted.")
                 delay(450L)
                 _optimisticReports.update { it.clearOperation(opId) }
             }.onFailure { err ->
-                // Preserve user report in local Room queue for automatic WorkManager retry
                 val localReportId = "OFFREP-${UUID.randomUUID().toString().take(8).uppercase()}"
                 dao.upsertOfflineCommunityReport(
                     OfflineCommunityReportEntity(
@@ -2302,8 +2430,8 @@ class SafeHerViewModel(
                         category = safeCategory,
                         severity = safeSeverity,
                         locationLabel = cleanLocLabel,
-                        latitude = hw.latitude,
-                        longitude = hw.longitude,
+                        latitude = if (hasCoords) hw.latitude else 0.0,
+                        longitude = if (hasCoords) hw.longitude else 0.0,
                         mapX = mapX.coerceIn(0.0, 1.0),
                         mapY = mapY.coerceIn(0.0, 1.0),
                         description = cleanDesc,
@@ -2319,27 +2447,225 @@ class SafeHerViewModel(
         }
     }
 
+    fun submitGeoIncidentReport(
+        category: String,
+        severity: String,
+        locationLabel: String,
+        description: String,
+        anonymous: Boolean,
+        latitude: Double,
+        longitude: Double
+    ) {
+        val descCheck = SecurityInputValidator.validateFreeText(description, "description", 3, 600, "geo_report")
+        if (descCheck is ValidationResult.Invalid) {
+            showMessage(descCheck.publicMessage)
+            return
+        }
+        if (!RealMapEngine.isUsableRealCoordinate(latitude, longitude)) {
+            showMessage("Valid map coordinates are required to place an incident on the crime heatmap.")
+            return
+        }
+        val cleanDesc = (descCheck as ValidationResult.Valid).sanitizedValue
+        val cleanLoc = SecurityInputValidator.stripHtmlTags(locationLabel).trim().ifBlank {
+            String.format(Locale.US, "Pin %.5f, %.5f", latitude, longitude)
+        }.take(140)
+        val safeCategory = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category)
+        val safeSeverity = SafeHerDomainRules.normalizeSeverity(severity)
+        val reporter = userProfile.value?.fullName ?: "SafeHer Member"
+
+        viewModelScope.launch {
+            if (!isCloudSignedIn || !hardwareStatus.value.online) {
+                val localReportId = "OFFREP-${UUID.randomUUID().toString().take(8).uppercase()}"
+                dao.upsertOfflineCommunityReport(
+                    OfflineCommunityReportEntity(
+                        reportId = localReportId,
+                        anonymous = anonymous,
+                        reporterLabel = if (anonymous) "Anonymous Member" else reporter.take(60),
+                        category = safeCategory,
+                        severity = safeSeverity,
+                        locationLabel = cleanLoc,
+                        latitude = latitude,
+                        longitude = longitude,
+                        mapX = 0.5,
+                        mapY = 0.5,
+                        description = cleanDesc,
+                        hasEvidencePhoto = false,
+                        syncedToCloud = false
+                    )
+                )
+                if (isCloudSignedIn) OfflineSyncScheduler.enqueueWhenConnected(appContext)
+                showMessage("Geo-tagged incident saved offline — will sync & update heatmap when online.")
+                return@launch
+            }
+            cloudRepo.submitCommunityReport(
+                anonymous = anonymous,
+                reporterLabel = reporter,
+                category = safeCategory,
+                severity = safeSeverity,
+                locationLabel = cleanLoc,
+                mapX = 0.5,
+                mapY = 0.5,
+                description = cleanDesc,
+                hasEvidencePhoto = false,
+                latitude = latitude,
+                longitude = longitude,
+                hasRealCoordinates = true
+            ).onSuccess {
+                cloudRepo.recordUserNotification(
+                    title = "Incident Added to Crime Heatmap",
+                    body = "$safeCategory ($safeSeverity) reported at $cleanLoc.",
+                    category = "COMMUNITY"
+                )
+                showMessage("Incident published to live Crime Heatmap!")
+            }.onFailure { err ->
+                showMessage("Could not publish report: ${err.localizedMessage ?: "Permission or network error"}")
+            }
+        }
+    }
+
+    fun resolveOwnCommunityReport(report: CommunityReport) {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in to update cloud reports.")
+            return
+        }
+        viewModelScope.launch {
+            cloudRepo.updateCommunityReport(
+                reportId = report.id,
+                description = report.description,
+                severity = report.severity,
+                status = "RESOLVED"
+            ).onSuccess {
+                showMessage("Report marked resolved and removed from active heatmap.")
+            }.onFailure { err ->
+                showMessage("Unable to update report: ${err.localizedMessage ?: "Error"}")
+            }
+        }
+    }
+
+    fun deleteOwnCommunityReport(reportId: String) {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in to withdraw cloud reports.")
+            return
+        }
+        viewModelScope.launch {
+            cloudRepo.deleteCommunityReport(reportId)
+                .onSuccess { showMessage("Report withdrawn.") }
+                .onFailure { err -> showMessage("Unable to withdraw report: ${err.localizedMessage ?: "Error"}") }
+        }
+    }
+
+    fun startLiveCloudLocationShare(recipientEmails: List<String>, durationMinutes: Long) {
+        val hw = hardwareMonitor.status.value
+        if (!hw.locationAvailable || !RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            showMessage("Live GPS fix is required before starting live location sharing.")
+            return
+        }
+        if (!isCloudSignedIn) {
+            showMessage("Sign in with a cloud account to broadcast real-time Firestore location sharing.")
+            return
+        }
+        val expiresAtMs = System.currentTimeMillis() + (durationMinutes.coerceIn(5L, 720L) * 60_000L)
+        viewModelScope.launch {
+            cloudRepo.startOrUpdateLiveLocationShare(
+                ownerName = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member",
+                latitude = hw.latitude,
+                longitude = hw.longitude,
+                accuracyMeters = hw.locationAccuracyMeters,
+                locationLabel = hw.locationLabel,
+                sharedWithEmails = recipientEmails,
+                expiresAtMs = expiresAtMs,
+                active = true
+            ).onSuccess {
+                lastLiveSharePushMs = System.currentTimeMillis()
+                cloudRepo.recordUserNotification(
+                    title = "Live Location Sharing Started",
+                    body = "Sharing live GPS with ${recipientEmails.size} authorized email(s) for $durationMinutes min.",
+                    category = "LOCATION_SHARE"
+                )
+                showMessage("Live location sharing active for $durationMinutes min.")
+            }.onFailure { err ->
+                showMessage("Could not start live sharing: ${err.localizedMessage ?: "Check connection"}")
+            }
+        }
+    }
+
+    fun stopLiveCloudLocationShare() {
+        viewModelScope.launch {
+            if (!isCloudSignedIn) return@launch
+            cloudRepo.stopLiveLocationShare()
+                .onSuccess { showMessage("Live location sharing stopped.") }
+                .onFailure { err -> showMessage("Unable to stop sharing: ${err.localizedMessage ?: "Error"}") }
+        }
+    }
+
+    fun sendAssistanceRequest(volunteer: VolunteerProfile, message: String) {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in to send community assistance requests.")
+            return
+        }
+        val hw = hardwareMonitor.status.value
+        viewModelScope.launch {
+            cloudRepo.sendAssistanceRequest(
+                requesterName = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member",
+                volunteerUid = volunteer.userId,
+                volunteerName = volunteer.displayName,
+                message = message,
+                locationLabel = hw.locationLabel,
+                latitude = if (hw.locationAvailable) hw.latitude else 0.0,
+                longitude = if (hw.locationAvailable) hw.longitude else 0.0
+            ).onSuccess {
+                cloudRepo.recordUserNotification(
+                    title = "Assistance Request Sent",
+                    body = "Sent request to ${volunteer.displayName}: ${message.take(100)}",
+                    category = "COMMUNITY"
+                )
+                showMessage("Assistance request sent to ${volunteer.displayName}.")
+            }.onFailure { err ->
+                showMessage("Unable to send request: ${err.localizedMessage ?: "Error"}")
+            }
+        }
+    }
+
+    fun respondToAssistanceRequest(requestId: String, newStatus: String) {
+        if (!isCloudSignedIn) return
+        viewModelScope.launch {
+            cloudRepo.respondToAssistanceRequest(requestId, newStatus)
+                .onSuccess { showMessage("Request marked $newStatus.") }
+                .onFailure { err -> showMessage("Could not update request: ${err.localizedMessage ?: "Error"}") }
+        }
+    }
+
     fun confirmCommunityReport(report: CommunityReport) {
         viewModelScope.launch {
             prefsStore.markReportConfirmed(report.id)
             logAlert(
                 category = "COMMUNITY",
                 title = "Report Verified by Community",
-                message = "You confirmed ${report.category} near ${report.locationLabel}. Credibility score increased.",
+                message = "You confirmed ${report.category} near ${report.locationLabel}.",
                 severity = "INFO"
             )
             showMessage("Confirmed report at ${report.locationLabel}.")
         }
     }
 
-    fun registerAsVolunteer(areaLabel: String, radiusKm: Long, skills: String, available: Boolean) {
+    fun registerAsVolunteer(
+        areaLabel: String,
+        radiusKm: Long,
+        skills: String,
+        available: Boolean,
+        shareRealGps: Boolean = false
+    ) {
+        val hw = hardwareMonitor.status.value
         val name = userProfile.value?.fullName?.ifBlank { "SafeHer Helper" } ?: "SafeHer Helper"
-        val cleanArea = areaLabel.trim().ifBlank { "Gandhinagar Sector" }.take(120)
+        val cleanArea = areaLabel.trim().ifBlank {
+            if (hw.locationAvailable && hw.reverseGeocodedAddress.isNotBlank()) hw.reverseGeocodedAddress
+            else "Local Community"
+        }.take(120)
         val cleanSkills = skills.trim().ifBlank { "First Response & Safe Escort" }.take(160)
         val clampedRadius = radiusKm.coerceIn(1L, 25L)
+        val useGps = shareRealGps && hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)
         val opId = "op_vol_${UUID.randomUUID()}"
 
-        // Optimistically update both the public volunteers list and user profile volunteer badge
         _optimisticVolunteers.update {
             it.addUpsert(
                 opId,
@@ -2352,7 +2678,10 @@ class SafeHerViewModel(
                     available = available,
                     radiusKm = clampedRadius,
                     skills = cleanSkills,
-                    verificationStatus = "SELF_REGISTERED"
+                    verificationStatus = "SELF_REGISTERED",
+                    latitude = if (useGps) hw.latitude else 0.0,
+                    longitude = if (useGps) hw.longitude else 0.0,
+                    locationSharingEnabled = useGps
                 )
             )
         }
@@ -2365,14 +2694,16 @@ class SafeHerViewModel(
                 showMessage("Volunteer helper profile saved locally!")
                 return@launch
             }
-            // Commits both volunteer profile & user volunteerMode in a single Firestore WriteBatch
             cloudRepo.upsertVolunteerProfile(
                 displayName = name,
                 areaLabel = cleanArea,
                 available = available,
                 radiusKm = clampedRadius,
                 skills = cleanSkills,
-                alsoUpdateUserVolunteerMode = true
+                alsoUpdateUserVolunteerMode = true,
+                latitude = if (useGps) hw.latitude else 0.0,
+                longitude = if (useGps) hw.longitude else 0.0,
+                locationSharingEnabled = useGps
             ).onSuccess {
                 showMessage("Volunteer helper profile saved!")
                 delay(450L)
@@ -2762,12 +3093,8 @@ class SafeHerViewModel(
                 .removePrefix("take me to ")
                 .trim()
                 .ifBlank { clean }
-            val best = IndiaSafetyDirectory.buildRoutesForDestination(
-                destination = dest,
-                locale = securityPrefs.value.language
-            ).first()
-            selectRouteAndDestination(dest, best)
-            voiceAssistant.speak("Safest route found to $dest. Safety score ${best.safetyScore} out of 100.", securityPrefs.value.language)
+            searchMapArea(dest)
+            voiceAssistant.speak("Searching live map for $dest.", securityPrefs.value.language)
             onNavigateToDestination(dest)
         }
     }

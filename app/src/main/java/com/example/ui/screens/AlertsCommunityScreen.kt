@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.MeshEngineState
 import com.example.core.MeshPeerDevice
+import com.example.data.cloud.CommunityAssistanceRequest
 import com.example.data.cloud.CommunityReport
 import com.example.data.cloud.VolunteerProfile
 import com.example.data.local.OfflineSosPacketEntity
@@ -175,7 +176,14 @@ fun AlertsCommunityScreen(
     offlinePackets: List<OfflineSosPacketEntity> = emptyList(),
     onFlushOfflineQueue: () -> Unit = {},
     onConnectMeshPeer: (MeshPeerDevice) -> Unit = {},
-    onDisconnectMeshPeer: (MeshPeerDevice) -> Unit = {}
+    onDisconnectMeshPeer: (MeshPeerDevice) -> Unit = {},
+    currentUserId: String = "",
+    assistanceRequests: List<CommunityAssistanceRequest> = emptyList(),
+    onSendAssistanceRequest: (VolunteerProfile, String) -> Unit = { _, _ -> },
+    onRespondAssistanceRequest: (String, String) -> Unit = { _, _ -> },
+    onDeleteOwnReport: (String) -> Unit = {},
+    onResolveOwnReport: (CommunityReport) -> Unit = {},
+    onRegisterVolunteerWithLocation: ((String, Long, String, Boolean, Boolean) -> Unit)? = null
 ) {
     // 0 = Alerts, 1 = Mesh & Helpers, 2 = Reporting Hub (New Report / My Reports)
     var activeSection by remember(initialSection) { mutableIntStateOf(initialSection) }
@@ -184,7 +192,7 @@ fun AlertsCommunityScreen(
     var selectedVolunteer by remember { mutableStateOf<VolunteerProfile?>(null) }
     val timeFmt = remember { SimpleDateFormat("dd/MM/yyyy, hh:mm a", Locale.getDefault()) }
 
-    // Reporting Hub state (Image 9)
+    // Reporting Hub state
     var selectedCategory by remember { mutableStateOf(incidentCategories.first()) }
     var reportLocation by remember(prefillPinCoords, currentLocationLabel) {
         mutableStateOf(
@@ -206,10 +214,17 @@ fun AlertsCommunityScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) reportVideoSelected = true }
 
-    // Volunteer form state
-    var volArea by remember { mutableStateOf("Sector 7 & Infocity, Gandhinagar") }
+    // Volunteer form state (never hardcoded to a fake city)
+    var volArea by remember(currentLocationLabel) {
+        val clean = if (currentLocationLabel.contains("unavailable", ignoreCase = true) ||
+            currentLocationLabel.contains("permission", ignoreCase = true) ||
+            currentLocationLabel.contains("Acquiring", ignoreCase = true)
+        ) "" else currentLocationLabel
+        mutableStateOf(clean)
+    }
     var volSkills by remember { mutableStateOf("First Aid, Safe Escort & Offline Mesh Relay") }
     var volAvailable by remember { mutableStateOf(true) }
+    var volShareGps by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -681,10 +696,28 @@ fun AlertsCommunityScreen(
                                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SafeEmerald)
                                 )
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Opt-in: share live GPS pin on Safe Map", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                Switch(
+                                    checked = volShareGps,
+                                    onCheckedChange = { volShareGps = it },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = RoyalViolet)
+                                )
+                            }
                             VioletGradientButton(
                                 text = "Save Volunteer Helper Profile",
                                 icon = Icons.Filled.Groups,
-                                onClick = { onRegisterVolunteer(volArea, 5L, volSkills, volAvailable) },
+                                onClick = {
+                                    if (onRegisterVolunteerWithLocation != null) {
+                                        onRegisterVolunteerWithLocation(volArea, 5L, volSkills, volAvailable, volShareGps)
+                                    } else {
+                                        onRegisterVolunteer(volArea, 5L, volSkills, volAvailable)
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("volunteer_save_button")
@@ -729,6 +762,94 @@ fun AlertsCommunityScreen(
                                         )
                                     }
                                     if (idx < volunteers.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Community Assistance Requests (Incoming & Outgoing)
+                item {
+                    SafeHerCard(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .widthIn(max = 640.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Assistance Requests (${assistanceRequests.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (assistanceRequests.isEmpty()) {
+                                Text(
+                                    text = "Tap any opted-in community helper above to send a real assistance request.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                assistanceRequests.forEachIndexed { idx, req ->
+                                    val isIncoming = req.volunteerUid == currentUserId && currentUserId.isNotBlank()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (isIncoming) "From ${req.requesterName}" else "To ${req.volunteerName}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            StatusPill(
+                                                text = req.status,
+                                                containerColor = when (req.status) {
+                                                    "ACCEPTED", "RESOLVED" -> SafeEmeraldSoft
+                                                    "DECLINED", "CANCELLED" -> SosCrimsonSoft
+                                                    else -> AmberWarnSoft
+                                                },
+                                                contentColor = when (req.status) {
+                                                    "ACCEPTED", "RESOLVED" -> SafeEmerald
+                                                    "DECLINED", "CANCELLED" -> SosCrimson
+                                                    else -> AmberWarn
+                                                }
+                                            )
+                                        }
+                                        Text(req.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Location: ${req.locationLabel}", style = MaterialTheme.typography.labelSmall, color = RoyalViolet)
+                                        if (req.status == "PENDING" || req.status == "ACCEPTED") {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (isIncoming && req.status == "PENDING") {
+                                                    Button(
+                                                        onClick = { onRespondAssistanceRequest(req.id, "ACCEPTED") },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = SafeEmerald),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    ) { Text("Accept") }
+                                                    TextButton(onClick = { onRespondAssistanceRequest(req.id, "DECLINED") }) {
+                                                        Text("Decline", color = SosCrimson)
+                                                    }
+                                                } else if (req.status == "ACCEPTED") {
+                                                    Button(
+                                                        onClick = { onRespondAssistanceRequest(req.id, "RESOLVED") },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    ) { Text("Mark Resolved") }
+                                                } else if (!isIncoming && req.status == "PENDING") {
+                                                    TextButton(onClick = { onRespondAssistanceRequest(req.id, "CANCELLED") }) {
+                                                        Text("Cancel Request", color = SosCrimson)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (idx < assistanceRequests.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                                    }
                                 }
                             }
                         }
@@ -1201,33 +1322,52 @@ fun AlertsCommunityScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     StatusPill(credibilityLabel, credBg, credFg)
-                                    Surface(
-                                        onClick = { if (!userConfirmed) onConfirmReport(rep) },
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = if (userConfirmed) SafeEmeraldSoft else MaterialTheme.colorScheme.surfaceVariant,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (userConfirmed) SafeEmerald.copy(alpha = 0.5f) else RoyalViolet.copy(alpha = 0.45f)
-                                        ),
-                                        modifier = Modifier.testTag("confirm_report_${rep.id}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = if (userConfirmed) Icons.Filled.Verified else Icons.Filled.CheckCircle,
-                                                contentDescription = "Confirm report",
-                                                tint = if (userConfirmed) SafeEmerald else RoyalViolet,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = if (userConfirmed) "Confirmed" else "Verify Report",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (userConfirmed) SafeEmerald else RoyalViolet,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (currentUserId.isNotBlank() && rep.authorUid == currentUserId) {
+                                            if (rep.status != "RESOLVED") {
+                                                TextButton(
+                                                    onClick = { onResolveOwnReport(rep) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Resolve", style = MaterialTheme.typography.labelSmall, color = SafeEmerald)
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { onDeleteOwnReport(rep.id) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Withdraw", style = MaterialTheme.typography.labelSmall, color = SosCrimson)
+                                            }
+                                        } else {
+                                            Surface(
+                                                onClick = { if (!userConfirmed) onConfirmReport(rep) },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (userConfirmed) SafeEmeraldSoft else MaterialTheme.colorScheme.surfaceVariant,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (userConfirmed) SafeEmerald.copy(alpha = 0.5f) else RoyalViolet.copy(alpha = 0.45f)
+                                                ),
+                                                modifier = Modifier.testTag("confirm_report_${rep.id}")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (userConfirmed) Icons.Filled.Verified else Icons.Filled.CheckCircle,
+                                                        contentDescription = "Confirm report",
+                                                        tint = if (userConfirmed) SafeEmerald else RoyalViolet,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Spacer(Modifier.width(5.dp))
+                                                    Text(
+                                                        text = if (userConfirmed) "Confirmed" else "Verify Report",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (userConfirmed) SafeEmerald else RoyalViolet,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1307,6 +1447,8 @@ fun AlertsCommunityScreen(
     }
 
     selectedVolunteer?.let { vol ->
+        var assistanceMsg by remember(vol.id) { mutableStateOf("") }
+        val canRequest = vol.userId.isNotBlank() && vol.userId != currentUserId && vol.available
         AlertDialog(
             onDismissRequest = { selectedVolunteer = null },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -1322,19 +1464,39 @@ fun AlertsCommunityScreen(
                     Text("Coverage Area: ${vol.areaLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("Response Radius: ${vol.radiusKm} km", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Capabilities: ${vol.skills}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        text = "Verified SafeHer community volunteers receive nearby distress alerts and act as offline Bluetooth LE / Wi-Fi Direct relay nodes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (canRequest) {
+                        SafeHerTextField(
+                            value = assistanceMsg,
+                            onValueChange = { if (it.length <= 280) assistanceMsg = it },
+                            label = "Request Assistance Message",
+                            placeholder = "Need escort or safe check-in near..."
+                        )
+                    }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = { selectedVolunteer = null },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet)
-                ) { Text("Done") }
+                if (canRequest) {
+                    Button(
+                        enabled = assistanceMsg.trim().length >= 3,
+                        onClick = {
+                            onSendAssistanceRequest(vol, assistanceMsg.trim())
+                            selectedVolunteer = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet)
+                    ) { Text("Send Request") }
+                } else {
+                    Button(
+                        onClick = { selectedVolunteer = null },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet)
+                    ) { Text("Done") }
+                }
+            },
+            dismissButton = {
+                if (canRequest) {
+                    TextButton(onClick = { selectedVolunteer = null }) { Text("Close") }
+                }
             }
         )
     }

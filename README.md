@@ -8,12 +8,12 @@
 
 ## 2. Main Features
 
-- **Authentication & User Profile:** Firebase Email/Password registration and login, automatic Firestore `users/{uid}` profile creation, session persistence, and optional email verification from Profile.
-- **Emergency SOS & 4-Digit Dual PIN:** 3-second cancelable SOS countdown, honest 4-stage delivery tracking, and device-local PBKDF2-HMAC-SHA256 Normal/Duress PINs (never uploaded to Firebase).
-- **Trusted Emergency Contacts:** Private owner-only guardian management (up to 5 contacts) with phone normalization and duplicate protection.
-- **Live Tracking, Safe Routes & Offline Maps:** GPS tracking, journey check-in timers, nearby safe places, and (on Android) local CARTO/OSM raster tile downloads with Pause/Resume/Cancel/Delete and offline canvas rendering.
-- **Offline Storage & Deduplicated Background Sync:** Android Room v3 + WorkManager (`SafeHerOfflineSyncWorker`) and iOS encrypted JSON queue with deterministic document IDs to prevent duplicate incidents or reports on reconnect.
-- **Community Safety Reports & BLE Relay (`0xFE9A`):** Visibility-filtered community incident reports and 18-byte authenticated, zero-PII BLE emergency relay frames (max 5 hops).
+- **Authentication & User Profile:** Firebase Email/Password registration and login, automatic Firestore `users/{uid}` profile creation, session persistence, and email verification from Profile.
+- **Emergency SOS & 4-Digit Dual PIN:** 3-second cancelable SOS countdown, real live GPS capture (zero hardcoded fallback coordinates), honest 7-state delivery tracking, and device-local PBKDF2-HMAC-SHA256 Normal/Duress PINs (never uploaded to Firebase).
+- **Trusted Emergency Contacts & Real-Time Location Sharing:** Private owner-only guardian management (up to 5 contacts) plus real Firestore `location_shares/{uid}` time-bounded live GPS streaming to authorized recipient emails.
+- **Live Interactive Street Map, Crime Heatmap & Safe Routes:** Full-bleed interactive map using real device GPS, CARTO Voyager / OSM / offline raster tiles (Android) and Apple MapKit (iOS), live area search (Nominatim + Android `Geocoder` / `MKLocalSearch`), real nearby police/hospitals/pharmacies/fire/transit (Overpass API / `MKLocalSearch`), real walking route calculation (OSRM / `MKDirections`), and a toggleable **Crime & Safety Density Heatmap** driven exclusively by real geo-tagged Firestore `community_reports` and active `emergency_events` (0 fabricated hotspots).
+- **Offline Storage & Deduplicated Background Sync:** Android Room v3 + WorkManager (`SafeHerOfflineSyncWorker`) and iOS encrypted JSON queue with deterministic document IDs, plus local offline map tile downloads with Pause/Resume/Cancel/Delete.
+- **Community Safety Reports, Assistance Requests & BLE Relay (`0xFE9A`):** Geo-tagged community incident reports (with author resolve/withdraw), real volunteer assistance requests (`assistance_requests`), and 18-byte authenticated, zero-PII BLE emergency relay frames (max 5 hops).
 
 ---
 
@@ -34,7 +34,7 @@
 | Architecture | MVVM (`ViewModel`, `StateFlow`) | MVVM (`ObservableObject`, Swift Concurrency) | Pure Kotlin domain rules & validation |
 | Local Storage | Room `2.7.0` (v3), DataStore `1.1.7`, WorkManager `2.10.0`, Keystore | Encrypted JSON Queue, iOS Keychain | — |
 | Backend | Firebase BOM `35.1.0` (`auth`, `firestore`, `ai`, `appcheck`) | `firebase-ios-sdk` `11.10.0` | Shared Firestore DB & `firestore.rules` |
-| Maps / BLE | Play Services Location `21.3.0`, OkHttp Tile Cache, Android BLE | CoreLocation, MapKit, CoreBluetooth | Web Mercator math & `0xFE9A` protocol |
+| Maps / GIS / BLE | Fused Location `21.3.0`, OkHttp (CARTO/OSM Tiles, Nominatim, Overpass, OSRM), Android BLE | CoreLocation, MapKit (`MKLocalSearch`, `MKDirections`), CoreBluetooth | Web Mercator math & `0xFE9A` protocol |
 
 ---
 
@@ -135,7 +135,7 @@ See [`docs/security/SECURITY.md`](docs/security/SECURITY.md), [`docs/security/PR
 # 1. Shared KMP unit tests
 ./gradlew :shared:jvmTest
 
-# 2. Android pure-JVM unit tests (9 suites)
+# 2. Android pure-JVM unit tests (10 suites)
 ./gradlew :app:testDebugUnitTest \
   --tests "com.example.ExampleUnitTest" \
   --tests "com.example.AuthRepositoryTest" \
@@ -145,7 +145,8 @@ See [`docs/security/SECURITY.md`](docs/security/SECURITY.md), [`docs/security/PR
   --tests "com.example.SafeHerQaSuiteTest" \
   --tests "com.example.SafeHerSecurityAuditTest" \
   --tests "com.example.DuressPinAndBleRelayTest" \
-  --tests "com.example.OfflineMapAndSyncTest"
+  --tests "com.example.OfflineMapAndSyncTest" \
+  --tests "com.example.RealMapAndHeatmapTest"
 
 # 3. Firebase Firestore security rules emulator tests
 firebase emulators:exec --only firestore "node --test scripts/firestore.test.js"

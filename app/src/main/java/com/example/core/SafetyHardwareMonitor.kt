@@ -40,12 +40,16 @@ data class HardwareStatus(
     val online: Boolean = true,
     val batteryPercent: Int = 85,
     val lowBatteryWarning: Boolean = false,
-    val latitude: Double = 23.2156,
-    val longitude: Double = 72.6369,
-    val locationLabel: String = "Sector 7, Gandhinagar, Gujarat",
-    val gpsSource: String = "LAST_KNOWN",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val locationLabel: String = "Location unavailable",
+    val reverseGeocodedAddress: String = "",
+    val gpsSource: String = "UNAVAILABLE",
     val locationAccuracyMeters: Float = -1f,
     val locationAvailable: Boolean = false,
+    val permissionGranted: Boolean = false,
+    val gpsEnabled: Boolean = true,
+    val lastLocationUpdatedAtMs: Long = 0L,
     val recordingAudio: Boolean = false,
     val shakeGuardActive: Boolean = false
 )
@@ -59,10 +63,15 @@ class SafetyHardwareMonitor(private val context: Context) {
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val sensorManager =
         context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val locationManager =
+        context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
 
     private var onShakeCallback: (() -> Unit)? = null
     private var onOnlineRestoredCallback: (() -> Unit)? = null
+    private var onLiveLocationCallback: ((Double, Double, Float) -> Unit)? = null
     private val networkCallbackRegistered = AtomicBoolean(false)
+    private val locationUpdatesActive = AtomicBoolean(false)
+    private var locationCallback: com.google.android.gms.location.LocationCallback? = null
     private var lastShakeTimeMs = 0L
     private var shakeCount = 0
 
@@ -124,6 +133,30 @@ class SafetyHardwareMonitor(private val context: Context) {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
+    fun hasLocationPermission(): Boolean {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fineGranted || coarseGranted
+    }
+
+    fun isLocationServiceEnabled(): Boolean {
+        val lm = locationManager ?: return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm.isLocationEnabled
+            } else {
+                lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun startMonitoring(
         shakeEnabled: Boolean,
         onShakeDetected: () -> Unit,
@@ -132,7 +165,11 @@ class SafetyHardwareMonitor(private val context: Context) {
         onShakeCallback = onShakeDetected
         onOnlineRestoredCallback = onOnlineRestored
         refreshBattery()
-        _status.value = _status.value.copy(online = checkCurrentlyOnline())
+        _status.value = _status.value.copy(
+            online = checkCurrentlyOnline(),
+            permissionGranted = hasLocationPermission(),
+            gpsEnabled = isLocationServiceEnabled()
+        )
 
         if (networkCallbackRegistered.compareAndSet(false, true)) {
             try {
@@ -179,50 +216,167 @@ class SafetyHardwareMonitor(private val context: Context) {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    suspend fun refreshLocation(fallbackLat: Double?, fallbackLng: Double?, fallbackLabel: String?) {
-        val fineGranted = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val coarseGranted = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+    fun updateResolvedAddress(address: String) {
+        val clean = address.trim()
+        if (clean.isBlank()) return
+        if (_status.value.locationAvailable) {
+            _status.value = _status.value.copy(
+                reverseGeocodedAddress = clean,
+                locationLabel = clean
+            )
+        }
+    }
 
-        if (fineGranted || coarseGranted) {
-            try {
-                val fused = LocationServices.getFusedLocationProviderClient(context)
-                val loc = fused.lastLocation.await()
-                    ?: fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null).await()
-                if (loc != null && LocationValidator.isValidCoordinate(loc.latitude, loc.longitude)) {
+    @SuppressLint("MissingPermission")
+    fun startLocationUpdates(onLocationChanged: (Double, Double, Float) -> Unit) {
+        onLiveLocationCallback = onLocationChanged
+        val permitted = hasLocationPermission()
+        val gpsOn = isLocationServiceEnabled()
+        _status.value = _status.value.copy(
+            permissionGranted = permitted,
+            gpsEnabled = gpsOn
+        )
+        if (!permitted) {
+            _status.value = _status.value.copy(
+                locationAvailable = false,
+                gpsSource = "PERMISSION_DENIED",
+                locationLabel = "Location permission required"
+            )
+            return
+        }
+        if (!gpsOn) {
+            _status.value = _status.value.copy(
+                gpsEnabled = false,
+                gpsSource = "GPS_DISABLED",
+                locationLabel = if (_status.value.locationAvailable) {
+                    _status.value.locationLabel
+                } else {
+                    "GPS disabled — enable device location"
+                }
+            )
+        }
+        if (!locationUpdatesActive.compareAndSet(false, true)) return
+
+        try {
+            val fused = LocationServices.getFusedLocationProviderClient(context)
+            val request = com.google.android.gms.location.LocationRequest.Builder(
+                Priority.PRIORITY_HIGH_ACCURACY,
+                8_000L
+            )
+                .setMinUpdateIntervalMillis(4_000L)
+                .setMinUpdateDistanceMeters(8f)
+                .build()
+
+            val callback = object : com.google.android.gms.location.LocationCallback() {
+                override fun onLocationResult(result: com.google.android.gms.location.LocationResult) {
+                    val loc = result.lastLocation ?: return
+                    if (!LocationValidator.isValidCoordinate(loc.latitude, loc.longitude)) return
+                    if (loc.latitude == 0.0 && loc.longitude == 0.0) return
                     val accuracy = if (loc.hasAccuracy() && loc.accuracy >= 0f) loc.accuracy else -1f
-                    val formatted = "GPS ${String.format(Locale.US, "%.4f", loc.latitude)}, ${String.format(Locale.US, "%.4f", loc.longitude)}"
+                    val existingAddr = _status.value.reverseGeocodedAddress
+                    val coordLabel = "GPS ${String.format(Locale.US, "%.5f", loc.latitude)}, ${String.format(Locale.US, "%.5f", loc.longitude)}"
                     _status.value = _status.value.copy(
                         latitude = loc.latitude,
                         longitude = loc.longitude,
-                        locationLabel = formatted,
+                        locationLabel = existingAddr.ifBlank { coordLabel },
                         gpsSource = "GPS",
                         locationAccuracyMeters = accuracy,
-                        locationAvailable = true
+                        locationAvailable = true,
+                        permissionGranted = true,
+                        gpsEnabled = isLocationServiceEnabled(),
+                        lastLocationUpdatedAtMs = System.currentTimeMillis()
+                    )
+                    onLiveLocationCallback?.invoke(loc.latitude, loc.longitude, accuracy)
+                }
+            }
+            locationCallback = callback
+            fused.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
+        } catch (e: Exception) {
+            locationUpdatesActive.set(false)
+            Log.w(HW_TAG, "Unable to start continuous GPS updates", e)
+        }
+    }
+
+    fun stopLocationUpdates() {
+        if (locationUpdatesActive.compareAndSet(true, false)) {
+            val cb = locationCallback
+            locationCallback = null
+            if (cb != null) {
+                try {
+                    LocationServices.getFusedLocationProviderClient(context).removeLocationUpdates(cb)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun refreshLocation(fallbackLat: Double?, fallbackLng: Double?, fallbackLabel: String?) {
+        val permitted = hasLocationPermission()
+        val gpsOn = isLocationServiceEnabled()
+        _status.value = _status.value.copy(
+            permissionGranted = permitted,
+            gpsEnabled = gpsOn
+        )
+
+        if (permitted) {
+            try {
+                val fused = LocationServices.getFusedLocationProviderClient(context)
+                val loc = fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).await()
+                    ?: fused.lastLocation.await()
+                if (loc != null &&
+                    LocationValidator.isValidCoordinate(loc.latitude, loc.longitude) &&
+                    !(loc.latitude == 0.0 && loc.longitude == 0.0)
+                ) {
+                    val accuracy = if (loc.hasAccuracy() && loc.accuracy >= 0f) loc.accuracy else -1f
+                    val coordLabel = "GPS ${String.format(Locale.US, "%.5f", loc.latitude)}, ${String.format(Locale.US, "%.5f", loc.longitude)}"
+                    val currentLabel = _status.value.reverseGeocodedAddress.ifBlank { coordLabel }
+                    _status.value = _status.value.copy(
+                        latitude = loc.latitude,
+                        longitude = loc.longitude,
+                        locationLabel = currentLabel,
+                        gpsSource = "GPS",
+                        locationAccuracyMeters = accuracy,
+                        locationAvailable = true,
+                        permissionGranted = true,
+                        gpsEnabled = gpsOn,
+                        lastLocationUpdatedAtMs = System.currentTimeMillis()
                     )
                     return
                 }
             } catch (e: Exception) {
-                Log.w(HW_TAG, "Fused location lookup failed; using last known cache", e)
+                Log.w(HW_TAG, "Fused location lookup failed", e)
             }
         }
 
-        if (fallbackLat != null && fallbackLng != null && LocationValidator.isValidCoordinate(fallbackLat, fallbackLng)) {
+        val hasRealFallback = fallbackLat != null &&
+            fallbackLng != null &&
+            LocationValidator.isValidCoordinate(fallbackLat, fallbackLng) &&
+            !(fallbackLat == 0.0 && fallbackLng == 0.0)
+
+        if (permitted && hasRealFallback) {
             _status.value = _status.value.copy(
-                latitude = fallbackLat,
-                longitude = fallbackLng,
-                locationLabel = fallbackLabel ?: "Last Known GPS",
-                gpsSource = if (fineGranted || coarseGranted) "LAST_KNOWN" else "UNAVAILABLE",
+                latitude = fallbackLat!!,
+                longitude = fallbackLng!!,
+                locationLabel = fallbackLabel?.takeIf { it.isNotBlank() } ?: "Last Known GPS",
+                gpsSource = if (gpsOn) "LAST_KNOWN" else "GPS_DISABLED",
                 locationAccuracyMeters = -1f,
-                locationAvailable = fineGranted || coarseGranted
+                locationAvailable = true
             )
         } else {
             _status.value = _status.value.copy(
-                gpsSource = "UNAVAILABLE",
+                latitude = 0.0,
+                longitude = 0.0,
+                locationLabel = when {
+                    !permitted -> "Location permission required"
+                    !gpsOn -> "GPS disabled — enable device location"
+                    else -> "Acquiring GPS fix..."
+                },
+                gpsSource = when {
+                    !permitted -> "PERMISSION_DENIED"
+                    !gpsOn -> "GPS_DISABLED"
+                    else -> "UNAVAILABLE"
+                },
                 locationAccuracyMeters = -1f,
                 locationAvailable = false
             )
@@ -350,6 +504,7 @@ class SafetyHardwareMonitor(private val context: Context) {
     }
 
     fun stopMonitoring() {
+        stopLocationUpdates()
         sensorManager?.unregisterListener(accelListener)
         if (networkCallbackRegistered.compareAndSet(true, false)) {
             try {

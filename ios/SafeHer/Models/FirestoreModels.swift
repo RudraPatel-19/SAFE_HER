@@ -13,6 +13,9 @@ enum SafeHerCollection {
     static let volunteers = "volunteers"
     static let emergencyEvents = "emergency_events"
     static let emergencyRelayLogs = "emergency_relay_logs"
+    static let locationShares = "location_shares"
+    static let assistanceRequests = "assistance_requests"
+    static let notifications = "notifications"
 }
 
 // MARK: - Enums (Exact wire strings validated by firestore.rules)
@@ -485,6 +488,9 @@ struct CommunityReportRecord: Identifiable, Equatable {
     var locationLabel: String
     var mapX: Double = 0.5
     var mapY: Double = 0.5
+    var latitude: Double = 0.0
+    var longitude: Double = 0.0
+    var hasRealCoordinates: Bool = false
     var description: String
     var hasEvidencePhoto: Bool = false
     var status: CommunityReportStatus = .open
@@ -492,7 +498,12 @@ struct CommunityReportRecord: Identifiable, Equatable {
     var updatedAt: Date?
 
     func toFirestoreCreateData() -> [String: Any] {
-        [
+        let validCoords = hasRealCoordinates &&
+            !latitude.isNaN && !longitude.isNaN &&
+            latitude >= -90.0 && latitude <= 90.0 &&
+            longitude >= -180.0 && longitude <= 180.0 &&
+            !(latitude == 0.0 && longitude == 0.0)
+        return [
             "authorUid": authorUid,
             "visibility": "COMMUNITY",
             "anonymous": anonymous,
@@ -502,6 +513,9 @@ struct CommunityReportRecord: Identifiable, Equatable {
             "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
             "mapX": min(1.0, max(0.0, mapX)),
             "mapY": min(1.0, max(0.0, mapY)),
+            "latitude": validCoords ? latitude : 0.0,
+            "longitude": validCoords ? longitude : 0.0,
+            "hasRealCoordinates": validCoords,
             "description": InputValidator.sanitizePlainText(description, maxLength: 600),
             "hasEvidencePhoto": hasEvidencePhoto,
             "status": CommunityReportStatus.open.rawValue,
@@ -512,6 +526,9 @@ struct CommunityReportRecord: Identifiable, Equatable {
 
     static func fromDocument(_ doc: DocumentSnapshot) -> CommunityReportRecord? {
         guard let data = doc.data() else { return nil }
+        let lat = (data["latitude"] as? Double) ?? 0.0
+        let lng = (data["longitude"] as? Double) ?? 0.0
+        let hasCoords = (data["hasRealCoordinates"] as? Bool) ?? (!(lat == 0.0 && lng == 0.0))
         return CommunityReportRecord(
             id: doc.documentID,
             authorUid: (data["authorUid"] as? String) ?? "",
@@ -523,6 +540,9 @@ struct CommunityReportRecord: Identifiable, Equatable {
             locationLabel: (data["locationLabel"] as? String) ?? "",
             mapX: (data["mapX"] as? Double) ?? 0.5,
             mapY: (data["mapY"] as? Double) ?? 0.5,
+            latitude: lat,
+            longitude: lng,
+            hasRealCoordinates: hasCoords,
             description: (data["description"] as? String) ?? "",
             hasEvidencePhoto: (data["hasEvidencePhoto"] as? Bool) ?? false,
             status: CommunityReportStatus(rawValue: (data["status"] as? String) ?? "OPEN") ?? .open,
@@ -544,10 +564,18 @@ struct VolunteerProfileRecord: Identifiable, Equatable {
     var radiusKm: Int = 3
     var skills: String = "Community Escort"
     var verificationStatus: String = "SELF_REGISTERED"
+    var latitude: Double = 0.0
+    var longitude: Double = 0.0
+    var locationSharingEnabled: Bool = false
     var createdAt: Date?
     var updatedAt: Date?
 
     func toFirestoreData(isCreate: Bool) -> [String: Any] {
+        let validCoords = locationSharingEnabled &&
+            !latitude.isNaN && !longitude.isNaN &&
+            latitude >= -90.0 && latitude <= 90.0 &&
+            longitude >= -180.0 && longitude <= 180.0 &&
+            !(latitude == 0.0 && longitude == 0.0)
         var data: [String: Any] = [
             "userId": userId,
             "visibility": "PUBLIC",
@@ -557,6 +585,9 @@ struct VolunteerProfileRecord: Identifiable, Equatable {
             "radiusKm": min(25, max(1, radiusKm)),
             "skills": InputValidator.sanitizePlainText(skills, maxLength: 200),
             "verificationStatus": "SELF_REGISTERED",
+            "latitude": validCoords ? latitude : 0.0,
+            "longitude": validCoords ? longitude : 0.0,
+            "locationSharingEnabled": validCoords,
             "updatedAt": FieldValue.serverTimestamp()
         ]
         if isCreate {
@@ -577,6 +608,9 @@ struct VolunteerProfileRecord: Identifiable, Equatable {
             radiusKm: (data["radiusKm"] as? Int) ?? 3,
             skills: (data["skills"] as? String) ?? "",
             verificationStatus: (data["verificationStatus"] as? String) ?? "SELF_REGISTERED",
+            latitude: (data["latitude"] as? Double) ?? 0.0,
+            longitude: (data["longitude"] as? Double) ?? 0.0,
+            locationSharingEnabled: (data["locationSharingEnabled"] as? Bool) ?? false,
             createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
             updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
         )
@@ -660,6 +694,92 @@ struct EmergencyRelayLogRecord: Identifiable, Equatable {
             "forwardedAt": FieldValue.serverTimestamp(),
             "relayStatus": relayStatus.rawValue,
             "hopCount": min(10, max(0, hopCount))
+        ]
+    }
+}
+
+// MARK: - 11. location_shares/{shareId}
+
+struct LiveLocationShareRecord: Identifiable, Equatable {
+    var id: String
+    var ownerUid: String
+    var ownerName: String
+    var active: Bool
+    var latitude: Double
+    var longitude: Double
+    var accuracyMeters: Double
+    var locationLabel: String
+    var sharedWithEmails: [String]
+    var expiresAtMs: Int64
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+        var data: [String: Any] = [
+            "ownerUid": ownerUid,
+            "ownerName": InputValidator.sanitizePlainText(ownerName, maxLength: 80),
+            "active": active,
+            "latitude": latitude,
+            "longitude": longitude,
+            "accuracyMeters": max(-1.0, accuracyMeters),
+            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
+            "sharedWithEmails": Array(Set(sharedWithEmails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })).prefix(10).map { $0 },
+            "expiresAtMs": expiresAtMs,
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+        if isCreate {
+            data["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return data
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> LiveLocationShareRecord? {
+        guard let data = doc.data() else { return nil }
+        return LiveLocationShareRecord(
+            id: doc.documentID,
+            ownerUid: (data["ownerUid"] as? String) ?? doc.documentID,
+            ownerName: (data["ownerName"] as? String) ?? "",
+            active: (data["active"] as? Bool) ?? false,
+            latitude: (data["latitude"] as? Double) ?? 0.0,
+            longitude: (data["longitude"] as? Double) ?? 0.0,
+            accuracyMeters: (data["accuracyMeters"] as? Double) ?? -1.0,
+            locationLabel: (data["locationLabel"] as? String) ?? "",
+            sharedWithEmails: (data["sharedWithEmails"] as? [String]) ?? [],
+            expiresAtMs: (data["expiresAtMs"] as? Int64) ?? 0,
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 12. assistance_requests/{requestId}
+
+struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
+    var id: String
+    var requesterUid: String
+    var requesterName: String
+    var volunteerUid: String
+    var volunteerName: String
+    var message: String
+    var locationLabel: String
+    var latitude: Double
+    var longitude: Double
+    var status: String
+    var createdAt: Date?
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "requesterUid": requesterUid,
+            "requesterName": InputValidator.sanitizePlainText(requesterName, maxLength: 80),
+            "volunteerUid": volunteerUid,
+            "volunteerName": InputValidator.sanitizePlainText(volunteerName, maxLength: 80),
+            "message": InputValidator.sanitizePlainText(message, maxLength: 300),
+            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
+            "latitude": latitude,
+            "longitude": longitude,
+            "status": "PENDING",
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
         ]
     }
 }

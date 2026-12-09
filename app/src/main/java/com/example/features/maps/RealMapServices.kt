@@ -1,0 +1,961 @@
+package com.example.features.maps
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.location.Geocoder
+import android.os.Build
+import android.util.Log
+import android.util.LruCache
+import com.example.core.LocationValidator
+import com.example.data.cloud.CommunityReport
+import com.example.data.cloud.EmergencyEventRecord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+private const val MAP_SVC_TAG = "RealMapServices"
+private const val SAFEHER_USER_AGENT = "SafeHer-Android/1.0 (https://safeher.app; women-safety-navigation)"
+
+data class RealGeoPoint(
+    val latitude: Double,
+    val longitude: Double
+)
+
+data class RealPlaceItem(
+    val id: String,
+    val name: String,
+    val type: String, // POLICE, HOSPITAL, PHARMACY, FIRE_STATION, TRANSIT
+    val phone: String,
+    val address: String,
+    val latitude: Double,
+    val longitude: Double,
+    val distanceMeters: Double,
+    val etaMinutes: Int,
+    val open24x7: Boolean
+) {
+    val distanceLabel: String
+        get() = "${RealMapEngine.formatDistance(distanceMeters)} • $etaMinutes min walk"
+}
+
+data class RealSearchResult(
+    val id: String,
+    val shortName: String,
+    val displayName: String,
+    val latitude: Double,
+    val longitude: Double,
+    val category: String = ""
+)
+
+data class CrimeHeatPoint(
+    val id: String,
+    val latitude: Double,
+    val longitude: Double,
+    val weight: Float, // 0.25f .. 1.0f
+    val category: String,
+    val severity: String,
+    val isSafeHaven: Boolean,
+    val label: String
+)
+
+data class RealRouteResult(
+    val id: String,
+    val routeType: String, // SAFEST_LIT | BALANCED | FASTEST
+    val label: String,
+    val distanceKm: Double,
+    val etaMinutes: Int,
+    val polyline: List<RealGeoPoint>,
+    val steps: List<String>,
+    val heatmapWarnings: Int,
+    val nearbySafePlacesCount: Int,
+    val safetyScore: Int,
+    val explanation: String
+)
+
+/**
+ * Pure Kotlin GIS math, JSON parsing, crime-heatmap aggregation, and route risk scoring.
+ * Deterministic and fully unit-testable on JVM without network or Android framework dependencies.
+ */
+object RealMapEngine {
+
+    private const val EARTH_RADIUS_METERS = 6_371_000.0
+
+    fun haversineMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLng / 2) * sin(dLng / 2)
+        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+        return EARTH_RADIUS_METERS * c
+    }
+
+    fun formatDistance(meters: Double): String {
+        val clamped = max(0.0, meters)
+        return if (clamped < 1000.0) {
+            "${clamped.roundToInt()} m"
+        } else {
+            String.format(Locale.US, "%.1f km", clamped / 1000.0)
+        }
+    }
+
+    fun estimateWalkingEtaMinutes(meters: Double): Int {
+        // ~75 meters/minute walking pace
+        return max(1, (meters / 75.0).roundToInt())
+    }
+
+    fun isUsableRealCoordinate(lat: Double, lng: Double): Boolean {
+        return LocationValidator.isValidCoordinate(lat, lng) && !(lat == 0.0 && lng == 0.0)
+    }
+
+    /**
+     * Converts genuine Firestore community_reports (with real coordinates) + active emergency_events
+     * into weighted thermal points for the crime/safety density heatmap.
+     * Returns an empty list if zero real geo-tagged reports exist (never fabricates hotspots).
+     */
+    fun computeCrimeHeatmapPoints(
+        reports: List<CommunityReport>,
+        activeEvents: List<EmergencyEventRecord> = emptyList()
+    ): List<CrimeHeatPoint> {
+        val points = mutableListOf<CrimeHeatPoint>()
+
+        reports.forEach { report ->
+            if (!report.hasRealCoordinates || !isUsableRealCoordinate(report.latitude, report.longitude)) {
+                return@forEach
+            }
+            if (report.status.equals("RESOLVED", ignoreCase = true)) {
+                return@forEach
+            }
+            val isSafe = report.category.equals("SAFE_HAVEN", ignoreCase = true)
+            val categoryBoost = when (report.category.uppercase(Locale.US)) {
+                "HARASSMENT" -> 0.25f
+                "SUSPICIOUS_ACTIVITY" -> 0.15f
+                "UNSAFE_LOCATION" -> 0.15f
+                "POOR_LIGHTING" -> 0.05f
+                else -> 0.0f
+            }
+            val severityBase = when (report.severity.uppercase(Locale.US)) {
+                "HIGH" -> 0.80f
+                "MEDIUM" -> 0.55f
+                else -> 0.32f
+            }
+            val weight = if (isSafe) 0.55f else min(1.0f, severityBase + categoryBoost)
+            points += CrimeHeatPoint(
+                id = "report_${report.id}",
+                latitude = report.latitude,
+                longitude = report.longitude,
+                weight = weight,
+                category = report.category,
+                severity = report.severity,
+                isSafeHaven = isSafe,
+                label = report.locationLabel.ifBlank { report.category.replace("_", " ") }
+            )
+        }
+
+        activeEvents.forEach { event ->
+            val loc = event.location
+            if (event.status.equals("ACTIVE", ignoreCase = true) &&
+                loc.available &&
+                isUsableRealCoordinate(loc.latitude, loc.longitude)
+            ) {
+                points += CrimeHeatPoint(
+                    id = "sos_${event.incidentId.ifBlank { event.id }}",
+                    latitude = loc.latitude,
+                    longitude = loc.longitude,
+                    weight = 1.0f,
+                    category = "ACTIVE_SOS",
+                    severity = "HIGH",
+                    isSafeHaven = false,
+                    label = loc.label.ifBlank { "Active SOS Alert" }
+                )
+            }
+        }
+
+        return points
+    }
+
+    fun countWarningsNearPolyline(
+        polyline: List<RealGeoPoint>,
+        heatPoints: List<CrimeHeatPoint>,
+        radiusMeters: Double = 250.0
+    ): Int {
+        if (polyline.isEmpty() || heatPoints.isEmpty()) return 0
+        val sampled = samplePolyline(polyline, maxSamples = 60)
+        return heatPoints.count { hp ->
+            !hp.isSafeHaven && sampled.any { pt ->
+                haversineMeters(pt.latitude, pt.longitude, hp.latitude, hp.longitude) <= radiusMeters
+            }
+        }
+    }
+
+    fun countSafePlacesNearPolyline(
+        polyline: List<RealGeoPoint>,
+        places: List<RealPlaceItem>,
+        radiusMeters: Double = 350.0
+    ): Int {
+        if (polyline.isEmpty() || places.isEmpty()) return 0
+        val sampled = samplePolyline(polyline, maxSamples = 60)
+        return places.count { place ->
+            (place.type == "POLICE" || place.type == "HOSPITAL" || place.type == "FIRE_STATION") &&
+                sampled.any { pt ->
+                    haversineMeters(pt.latitude, pt.longitude, place.latitude, place.longitude) <= radiusMeters
+                }
+        }
+    }
+
+    private fun samplePolyline(polyline: List<RealGeoPoint>, maxSamples: Int): List<RealGeoPoint> {
+        if (polyline.size <= maxSamples) return polyline
+        val step = (polyline.size.toDouble() / maxSamples.toDouble()).coerceAtLeast(1.0)
+        val result = ArrayList<RealGeoPoint>(maxSamples + 1)
+        var idx = 0.0
+        while (idx < polyline.size) {
+            result += polyline[idx.toInt()]
+            idx += step
+        }
+        if (result.lastOrNull() != polyline.last()) {
+            result += polyline.last()
+        }
+        return result
+    }
+
+    /**
+     * Compact RFC-8259 JSON parser in pure Kotlin (no android.jar org.json stub dependency),
+     * ensuring Nominatim, Overpass, and OSRM parsing works identically on Android and pure JVM.
+     */
+    private class LightweightJsonParser(private val s: String) {
+        private var pos = 0
+
+        fun parse(): Any? {
+            skipWs()
+            return parseValue()
+        }
+
+        private fun skipWs() {
+            while (pos < s.length && s[pos].isWhitespace()) pos++
+        }
+
+        private fun parseValue(): Any? {
+            skipWs()
+            if (pos >= s.length) return null
+            return when (s[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't' -> { pos += 4; true }
+                'f' -> { pos += 5; false }
+                'n' -> { pos += 4; null }
+                else -> parseNumber()
+            }
+        }
+
+        private fun parseObject(): Map<String, Any?> {
+            pos++ // '{'
+            val map = LinkedHashMap<String, Any?>()
+            skipWs()
+            if (pos < s.length && s[pos] == '}') { pos++; return map }
+            while (pos < s.length) {
+                skipWs()
+                val key = parseString()
+                skipWs()
+                if (pos < s.length && s[pos] == ':') pos++
+                map[key] = parseValue()
+                skipWs()
+                if (pos < s.length && s[pos] == ',') { pos++; continue }
+                if (pos < s.length && s[pos] == '}') { pos++; break }
+                break
+            }
+            return map
+        }
+
+        private fun parseArray(): List<Any?> {
+            pos++ // '['
+            val list = ArrayList<Any?>()
+            skipWs()
+            if (pos < s.length && s[pos] == ']') { pos++; return list }
+            while (pos < s.length) {
+                list += parseValue()
+                skipWs()
+                if (pos < s.length && s[pos] == ',') { pos++; continue }
+                if (pos < s.length && s[pos] == ']') { pos++; break }
+                break
+            }
+            return list
+        }
+
+        private fun parseString(): String {
+            if (pos < s.length && s[pos] == '"') pos++
+            val sb = StringBuilder()
+            while (pos < s.length) {
+                val c = s[pos++]
+                if (c == '"') break
+                if (c == '\\' && pos < s.length) {
+                    when (val esc = s[pos++]) {
+                        '"', '\\', '/' -> sb.append(esc)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'u' -> if (pos + 4 <= s.length) {
+                            val code = s.substring(pos, pos + 4).toIntOrNull(16)
+                            if (code != null) sb.append(code.toChar())
+                            pos += 4
+                        }
+                        else -> sb.append(esc)
+                    }
+                } else {
+                    sb.append(c)
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun parseNumber(): Number? {
+            val start = pos
+            while (pos < s.length && s[pos] in "-+0123456789.eE") pos++
+            val raw = s.substring(start, pos)
+            return raw.toLongOrNull() ?: raw.toDoubleOrNull()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun Map<String, Any?>.str(key: String): String =
+        when (val v = this[key]) {
+            is String -> v.trim()
+            is Number -> v.toString()
+            else -> ""
+        }
+
+    private fun Map<String, Any?>.dbl(key: String, default: Double = Double.NaN): Double =
+        when (val v = this[key]) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull() ?: default
+            else -> default
+        }
+
+    private fun Map<String, Any?>.lngVal(key: String, default: Long = 0L): Long =
+        when (val v = this[key]) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull() ?: default
+            else -> default
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun Map<String, Any?>.obj(key: String): Map<String, Any?>? =
+        this[key] as? Map<String, Any?>
+
+    private fun Map<String, Any?>.arr(key: String): List<Any?>? =
+        this[key] as? List<Any?>
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseNominatimSearchJson(json: String): List<RealSearchResult> {
+        val array = runCatching { LightweightJsonParser(json).parse() as? List<Any?> }.getOrNull() ?: return emptyList()
+        val results = mutableListOf<RealSearchResult>()
+        for (i in array.indices) {
+            val obj = array[i] as? Map<String, Any?> ?: continue
+            val lat = obj.dbl("lat")
+            val lng = obj.dbl("lon")
+            if (lat.isNaN() || lng.isNaN() || !isUsableRealCoordinate(lat, lng)) continue
+            val display = obj.str("display_name")
+            val short = obj.str("name").ifBlank {
+                display.substringBefore(",").trim().ifBlank { "Selected Location" }
+            }
+            val placeId = obj.str("place_id").ifBlank { "nom_$i" }
+            val category = obj.str("type").ifBlank { obj.str("class") }
+            results += RealSearchResult(
+                id = placeId,
+                shortName = short,
+                displayName = display.ifBlank { short },
+                latitude = lat,
+                longitude = lng,
+                category = category
+            )
+        }
+        return results
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseNominatimReverseJson(json: String): String? {
+        val obj = runCatching { LightweightJsonParser(json).parse() as? Map<String, Any?> }.getOrNull() ?: return null
+        val addr = obj.obj("address")
+        if (addr != null) {
+            val parts = listOfNotNull(
+                addr.str("road").takeIf { it.isNotBlank() },
+                addr.str("suburb").takeIf { it.isNotBlank() }
+                    ?: addr.str("neighbourhood").takeIf { it.isNotBlank() },
+                addr.str("city").takeIf { it.isNotBlank() }
+                    ?: addr.str("town").takeIf { it.isNotBlank() }
+                    ?: addr.str("state_district").takeIf { it.isNotBlank() },
+                addr.str("state").takeIf { it.isNotBlank() }
+            ).distinct()
+            if (parts.isNotEmpty()) {
+                return parts.joinToString(", ")
+            }
+        }
+        return obj.str("display_name").takeIf { it.isNotBlank() }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseOverpassPlacesJson(
+        json: String,
+        originLat: Double,
+        originLng: Double
+    ): List<RealPlaceItem> {
+        val root = runCatching { LightweightJsonParser(json).parse() as? Map<String, Any?> }.getOrNull() ?: return emptyList()
+        val elements = root.arr("elements") ?: return emptyList()
+        val seenKeys = HashSet<String>()
+        val items = mutableListOf<RealPlaceItem>()
+
+        for (i in elements.indices) {
+            val el = elements[i] as? Map<String, Any?> ?: continue
+            val tags = el.obj("tags") ?: continue
+            val center = el.obj("center")
+            val lat = el.dbl("lat", center?.dbl("lat") ?: Double.NaN)
+            val lng = el.dbl("lon", center?.dbl("lon") ?: Double.NaN)
+            if (lat.isNaN() || lng.isNaN() || !isUsableRealCoordinate(lat, lng)) continue
+
+            val amenity = tags.str("amenity").lowercase(Locale.US)
+            val railway = tags.str("railway").lowercase(Locale.US)
+            val type = when {
+                amenity == "police" -> "POLICE"
+                amenity == "hospital" || amenity == "clinic" -> "HOSPITAL"
+                amenity == "pharmacy" -> "PHARMACY"
+                amenity == "fire_station" -> "FIRE_STATION"
+                amenity == "bus_station" || railway == "station" || railway == "subway_entrance" -> "TRANSIT"
+                else -> continue
+            }
+
+            val fallbackName = when (type) {
+                "POLICE" -> "Police Station"
+                "HOSPITAL" -> "Hospital / Medical Center"
+                "PHARMACY" -> "Pharmacy"
+                "FIRE_STATION" -> "Fire Station"
+                else -> "Transit Station"
+            }
+            val name = tags.str("name").ifBlank { fallbackName }
+            val dedupeKey = "${type}_${name.lowercase(Locale.US)}_${(lat * 1000).roundToInt()}_${(lng * 1000).roundToInt()}"
+            if (!seenKeys.add(dedupeKey)) continue
+
+            val defaultEmergencyPhone = when (type) {
+                "POLICE" -> "112"
+                "HOSPITAL", "PHARMACY" -> "108"
+                "FIRE_STATION" -> "101"
+                else -> "112"
+            }
+            val phone = tags.str("phone")
+                .ifBlank { tags.str("contact:phone") }
+                .ifBlank { tags.str("emergency:phone") }
+                .ifBlank { defaultEmergencyPhone }
+                .trim()
+
+            val addressParts = listOfNotNull(
+                tags.str("addr:street").takeIf { it.isNotBlank() },
+                tags.str("addr:suburb").takeIf { it.isNotBlank() },
+                tags.str("addr:city").takeIf { it.isNotBlank() }
+            )
+            val address = if (addressParts.isNotEmpty()) {
+                addressParts.joinToString(", ")
+            } else {
+                String.format(Locale.US, "%.4f, %.4f", lat, lng)
+            }
+
+            val openingHours = tags.str("opening_hours")
+            val open24x7 = openingHours.contains("24/7") || type == "POLICE" || type == "HOSPITAL" || type == "FIRE_STATION"
+            val distance = haversineMeters(originLat, originLng, lat, lng)
+            val eta = estimateWalkingEtaMinutes(distance)
+            val id = "${el.str("type").ifBlank { "node" }}_${el.lngVal("id", i.toLong())}"
+
+            items += RealPlaceItem(
+                id = id,
+                name = name,
+                type = type,
+                phone = phone,
+                address = address,
+                latitude = lat,
+                longitude = lng,
+                distanceMeters = distance,
+                etaMinutes = eta,
+                open24x7 = open24x7
+            )
+        }
+
+        return items.sortedBy { it.distanceMeters }.take(40)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseOsrmRoutesJson(
+        json: String,
+        destinationName: String,
+        heatPoints: List<CrimeHeatPoint>,
+        nearbyPlaces: List<RealPlaceItem>
+    ): List<RealRouteResult> {
+        val root = runCatching { LightweightJsonParser(json).parse() as? Map<String, Any?> }.getOrNull() ?: return emptyList()
+        if (!root.str("code").equals("Ok", ignoreCase = true)) return emptyList()
+        val routesArr = root.arr("routes") ?: return emptyList()
+        val parsed = mutableListOf<RealRouteResult>()
+
+        for (i in routesArr.indices) {
+            val route = routesArr[i] as? Map<String, Any?> ?: continue
+            val distanceMeters = route.dbl("distance", 0.0)
+            val durationSec = route.dbl("duration", 0.0)
+            val geom = route.obj("geometry")
+            val coords = geom?.arr("coordinates") ?: continue
+
+            val polyline = ArrayList<RealGeoPoint>(coords.size)
+            for (c in coords.indices) {
+                val pair = coords[c] as? List<Any?> ?: continue
+                if (pair.size < 2) continue
+                val lng = (pair[0] as? Number)?.toDouble() ?: Double.NaN
+                val lat = (pair[1] as? Number)?.toDouble() ?: Double.NaN
+                if (!lat.isNaN() && !lng.isNaN() && isUsableRealCoordinate(lat, lng)) {
+                    polyline += RealGeoPoint(latitude = lat, longitude = lng)
+                }
+            }
+            if (polyline.size < 2) continue
+
+            val steps = mutableListOf<String>()
+            val legs = route.arr("legs")
+            if (legs != null && legs.isNotEmpty()) {
+                val legSteps = (legs[0] as? Map<String, Any?>)?.arr("steps")
+                if (legSteps != null) {
+                    for (s in legSteps.indices) {
+                        val st = legSteps[s] as? Map<String, Any?> ?: continue
+                        val maneuver = st.obj("maneuver")
+                        val mType = maneuver?.str("type").orEmpty()
+                        val modifier = maneuver?.str("modifier").orEmpty()
+                        val roadName = st.str("name")
+                        val distM = st.dbl("distance", 0.0)
+                        val action = when (mType) {
+                            "depart" -> "Start"
+                            "arrive" -> "Arrive at $destinationName"
+                            "turn" -> "Turn $modifier".trim()
+                            "roundabout", "rotary" -> "Enter roundabout"
+                            "merge" -> "Merge $modifier".trim()
+                            "fork" -> "Keep $modifier".trim()
+                            else -> "Continue"
+                        }
+                        val stepText = if (mType == "arrive") {
+                            action
+                        } else if (roadName.isNotBlank()) {
+                            "$action onto $roadName (${formatDistance(distM)})"
+                        } else {
+                            "$action (${formatDistance(distM)})"
+                        }
+                        steps += stepText
+                    }
+                }
+            }
+
+            val warnings = countWarningsNearPolyline(polyline, heatPoints)
+            val safeSupportCount = countSafePlacesNearPolyline(polyline, nearbyPlaces)
+            val score = (88 - (warnings * 14) + min(10, safeSupportCount * 3)).coerceIn(30, 98)
+            val etaMinutes = max(1, (durationSec / 60.0).roundToInt())
+            val distanceKm = (distanceMeters / 100.0).roundToInt() / 10.0
+
+            val explanation = buildString {
+                if (warnings == 0) {
+                    append("Zero active community incident reports within 250m of this route.")
+                } else {
+                    append("$warnings community incident report(s) within 250m along this route.")
+                }
+                if (safeSupportCount > 0) {
+                    append(" Passes near $safeSupportCount emergency/safety landmark(s).")
+                }
+            }
+
+            parsed += RealRouteResult(
+                id = "osrm_route_$i",
+                routeType = "BALANCED",
+                label = "Route ${i + 1}",
+                distanceKm = distanceKm,
+                etaMinutes = etaMinutes,
+                polyline = polyline,
+                steps = steps.ifEmpty { listOf("Follow mapped route to $destinationName (${formatDistance(distanceMeters)})") },
+                heatmapWarnings = warnings,
+                nearbySafePlacesCount = safeSupportCount,
+                safetyScore = score,
+                explanation = explanation
+            )
+        }
+
+        if (parsed.isEmpty()) return emptyList()
+
+        // Sort safest first; assign accurate labels based on actual safetyScore & ETA
+        val sorted = parsed.sortedWith(compareByDescending<RealRouteResult> { it.safetyScore }.thenBy { it.etaMinutes })
+        val fastestId = parsed.minByOrNull { it.etaMinutes }?.id
+        return sorted.mapIndexed { idx, r ->
+            val type = when {
+                idx == 0 -> "SAFEST_LIT"
+                r.id == fastestId -> "FASTEST"
+                else -> "BALANCED"
+            }
+            val label = when (type) {
+                "SAFEST_LIT" -> "Safest Route (${r.heatmapWarnings} alerts)"
+                "FASTEST" -> "Fastest Route (${r.etaMinutes} min)"
+                else -> "Alternative Route ${idx + 1}"
+            }
+            r.copy(routeType = type, label = label)
+        }
+    }
+}
+
+class RealMapDataService(private val context: Context) {
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun searchPlaces(
+        query: String,
+        biasLat: Double? = null,
+        biasLng: Double? = null
+    ): Result<List<RealSearchResult>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext Result.success(emptyList())
+
+        try {
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val viewboxParam = if (biasLat != null && biasLng != null && RealMapEngine.isUsableRealCoordinate(biasLat, biasLng)) {
+                val delta = 0.25
+                "&viewbox=${biasLng - delta},${biasLat + delta},${biasLng + delta},${biasLat - delta}"
+            } else {
+                ""
+            }
+            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&addressdetails=1&q=$encoded$viewboxParam"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", SAFEHER_USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val parsed = RealMapEngine.parseNominatimSearchJson(body)
+                    if (parsed.isNotEmpty()) {
+                        return@withContext Result.success(parsed)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(MAP_SVC_TAG, "Nominatim search failed; attempting Android Geocoder fallback", e)
+        }
+
+        // Android platform Geocoder fallback
+        val geocoderResults = geocodeWithPlatform(trimmed)
+        if (geocoderResults.isNotEmpty()) {
+            Result.success(geocoderResults)
+        } else {
+            Result.failure(IllegalStateException("No matching places found. Check your internet connection or try a broader search."))
+        }
+    }
+
+    suspend fun reverseGeocode(lat: Double, lng: Double): String? = withContext(Dispatchers.IO) {
+        if (!RealMapEngine.isUsableRealCoordinate(lat, lng)) return@withContext null
+
+        // 1. Try Android platform Geocoder first
+        val platformAddress = reverseGeocodeWithPlatform(lat, lng)
+        if (!platformAddress.isNullOrBlank()) return@withContext platformAddress
+
+        // 2. Fallback to OpenStreetMap Nominatim reverse geocoding
+        return@withContext try {
+            val url = String.format(
+                Locale.US,
+                "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=16",
+                lat,
+                lng
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", SAFEHER_USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    RealMapEngine.parseNominatimReverseJson(body)
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(MAP_SVC_TAG, "Reverse geocode failed", e)
+            null
+        }
+    }
+
+    suspend fun fetchNearbyEmergencyPlaces(
+        lat: Double,
+        lng: Double,
+        radiusMeters: Int = 5000
+    ): Result<List<RealPlaceItem>> = withContext(Dispatchers.IO) {
+        if (!RealMapEngine.isUsableRealCoordinate(lat, lng)) {
+            return@withContext Result.failure(IllegalArgumentException("Real GPS coordinates required to search nearby places."))
+        }
+
+        val query = buildString {
+            append("[out:json][timeout:12];(")
+            append("nwr[\"amenity\"~\"^(police|hospital|clinic|pharmacy|fire_station|bus_station)$\"](around:$radiusMeters,$lat,$lng);")
+            append("nwr[\"railway\"~\"^(station|subway_entrance)$\"](around:$radiusMeters,$lat,$lng);")
+            append(");out center 50;")
+        }
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        val endpoints = listOf(
+            "https://overpass-api.de/api/interpreter?data=$encodedQuery",
+            "https://overpass.kumi.systems/api/interpreter?data=$encodedQuery"
+        )
+
+        var lastError: Throwable? = null
+        for (url in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", SAFEHER_USER_AGENT)
+                    .header("Accept", "application/json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val places = RealMapEngine.parseOverpassPlacesJson(body, lat, lng)
+                        return@withContext Result.success(places)
+                    } else {
+                        lastError = IllegalStateException("Overpass HTTP ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(MAP_SVC_TAG, "Overpass endpoint failed: ${e.message}")
+            }
+        }
+        Result.failure(lastError ?: IllegalStateException("Unable to load nearby emergency places."))
+    }
+
+    suspend fun calculateRoutes(
+        originLat: Double,
+        originLng: Double,
+        destLat: Double,
+        destLng: Double,
+        destinationName: String,
+        reports: List<CommunityReport>,
+        activeEvents: List<EmergencyEventRecord>,
+        nearbyPlaces: List<RealPlaceItem>
+    ): Result<List<RealRouteResult>> = withContext(Dispatchers.IO) {
+        if (!RealMapEngine.isUsableRealCoordinate(originLat, originLng) ||
+            !RealMapEngine.isUsableRealCoordinate(destLat, destLng)
+        ) {
+            return@withContext Result.failure(IllegalArgumentException("Valid origin and destination GPS coordinates are required."))
+        }
+
+        val heatPoints = RealMapEngine.computeCrimeHeatmapPoints(reports, activeEvents)
+        val url = String.format(
+            Locale.US,
+            "https://router.project-osrm.org/route/v1/foot/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=true",
+            originLng, originLat, destLng, destLat
+        )
+
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", SAFEHER_USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Routing service HTTP ${resp.code}"))
+                }
+                val body = resp.body?.string().orEmpty()
+                val routes = RealMapEngine.parseOsrmRoutesJson(
+                    json = body,
+                    destinationName = destinationName,
+                    heatPoints = heatPoints,
+                    nearbyPlaces = nearbyPlaces
+                )
+                if (routes.isEmpty()) {
+                    Result.failure(IllegalStateException("No walkable route returned between these coordinates."))
+                } else {
+                    Result.success(routes)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(MAP_SVC_TAG, "OSRM routing failed", e)
+            Result.failure(IllegalStateException("Unable to calculate live route: ${e.message}"))
+        }
+    }
+
+    private suspend fun geocodeWithPlatform(query: String): List<RealSearchResult> {
+        if (!Geocoder.isPresent()) return emptyList()
+        val geocoder = Geocoder(context, Locale.getDefault())
+        return try {
+            val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                suspendCancellableCoroutine { cont ->
+                    geocoder.getFromLocationName(query, 6) { list ->
+                        if (cont.isActive) cont.resume(list)
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                geocoder.getFromLocationName(query, 6).orEmpty()
+            }
+            addresses.mapIndexedNotNull { idx, addr ->
+                if (!RealMapEngine.isUsableRealCoordinate(addr.latitude, addr.longitude)) return@mapIndexedNotNull null
+                val full = (0..addr.maxAddressLineIndex).mapNotNull { addr.getAddressLine(it) }.joinToString(", ")
+                val short = addr.featureName?.takeIf { it.isNotBlank() }
+                    ?: addr.subLocality?.takeIf { it.isNotBlank() }
+                    ?: addr.locality?.takeIf { it.isNotBlank() }
+                    ?: full.substringBefore(",")
+                RealSearchResult(
+                    id = "geo_$idx",
+                    shortName = short.ifBlank { query },
+                    displayName = full.ifBlank { short },
+                    latitude = addr.latitude,
+                    longitude = addr.longitude
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun reverseGeocodeWithPlatform(lat: Double, lng: Double): String? {
+        if (!Geocoder.isPresent()) return null
+        val geocoder = Geocoder(context, Locale.getDefault())
+        return try {
+            val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                suspendCancellableCoroutine { cont ->
+                    geocoder.getFromLocation(lat, lng, 1) { list ->
+                        if (cont.isActive) cont.resume(list)
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                geocoder.getFromLocation(lat, lng, 1).orEmpty()
+            }
+            val addr = addresses.firstOrNull() ?: return null
+            val parts = listOfNotNull(
+                addr.thoroughfare?.takeIf { it.isNotBlank() },
+                addr.subLocality?.takeIf { it.isNotBlank() },
+                addr.locality?.takeIf { it.isNotBlank() },
+                addr.adminArea?.takeIf { it.isNotBlank() }
+            ).distinct()
+            if (parts.isNotEmpty()) parts.joinToString(", ") else addr.getAddressLine(0)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+/**
+ * High-performance live + offline raster tile repository.
+ * Checks: 1) Memory LRU cache -> 2) Downloaded offline region tiles -> 3) Local disk cache -> 4) HTTPS CARTO Voyager (OSM fallback).
+ */
+class LiveMapTileRepository(private val context: Context) {
+
+    private val memoryCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private val diskCacheDir = File(context.cacheDir, "live_map_tiles").apply { mkdirs() }
+    private val offlineMapsRoot = File(context.filesDir, "offline_maps")
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build()
+
+    fun getMemoryCachedTile(z: Int, x: Int, y: Int): Bitmap? = memoryCache.get("$z/$x/$y")
+
+    suspend fun loadTile(z: Int, x: Int, y: Int): Bitmap? = withContext(Dispatchers.IO) {
+        val maxIndex = (1 shl z) - 1
+        if (z < 1 || z > 19 || y < 0 || y > maxIndex) return@withContext null
+        val wrappedX = ((x % (maxIndex + 1)) + (maxIndex + 1)) % (maxIndex + 1)
+        val key = "$z/$wrappedX/$y"
+
+        memoryCache.get(key)?.let { return@withContext it }
+
+        // 1. Check any user-downloaded offline map region first
+        findOfflineTile(z, wrappedX, y)?.let { file ->
+            decodeBitmap(file)?.let { bmp ->
+                memoryCache.put(key, bmp)
+                return@withContext bmp
+            }
+        }
+
+        // 2. Check live disk cache
+        val cachedFile = File(diskCacheDir, "$z/${wrappedX}_$y.png")
+        if (cachedFile.exists() && cachedFile.length() > 128L) {
+            decodeBitmap(cachedFile)?.let { bmp ->
+                memoryCache.put(key, bmp)
+                return@withContext bmp
+            }
+        }
+
+        // 3. Download live crisp street tile (CARTO Voyager -> OSM fallback)
+        val sub = when ((wrappedX + y) % 3) {
+            0 -> "a"
+            1 -> "b"
+            else -> "c"
+        }
+        val urls = listOf(
+            "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedX/$y@2x.png",
+            "https://tile.openstreetmap.org/$z/$wrappedX/$y.png"
+        )
+        for (url in urls) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", SAFEHER_USER_AGENT)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.size > 128) {
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bmp != null) {
+                                cachedFile.parentFile?.mkdirs()
+                                runCatching { cachedFile.writeBytes(bytes) }
+                                memoryCache.put(key, bmp)
+                                return@withContext bmp
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fall through to next provider or return null offline
+            }
+        }
+        null
+    }
+
+    private fun findOfflineTile(z: Int, x: Int, y: Int): File? {
+        if (!offlineMapsRoot.exists()) return null
+        val regions = offlineMapsRoot.listFiles { f -> f.isDirectory } ?: return null
+        for (region in regions) {
+            val candidate = File(region, "$z/$x/$y.png")
+            if (candidate.exists() && candidate.length() > 128L) return candidate
+        }
+        return null
+    }
+
+    private fun decodeBitmap(file: File): Bitmap? {
+        return try {
+            BitmapFactory.decodeFile(file.absolutePath)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

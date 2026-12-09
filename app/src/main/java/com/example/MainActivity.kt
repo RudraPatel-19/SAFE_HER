@@ -1,12 +1,16 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -77,7 +81,6 @@ import com.example.core.DeepLinkValidator
 import com.example.core.SafeDeepLinkTarget
 import com.example.core.SafeHerSecurityLogger
 import com.example.core.configureAppCheck
-import com.example.data.local.IndiaSafetyDirectory
 import com.example.data.local.SecurityPreferences
 import com.example.data.local.SecurityPrefsStore
 import com.example.features.sos.pin.DualPinSetupDialog
@@ -494,6 +497,58 @@ private fun AuthenticatedSafeHerShell(
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val cloudError by viewModel.cloudError.collectAsStateWithLifecycle()
 
+    // Real GIS, Crime Heatmap, Live Sharing, and Community Assistance flows
+    val nearbyPlaces by viewModel.nearbyPlaces.collectAsStateWithLifecycle()
+    val placesLoading by viewModel.placesLoading.collectAsStateWithLifecycle()
+    val placesError by viewModel.placesError.collectAsStateWithLifecycle()
+    val mapSearchResults by viewModel.mapSearchResults.collectAsStateWithLifecycle()
+    val mapSearchLoading by viewModel.mapSearchLoading.collectAsStateWithLifecycle()
+    val mapSearchError by viewModel.mapSearchError.collectAsStateWithLifecycle()
+    val calculatedRoutes by viewModel.calculatedRoutes.collectAsStateWithLifecycle()
+    val selectedMapRoute by viewModel.selectedMapRoute.collectAsStateWithLifecycle()
+    val routeLoading by viewModel.routeLoading.collectAsStateWithLifecycle()
+    val routeError by viewModel.routeError.collectAsStateWithLifecycle()
+    val selectedDestination by viewModel.selectedDestination.collectAsStateWithLifecycle()
+    val selectedDestinationLabel by viewModel.selectedDestinationLabel.collectAsStateWithLifecycle()
+    val crimeHeatmapPoints by viewModel.crimeHeatmapPoints.collectAsStateWithLifecycle()
+    val myLocationShare by viewModel.myLocationShare.collectAsStateWithLifecycle()
+    val incomingLocationShares by viewModel.incomingLocationShares.collectAsStateWithLifecycle()
+    val assistanceRequests by viewModel.assistanceRequests.collectAsStateWithLifecycle()
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            viewModel.refreshLiveLocation()
+            viewModel.startContinuousRealGpsTracking()
+        } else {
+            viewModel.showMessage("Location permission is required for live GPS, nearby emergency places, and routing.")
+        }
+    }
+    val requestLocationPermission: () -> Unit = {
+        locationPermissionLauncher.launch(
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        )
+    }
+    val openLocationSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }.onFailure {
+            viewModel.showMessage("Please enable Location Services in device Settings.")
+        }
+    }
+
+    LaunchedEffect(currentUserId, hardware.permissionGranted) {
+        if (hardware.permissionGranted) {
+            viewModel.startContinuousRealGpsTracking()
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by remember { mutableStateOf(SafeHerTab.HOME) }
     var alertsInitialSection by remember { mutableIntStateOf(0) }
@@ -718,11 +773,15 @@ private fun AuthenticatedSafeHerShell(
                 Box(Modifier.padding(inner)) {
                     SafetyGuidesAndHelplinesScreen(
                         isHindi = isHindi,
+                        realNearbyPlaces = nearbyPlaces,
                         onBack = { subScreen = SubOverlayScreen.NONE },
                         onDialNumber = viewModel::dialEmergency,
-                        onNavigateToPlace = { placeName ->
-                            val best = IndiaSafetyDirectory.buildRoutesForDestination(placeName).first()
-                            viewModel.selectRouteAndDestination(placeName, best)
+                        onOpenLiveSafePlaces = {
+                            subScreen = SubOverlayScreen.NONE
+                            selectedTab = SafeHerTab.SAFE_PLACES
+                        },
+                        onNavigateToRealPlace = { place ->
+                            viewModel.calculateRealRouteTo(place.latitude, place.longitude, place.name)
                             subScreen = SubOverlayScreen.NONE
                             selectedTab = SafeHerTab.SAFE_ROUTES
                         }
@@ -814,19 +873,10 @@ private fun AuthenticatedSafeHerShell(
                         hardwareStatus = hardware,
                         activeJourney = activeJourney,
                         guardians = guardians,
-                        onStartOrStopJourney = {
-                            if (activeJourney.active) {
-                                viewModel.completeSafeJourneyArrived()
-                            } else {
-                                viewModel.startSafeJourney(
-                                    destination = activeJourney.destinationLabel,
-                                    route = activeJourney.selectedRoute,
-                                    checkInMinutes = 5,
-                                    sharedWithGuardians = true,
-                                    autoSosEnabled = true
-                                )
-                            }
-                        },
+                        myLocationShare = myLocationShare,
+                        incomingLocationShares = incomingLocationShares,
+                        onStartLiveCloudShare = viewModel::startLiveCloudLocationShare,
+                        onStopLiveCloudShare = viewModel::stopLiveCloudLocationShare,
                         onToggleGuardianLiveShare = { g, _ ->
                             viewModel.toggleGuardianLiveShare(g)
                         },
@@ -925,7 +975,9 @@ private fun AuthenticatedSafeHerShell(
                         onSetFieldTestMode = viewModel::setFieldTestMode,
                         onScanMeshPeers = viewModel::scanOfflineMeshPeers,
                         onStopMeshScan = viewModel::stopOfflineMesh,
-                        onRegisterVolunteer = viewModel::registerAsVolunteer,
+                        onRegisterVolunteer = { area, radius, skills, avail ->
+                            viewModel.registerAsVolunteer(area, radius, skills, avail, shareRealGps = false)
+                        },
                         onSubmitReport = viewModel::submitCommunityReport,
                         onOpenMapForLocation = {
                             subScreen = SubOverlayScreen.NONE
@@ -939,7 +991,14 @@ private fun AuthenticatedSafeHerShell(
                         offlinePackets = offlinePackets,
                         onFlushOfflineQueue = viewModel::syncPendingOfflineData,
                         onConnectMeshPeer = viewModel::connectToMeshPeer,
-                        onDisconnectMeshPeer = viewModel::disconnectMeshPeer
+                        onDisconnectMeshPeer = viewModel::disconnectMeshPeer,
+                        currentUserId = currentUserId,
+                        assistanceRequests = assistanceRequests,
+                        onSendAssistanceRequest = viewModel::sendAssistanceRequest,
+                        onRespondAssistanceRequest = viewModel::respondToAssistanceRequest,
+                        onDeleteOwnReport = viewModel::deleteOwnCommunityReport,
+                        onResolveOwnReport = viewModel::resolveOwnCommunityReport,
+                        onRegisterVolunteerWithLocation = viewModel::registerAsVolunteer
                     )
                 }
             }
@@ -1137,8 +1196,7 @@ private fun AuthenticatedSafeHerShell(
                                 },
                                 onOpenSosScreen = { selectedTab = SafeHerTab.SOS },
                                 onSearchDestination = { query ->
-                                    val best = IndiaSafetyDirectory.buildRoutesForDestination(query).first()
-                                    viewModel.selectRouteAndDestination(query, best)
+                                    viewModel.searchMapArea(query)
                                     selectedTab = SafeHerTab.SAFE_ROUTES
                                 },
                                 onOpenSafeRoutes = { selectedTab = SafeHerTab.SAFE_ROUTES },
@@ -1161,55 +1219,50 @@ private fun AuthenticatedSafeHerShell(
                             )
 
                             SafeHerTab.SAFE_ROUTES -> SafeMapNavigatorScreen(
-                                isHindi = isHindi,
-                                languageCode = prefs.language,
-                                prefs = prefs,
-                                journeys = journeys,
                                 hardware = hardware,
                                 activeJourney = activeJourney,
-                                guardians = guardians,
+                                nearbyPlaces = nearbyPlaces,
+                                placesLoading = placesLoading,
+                                placesError = placesError,
+                                searchResults = mapSearchResults,
+                                searchLoading = mapSearchLoading,
+                                searchError = mapSearchError,
+                                calculatedRoutes = calculatedRoutes,
+                                selectedRoute = selectedMapRoute,
+                                routeLoading = routeLoading,
+                                routeError = routeError,
+                                selectedDestination = selectedDestination,
+                                selectedDestinationLabel = selectedDestinationLabel,
                                 communityReports = communityReports,
-                                breadcrumbs = breadcrumbs,
-                                unreadAlertsCount = unreadAlerts,
-                                onSelectRoute = viewModel::selectRouteAndDestination,
-                                onStartJourney = viewModel::startSafeJourney,
-                                onConfirmCheckIn = viewModel::confirmJourneyCheckIn,
-                                onTogglePauseJourney = viewModel::togglePauseJourney,
-                                onAdvanceTurnStep = viewModel::advanceTurnStep,
-                                onRecalculateSafestRoute = viewModel::recalculateSafestRoute,
-                                onTriggerLongStop = viewModel::triggerLongStopWarning,
-                                onSimulateDeviation = viewModel::simulateRouteDeviationOrDelay,
-                                onEmergencyReroute = viewModel::emergencyRerouteToSafeHaven,
-                                onCompleteJourney = viewModel::completeSafeJourneyArrived,
-                                onCancelJourney = viewModel::cancelSafeJourney,
-                                onSubmitJourneyFeedback = viewModel::submitJourneyFeedback,
-                                onToggleFavoriteRoute = viewModel::toggleFavoriteRoute,
-                                onDownloadOfflineMap = { subScreen = SubOverlayScreen.OFFLINE_MAPS },
-                                onSpeakGuidance = viewModel::speakGuidance,
-                                onVoiceDestinationSpoken = { spoken ->
-                                    viewModel.handleVoiceResult(spoken) {}
+                                heatPoints = crimeHeatmapPoints,
+                                volunteers = volunteers,
+                                incomingShares = incomingLocationShares,
+                                onSearchArea = viewModel::searchMapArea,
+                                onClearSearch = viewModel::clearMapSearch,
+                                onSelectSearchResult = viewModel::selectMapSearchResult,
+                                onRefreshNearbyPlaces = { lat, lng ->
+                                    viewModel.loadNearbyEmergencyPlaces(lat, lng)
                                 },
-                                onDialPlace = viewModel::dialEmergency,
-                                onQuickDropReport = { px, py ->
-                                    reportPrefillCoords = px to py
-                                    alertsInitialSection = 2
-                                    subScreen = SubOverlayScreen.INCIDENT_REPORTING
-                                },
-                                onRefreshLocation = viewModel::refreshLiveLocation,
-                                onShareLiveLocation = {
-                                    context.startActivity(
-                                        Intent.createChooser(
-                                            viewModel.buildLiveLocationShareIntent(),
-                                            "Share Live Location"
-                                        )
+                                onRouteToCoordinate = viewModel::calculateRealRouteTo,
+                                onSelectRouteOption = viewModel::selectRealRouteOption,
+                                onClearRoute = viewModel::clearCalculatedRoute,
+                                onStartJourney = { route, destName ->
+                                    viewModel.startSafeJourneyFromRealRoute(
+                                        destination = destName,
+                                        route = route,
+                                        checkInMinutes = 5,
+                                        sharedWithGuardians = true,
+                                        autoSosEnabled = true
                                     )
                                 },
-                                onOpenGuardians = { subScreen = SubOverlayScreen.GUARDIANS },
-                                onOpenSos = { selectedTab = SafeHerTab.SOS },
-                                onOpenAlerts = {
-                                    alertsInitialSection = 0
-                                    subScreen = SubOverlayScreen.INCIDENT_REPORTING
-                                }
+                                onConfirmCheckIn = viewModel::confirmJourneyCheckIn,
+                                onCompleteJourney = viewModel::completeSafeJourneyArrived,
+                                onSubmitGeoIncidentReport = viewModel::submitGeoIncidentReport,
+                                onRequestLocationPermission = requestLocationPermission,
+                                onOpenLocationSettings = openLocationSettings,
+                                onRefreshGps = viewModel::refreshLiveLocation,
+                                onDialPlace = viewModel::dialEmergency,
+                                onDownloadOfflineMap = { subScreen = SubOverlayScreen.OFFLINE_MAPS }
                             )
 
                             SafeHerTab.SOS -> SosCommandScreen(
@@ -1258,9 +1311,14 @@ private fun AuthenticatedSafeHerShell(
                             )
 
                             SafeHerTab.SAFE_PLACES -> SafePlacesScreen(
+                                hardware = hardware,
+                                places = nearbyPlaces,
+                                isLoading = placesLoading,
+                                errorMessage = placesError,
+                                onRefreshPlaces = { viewModel.loadNearbyEmergencyPlaces() },
+                                onRequestLocationPermission = requestLocationPermission,
                                 onNavigateToPlace = { place ->
-                                    val best = IndiaSafetyDirectory.buildRoutesForDestination(place.name).first()
-                                    viewModel.selectRouteAndDestination(place.name, best)
+                                    viewModel.calculateRealRouteTo(place.latitude, place.longitude, place.name)
                                     selectedTab = SafeHerTab.SAFE_ROUTES
                                 },
                                 onCallNumber = viewModel::dialEmergency

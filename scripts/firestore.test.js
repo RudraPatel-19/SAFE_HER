@@ -635,3 +635,195 @@ test("Account Deletion: owner can delete own emergency_events, relay_logs, and c
   await assertSucceeds(reportRef.delete());
 });
 
+test("Geo-Tagged Community Reports & Opt-In Volunteer Coordinates: valid real lat/lng succeeds, out-of-range fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = pastTime(4000);
+
+  await assertSucceeds(
+    aliceDb.collection("community_reports").doc("geo_rep_1").set({
+      authorUid: ALICE_UID,
+      visibility: "COMMUNITY",
+      anonymous: true,
+      reporterLabel: "Anonymous",
+      category: "HARASSMENT",
+      severity: "HIGH",
+      locationLabel: "Andheri West Metro Gate",
+      mapX: 0.5,
+      mapY: 0.5,
+      latitude: 19.1197,
+      longitude: 72.8464,
+      hasRealCoordinates: true,
+      description: "Verbal harassment reported near east footbridge.",
+      hasEvidencePhoto: false,
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("community_reports").doc("geo_rep_bad").set({
+      authorUid: ALICE_UID,
+      visibility: "COMMUNITY",
+      anonymous: true,
+      reporterLabel: "Anonymous",
+      category: "HARASSMENT",
+      severity: "HIGH",
+      locationLabel: "Invalid Coords",
+      mapX: 0.5,
+      mapY: 0.5,
+      latitude: 120.0,
+      longitude: 72.8464,
+      hasRealCoordinates: true,
+      description: "Invalid latitude should be rejected.",
+      hasEvidencePhoto: false,
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("volunteers").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      visibility: "PUBLIC",
+      displayName: "Riya",
+      areaLabel: "Andheri West",
+      available: true,
+      radiusKm: 4,
+      skills: "Safe Escort",
+      verificationStatus: "SELF_REGISTERED",
+      latitude: 19.1197,
+      longitude: 72.8464,
+      locationSharingEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Live Location Shares: owner CRUD + authorized email recipient read succeed; unauthorized user denied", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com" })
+    .firestore();
+  const guardianDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "guardian@example.com" })
+    .firestore();
+  const strangerDb = testEnv
+    .authenticatedContext("stranger_99", { email: "stranger@example.com" })
+    .firestore();
+  const ts = pastTime(3000);
+
+  const shareRef = aliceDb.collection("location_shares").doc(ALICE_UID);
+  await assertSucceeds(
+    shareRef.set({
+      ownerUid: ALICE_UID,
+      ownerName: "Alice",
+      active: true,
+      latitude: 19.1136,
+      longitude: 72.8697,
+      accuracyMeters: 8.5,
+      locationLabel: "Andheri East, Mumbai",
+      sharedWithEmails: ["guardian@example.com"],
+      expiresAtMs: Date.now() + 3600000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Authorized recipient can read active share
+  await assertSucceeds(guardianDb.collection("location_shares").doc(ALICE_UID).get());
+  await assertSucceeds(
+    guardianDb
+      .collection("location_shares")
+      .where("active", "==", true)
+      .where("sharedWithEmails", "array-contains", "guardian@example.com")
+      .get()
+  );
+
+  // Recipient cannot mutate or delete owner's share
+  await assertFails(
+    guardianDb.collection("location_shares").doc(ALICE_UID).update({ active: false, updatedAt: pastTime(1000) })
+  );
+  await assertFails(guardianDb.collection("location_shares").doc(ALICE_UID).delete());
+
+  // Stranger cannot read share
+  await assertFails(strangerDb.collection("location_shares").doc(ALICE_UID).get());
+
+  // Owner can stop/delete share
+  await assertSucceeds(shareRef.delete());
+});
+
+test("Assistance Requests & User Notifications: participant workflow enforced; self-request and third-party access denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext("stranger_77").firestore();
+  const ts = pastTime(3000);
+
+  // Self-request must fail
+  await assertFails(
+    aliceDb.collection("assistance_requests").doc("req_self").set({
+      requesterUid: ALICE_UID,
+      requesterName: "Alice",
+      volunteerUid: ALICE_UID,
+      volunteerName: "Alice",
+      message: "Self request should fail",
+      locationLabel: "Station",
+      latitude: 19.11,
+      longitude: 72.86,
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid requester -> volunteer request succeeds
+  const reqRef = aliceDb.collection("assistance_requests").doc("req_1");
+  await assertSucceeds(
+    reqRef.set({
+      requesterUid: ALICE_UID,
+      requesterName: "Alice",
+      volunteerUid: BOB_UID,
+      volunteerName: "Bob Helper",
+      message: "Please escort me from metro exit gate 2.",
+      locationLabel: "Metro Exit 2",
+      latitude: 19.1136,
+      longitude: 72.8697,
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Volunteer can read & accept; stranger is denied
+  await assertSucceeds(bobDb.collection("assistance_requests").doc("req_1").get());
+  await assertFails(strangerDb.collection("assistance_requests").doc("req_1").get());
+  await assertSucceeds(
+    bobDb.collection("assistance_requests").doc("req_1").update({
+      status: "ACCEPTED",
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertFails(
+    strangerDb.collection("assistance_requests").doc("req_1").update({
+      status: "RESOLVED",
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Owner-only notifications subcollection
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("notifications").doc("n_1").set({
+      title: "Live Share Started",
+      body: "Sharing live location for 60 minutes.",
+      category: "LOCATION_SHARE",
+      read: false,
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("notifications").doc("n_1").get()
+  );
+});
+
+

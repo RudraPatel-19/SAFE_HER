@@ -2,6 +2,15 @@ import CoreLocation
 import Foundation
 import MapKit
 
+struct CrimeHeatPointRecord: Identifiable {
+    let id: String
+    let coordinate: CLLocationCoordinate2D
+    let weight: Double
+    let severity: String
+    let category: String
+    let radiusMeters: CLLocationDistance
+}
+
 @MainActor
 final class SafeRoutesViewModel: ObservableObject {
     @Published var destinationQuery: String = ""
@@ -14,7 +23,11 @@ final class SafeRoutesViewModel: ObservableObject {
     @Published private(set) var activeJourney: SafeJourneyRecord?
 
     @Published private(set) var nearbyPlaces: [NearbySafePlace] = []
+    @Published private(set) var mapPolicePlaces: [NearbySafePlace] = []
+    @Published private(set) var mapHospitalPlaces: [NearbySafePlace] = []
+    @Published private(set) var communityReports: [CommunityReportRecord] = []
     @Published var selectedPlaceFilter: String = "Police Station"
+    @Published var showHeatmap: Bool = true
 
     @Published private(set) var isSearchingRoute: Bool = false
     @Published private(set) var isSearchingPlaces: Bool = false
@@ -42,6 +55,126 @@ final class SafeRoutesViewModel: ObservableObject {
         routes.first { $0.id == selectedRouteId } ?? routes.first
     }
 
+    /// Real Firestore-backed Crime & Safety Density Heatmap points.
+    /// Zero fake/static hotspots — returns empty array when 0 real geo-tagged reports exist.
+    var crimeHeatmapPoints: [CrimeHeatPointRecord] {
+        communityReports.compactMap { report in
+            guard report.hasRealCoordinates,
+                  report.status != .resolved,
+                  report.category != .safeHaven,
+                  !(report.latitude == 0.0 && report.longitude == 0.0) else {
+                return nil
+            }
+            let baseWeight: Double = {
+                switch report.severity {
+                case .high: return 0.90
+                case .medium: return 0.62
+                case .low: return 0.35
+                }
+            }()
+            let catBoost: Double = (report.category == .harassment || report.category == .unsafeLocation) ? 0.08 : 0.0
+            let weight = min(1.0, baseWeight + catBoost)
+            let radius: CLLocationDistance = {
+                switch report.severity {
+                case .high: return 380
+                case .medium: return 260
+                case .low: return 180
+                }
+            }()
+            return CrimeHeatPointRecord(
+                id: "heat_\(report.id)",
+                coordinate: CLLocationCoordinate2D(latitude: report.latitude, longitude: report.longitude),
+                weight: weight,
+                severity: report.severity.rawValue,
+                category: report.category.rawValue,
+                radiusMeters: radius
+            )
+        }
+    }
+
+    func loadMapSafetyLayers(around centerOverride: CLLocationCoordinate2D? = nil) async {
+        // 1. Load genuine geo-tagged Firestore community reports for incident pins + Crime Heatmap
+        if let reports = try? await firestoreRepository.fetchCommunityReports(limit: 40) {
+            communityReports = reports
+        }
+
+        // 2. Determine search anchor (explicit center or real GPS)
+        let anchor: CLLocationCoordinate2D?
+        if let centerOverride {
+            anchor = centerOverride
+        } else {
+            let current = await locationService.captureCurrentLocation()
+            anchor = current.isAvailable
+                ? CLLocationCoordinate2D(latitude: current.latitude, longitude: current.longitude)
+                : nil
+        }
+
+        guard let center = anchor else { return }
+
+        async let policeTask = try? mapRoutingService.searchNearbySafePlaces(
+            around: center,
+            query: "Police Station",
+            categoryLabel: "Police Station"
+        )
+        async let hospitalTask = try? mapRoutingService.searchNearbySafePlaces(
+            around: center,
+            query: "Hospital",
+            categoryLabel: "Hospital"
+        )
+
+        let (police, hospitals) = await (policeTask, hospitalTask)
+        if let police { mapPolicePlaces = police }
+        if let hospitals { mapHospitalPlaces = hospitals }
+    }
+
+    func submitGeoIncidentReport(
+        category: CommunityReportCategory,
+        severity: CommunityReportSeverity,
+        locationLabel: String,
+        description: String,
+        anonymous: Bool,
+        coordinate: CLLocationCoordinate2D
+    ) async {
+        guard let session = authRepository.currentSession else {
+            errorMessage = FirestoreRepositoryError.unauthenticated.localizedDescription
+            return
+        }
+        errorMessage = nil
+        statusMessage = nil
+
+        let report = CommunityReportRecord(
+            id: "rep_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(14))",
+            authorUid: session.uid,
+            visibility: "COMMUNITY",
+            anonymous: anonymous,
+            reporterLabel: anonymous ? "Anonymous" : (session.email ?? "SafeHer Member"),
+            category: category,
+            severity: severity,
+            locationLabel: locationLabel,
+            mapX: 0.5,
+            mapY: 0.5,
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            hasRealCoordinates: !(coordinate.latitude == 0.0 && coordinate.longitude == 0.0),
+            description: description,
+            hasEvidencePhoto: false,
+            status: .open
+        )
+
+        do {
+            try await firestoreRepository.submitCommunityReport(
+                report,
+                isEmailVerified: session.isEmailVerified
+            )
+            statusMessage = "Geo-tagged safety report published to live map & heatmap."
+            if let refreshed = try? await firestoreRepository.fetchCommunityReports(limit: 40) {
+                communityReports = refreshed
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func findRoutes() async {
         errorMessage = nil
         statusMessage = nil
@@ -65,6 +198,7 @@ final class SafeRoutesViewModel: ObservableObject {
             destinationCoordinate = result.destinationCoordinate
             routes = result.routes
             selectedRouteId = result.routes.first?.id
+            await loadMapSafetyLayers(around: result.destinationCoordinate)
         } catch {
             errorMessage = error.localizedDescription
         }

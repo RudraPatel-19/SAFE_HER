@@ -939,7 +939,10 @@ class SafeHerCloudRepository(
         mapY: Double,
         description: String,
         hasEvidencePhoto: Boolean,
-        documentId: String? = null
+        documentId: String? = null,
+        latitude: Double = 0.0,
+        longitude: Double = 0.0,
+        hasRealCoordinates: Boolean = false
     ): Result<String> {
         var path = "community_reports"
         return try {
@@ -964,7 +967,11 @@ class SafeHerCloudRepository(
                     return Result.success(docRef.id)
                 }
             }
-            val payload = mapOf(
+            val validCoords = hasRealCoordinates &&
+                !latitude.isNaN() && !longitude.isNaN() &&
+                latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
+                !(latitude == 0.0 && longitude == 0.0)
+            val payload = mutableMapOf<String, Any>(
                 "authorUid" to uid,
                 "visibility" to "COMMUNITY",
                 "anonymous" to anonymous,
@@ -974,6 +981,9 @@ class SafeHerCloudRepository(
                 "locationLabel" to cleanLoc,
                 "mapX" to mapX.coerceIn(0.0, 1.0),
                 "mapY" to mapY.coerceIn(0.0, 1.0),
+                "latitude" to if (validCoords) latitude else 0.0,
+                "longitude" to if (validCoords) longitude else 0.0,
+                "hasRealCoordinates" to validCoords,
                 "description" to cleanDesc,
                 "hasEvidencePhoto" to hasEvidencePhoto,
                 "status" to "OPEN",
@@ -986,6 +996,59 @@ class SafeHerCloudRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCommunityReport(
+        reportId: String,
+        description: String,
+        severity: String,
+        status: String = "OPEN"
+    ): Result<Unit> {
+        val safeId = safeFirestoreDocId(reportId) ?: return Result.failure(IllegalArgumentException("Invalid report ID"))
+        val path = "community_reports/$safeId"
+        return try {
+            requireUserId()
+            val cleanDesc = description.trim().take(600)
+            require(cleanDesc.length >= 3 && !SecurityInputValidator.containsHtmlOrScript(cleanDesc)) {
+                "Please provide a valid plain-text description."
+            }
+            val safeSeverity = SafeHerDomainRules.normalizeSeverity(severity)
+            val safeStatus = when (status.uppercase()) {
+                "OPEN", "REVIEWED", "RESOLVED" -> status.uppercase()
+                else -> "OPEN"
+            }
+            executeGuarded {
+                db.collection("community_reports").document(safeId).update(
+                    mapOf(
+                        "description" to cleanDesc,
+                        "severity" to safeSeverity,
+                        "status" to safeStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCommunityReport(reportId: String): Result<Unit> {
+        val safeId = safeFirestoreDocId(reportId) ?: return Result.failure(IllegalArgumentException("Invalid report ID"))
+        val path = "community_reports/$safeId"
+        return try {
+            requireUserId()
+            executeGuarded { db.collection("community_reports").document(safeId).delete().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -1075,7 +1138,10 @@ class SafeHerCloudRepository(
         available: Boolean,
         radiusKm: Long,
         skills: String,
-        alsoUpdateUserVolunteerMode: Boolean = false
+        alsoUpdateUserVolunteerMode: Boolean = false,
+        latitude: Double = 0.0,
+        longitude: Double = 0.0,
+        locationSharingEnabled: Boolean = false
     ): Result<Unit> {
         var path = "volunteers/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {
@@ -1085,8 +1151,12 @@ class SafeHerCloudRepository(
             path = docRef.path
             val exists = executeGuarded { docRef.get().await().exists() }
             val cleanName = displayName.trim().ifBlank { "SafeHer Helper" }.take(80)
-            val cleanArea = areaLabel.trim().ifBlank { "Gandhinagar Sector" }.take(120)
+            val cleanArea = areaLabel.trim().ifBlank { "Local Community" }.take(120)
             val cleanSkills = skills.trim().ifBlank { "First Response & Safe Escort" }.take(160)
+            val validCoords = locationSharingEnabled &&
+                !latitude.isNaN() && !longitude.isNaN() &&
+                latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
+                !(latitude == 0.0 && longitude == 0.0)
             rejectMarkupOrUnsafeStrings(
                 mapOf("displayName" to cleanName, "areaLabel" to cleanArea, "skills" to cleanSkills),
                 "upsert_volunteer"
@@ -1102,6 +1172,9 @@ class SafeHerCloudRepository(
                             "available" to available,
                             "radiusKm" to radiusKm.coerceIn(1L, 25L),
                             "skills" to cleanSkills,
+                            "latitude" to if (validCoords) latitude else 0.0,
+                            "longitude" to if (validCoords) longitude else 0.0,
+                            "locationSharingEnabled" to validCoords,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
@@ -1117,6 +1190,9 @@ class SafeHerCloudRepository(
                             "radiusKm" to radiusKm.coerceIn(1L, 25L),
                             "skills" to cleanSkills,
                             "verificationStatus" to "SELF_REGISTERED",
+                            "latitude" to if (validCoords) latitude else 0.0,
+                            "longitude" to if (validCoords) longitude else 0.0,
+                            "locationSharingEnabled" to validCoords,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -1329,6 +1405,324 @@ class SafeHerCloudRepository(
             }
             executeGuarded { docRef.set(payload).await() }
             Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 10. REAL-TIME LOCATION SHARING (Authorized Contacts Only) ---
+    fun observeMyEmergencyEvents(): Flow<List<EmergencyEventRecord>> = flow {
+        val uid = requireUserId()
+        val path = "emergency_events"
+        emitAll(
+            db.collection("emergency_events")
+                .whereEqualTo("userId", uid)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        EmergencyEventRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeMyLocationShare(): Flow<LiveLocationShare?> = flow {
+        val uid = requireUserId()
+        val path = "location_shares/$uid"
+        emitAll(
+            db.collection("location_shares")
+                .document(uid)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(LiveLocationShare::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .logFirestoreErrors(uid, OperationType.GET, path)
+        )
+    }
+
+    fun observeSharedWithMeLocations(): Flow<List<LiveLocationShare>> = flow {
+        val uid = requireUserId()
+        val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+        if (myEmail.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "location_shares"
+        emitAll(
+            db.collection("location_shares")
+                .whereEqualTo("active", true)
+                .whereArrayContains("sharedWithEmails", myEmail)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    val now = System.currentTimeMillis()
+                    snap.toObjects(
+                        LiveLocationShare::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).filter { it.ownerUid != uid && (it.expiresAtMs == 0L || it.expiresAtMs > now) }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun startOrUpdateLiveLocationShare(
+        ownerName: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float,
+        locationLabel: String,
+        sharedWithEmails: List<String>,
+        expiresAtMs: Long,
+        active: Boolean = true
+    ): Result<Unit> {
+        var path = "location_shares"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("location_shares").document(uid)
+            path = docRef.path
+            val cleanName = ownerName.trim().ifBlank { "SafeHer Member" }.take(80)
+            val cleanLabel = locationLabel.trim().ifBlank { "Live GPS Location" }.take(160)
+            val cleanEmails = sharedWithEmails
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() && it.contains("@") && it.length <= 120 }
+                .distinct()
+                .take(10)
+            rejectMarkupOrUnsafeStrings(mapOf("ownerName" to cleanName, "locationLabel" to cleanLabel), "live_share")
+            val safeLat = if (latitude.isNaN() || latitude.isInfinite()) 0.0 else latitude.coerceIn(-90.0, 90.0)
+            val safeLng = if (longitude.isNaN() || longitude.isInfinite()) 0.0 else longitude.coerceIn(-180.0, 180.0)
+            val safeAcc = if (accuracyMeters.isNaN() || accuracyMeters.isInfinite()) -1.0 else accuracyMeters.toDouble().coerceIn(-1.0, 50000.0)
+            val exists = executeGuarded { docRef.get().await().exists() }
+            if (exists) {
+                executeGuarded {
+                    docRef.update(
+                        mapOf(
+                            "ownerName" to cleanName,
+                            "latitude" to safeLat,
+                            "longitude" to safeLng,
+                            "accuracyMeters" to safeAcc,
+                            "locationLabel" to cleanLabel,
+                            "sharedWithEmails" to cleanEmails,
+                            "active" to active,
+                            "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else {
+                executeGuarded {
+                    docRef.set(
+                        mapOf(
+                            "ownerUid" to uid,
+                            "ownerName" to cleanName,
+                            "latitude" to safeLat,
+                            "longitude" to safeLng,
+                            "accuracyMeters" to safeAcc,
+                            "locationLabel" to cleanLabel,
+                            "sharedWithEmails" to cleanEmails,
+                            "active" to active,
+                            "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun stopLiveLocationShare(): Result<Unit> {
+        var path = "location_shares"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("location_shares").document(uid)
+            path = docRef.path
+            val snap = executeGuarded { docRef.get().await() }
+            if (snap.exists()) {
+                executeGuarded { docRef.delete().await() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 11. COMMUNITY ASSISTANCE REQUESTS (Requester <-> Opted-In Volunteer) ---
+    fun observeOutgoingAssistanceRequests(): Flow<List<CommunityAssistanceRequest>> = flow {
+        val uid = requireUserId()
+        val path = "assistance_requests"
+        emitAll(
+            db.collection("assistance_requests")
+                .whereEqualTo("requesterUid", uid)
+                .limit(25)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        CommunityAssistanceRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeIncomingAssistanceRequests(): Flow<List<CommunityAssistanceRequest>> = flow {
+        val uid = requireUserId()
+        val path = "assistance_requests"
+        emitAll(
+            db.collection("assistance_requests")
+                .whereEqualTo("volunteerUid", uid)
+                .limit(25)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        CommunityAssistanceRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun sendAssistanceRequest(
+        requesterName: String,
+        volunteerUid: String,
+        volunteerName: String,
+        message: String,
+        locationLabel: String,
+        latitude: Double,
+        longitude: Double
+    ): Result<String> {
+        var path = "assistance_requests"
+        return try {
+            val uid = requireUserId()
+            require(volunteerUid.isNotBlank() && volunteerUid != uid) {
+                "Cannot send an assistance request to yourself."
+            }
+            val cleanMsg = message.trim().take(300)
+            require(cleanMsg.length >= 3 && !SecurityInputValidator.containsHtmlOrScript(cleanMsg)) {
+                "Please enter a brief plain-text assistance message."
+            }
+            val cleanReqName = requesterName.trim().ifBlank { "SafeHer Member" }.take(80)
+            val cleanVolName = volunteerName.trim().ifBlank { "Community Helper" }.take(80)
+            val cleanLoc = locationLabel.trim().ifBlank { "Location unavailable" }.take(160)
+            rejectMarkupOrUnsafeStrings(
+                mapOf("requesterName" to cleanReqName, "volunteerName" to cleanVolName, "locationLabel" to cleanLoc),
+                "send_assistance_request"
+            )
+            val docRef = db.collection("assistance_requests").document()
+            path = docRef.path
+            val payload = mapOf(
+                "requesterUid" to uid,
+                "requesterName" to cleanReqName,
+                "volunteerUid" to volunteerUid,
+                "volunteerName" to cleanVolName,
+                "message" to cleanMsg,
+                "locationLabel" to cleanLoc,
+                "latitude" to latitude.coerceIn(-90.0, 90.0),
+                "longitude" to longitude.coerceIn(-180.0, 180.0),
+                "status" to "PENDING",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            executeGuarded { docRef.set(payload).await() }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToAssistanceRequest(requestId: String, newStatus: String): Result<Unit> {
+        val safeId = safeFirestoreDocId(requestId) ?: return Result.failure(IllegalArgumentException("Invalid request ID"))
+        val path = "assistance_requests/$safeId"
+        return try {
+            requireUserId()
+            val normalized = when (newStatus.uppercase()) {
+                "ACCEPTED", "DECLINED", "RESOLVED", "CANCELLED" -> newStatus.uppercase()
+                else -> "RESOLVED"
+            }
+            executeGuarded {
+                db.collection("assistance_requests").document(safeId).update(
+                    mapOf(
+                        "status" to normalized,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 12. OWNER-PRIVATE SAFETY NOTIFICATION HISTORY ---
+    fun observeUserNotifications(): Flow<List<UserNotificationRecord>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/notifications"
+        emitAll(
+            db.collection("users").document(uid).collection("notifications")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(30)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        UserNotificationRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun recordUserNotification(
+        title: String,
+        body: String,
+        category: String = "SAFETY"
+    ): Result<String> {
+        var path = "users/notifications"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = SecurityInputValidator.stripHtmlTags(title).trim().ifBlank { "SafeHer Alert" }.take(120)
+            val cleanBody = SecurityInputValidator.stripHtmlTags(body).trim().ifBlank { "Safety event logged." }.take(500)
+            val safeCat = when (category.uppercase()) {
+                "SOS", "LOCATION_SHARE", "COMMUNITY", "SYSTEM", "SAFETY" -> category.uppercase()
+                else -> "SAFETY"
+            }
+            val docRef = db.collection("users").document(uid).collection("notifications").document()
+            path = docRef.path
+            executeGuarded {
+                docRef.set(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "body" to cleanBody,
+                        "category" to safeCat,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

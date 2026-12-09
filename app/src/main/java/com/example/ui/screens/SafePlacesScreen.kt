@@ -20,13 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalPharmacy
 import androidx.compose.material.icons.filled.LocalPolice
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,45 +44,48 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.local.IndiaSafetyDirectory
-import com.example.data.local.NearbySafePlace
+import com.example.core.HardwareStatus
+import com.example.features.maps.RealPlaceItem
 import com.example.ui.components.SafeHerCard
 import com.example.ui.theme.BrandPrimaryDark
 import com.example.ui.theme.BrandPrimarySoft
 import com.example.ui.theme.BrandSuccessDark
 import com.example.ui.theme.BrandSuccessSoft
+import com.example.ui.theme.SosCrimson
 
 /**
- * Dedicated Safe Places tab showing verified nearby police stations, hospitals,
- * 24/7 pharmacies, women's help desks, and safe havens with direct Call & Navigate actions.
+ * Real-data Safe Places screen populated dynamically from live GPS + OpenStreetMap Overpass API.
+ * Zero hardcoded cities or static sample places.
  */
 @Composable
 fun SafePlacesScreen(
-    onNavigateToPlace: (NearbySafePlace) -> Unit,
+    hardware: HardwareStatus,
+    places: List<RealPlaceItem>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onRefreshPlaces: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
+    onNavigateToPlace: (RealPlaceItem) -> Unit,
     onCallNumber: (String) -> Unit
 ) {
-    val allPlaces = remember { IndiaSafetyDirectory.nearbySafePlaces }
     val categories = remember {
         listOf(
-            "ALL" to "All Places",
+            "ALL" to "All Nearby",
             "POLICE" to "Police",
             "HOSPITAL" to "Hospitals",
             "PHARMACY" to "Pharmacies",
-            "WOMEN_HELP" to "Safe Havens"
+            "FIRE_STATION" to "Fire",
+            "TRANSIT" to "Transit"
         )
     }
     var selectedCategory by remember { mutableStateOf("ALL") }
 
-    val filtered = remember(selectedCategory, allPlaces) {
-        when (selectedCategory) {
-            "ALL" -> allPlaces
-            "WOMEN_HELP" -> allPlaces.filter { it.type in setOf("WOMEN_HELP", "SHELTER", "METRO", "BUS_STATION") }
-            else -> allPlaces.filter { it.type == selectedCategory }
-        }
+    val filtered = remember(selectedCategory, places) {
+        if (selectedCategory == "ALL") places
+        else places.filter { it.type == selectedCategory }
     }
 
     LazyColumn(
@@ -90,19 +96,36 @@ fun SafePlacesScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Nearby Safe Places",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Police stations, hospitals, 24/7 pharmacies, and safe havens available even offline.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Nearby Safe Places",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (hardware.locationAvailable) {
+                            "Live emergency services near ${hardware.locationLabel}"
+                        } else {
+                            "Enable GPS to discover real nearby police stations, hospitals, and pharmacies."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onRefreshPlaces,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("safe_places_refresh_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(16.dp))
+                }
             }
         }
 
@@ -120,7 +143,7 @@ fun SafePlacesScreen(
             }
         }
 
-        // Quick 112 / 181 Helpline Strip
+        // Quick 112 / 181 Official National Emergency Helpline Strip
         item {
             SafeHerCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                 Row(
@@ -163,101 +186,183 @@ fun SafePlacesScreen(
             }
         }
 
-        // Safe Places List
-        items(filtered, key = { it.id }) { place ->
-            val icon = when (place.type) {
-                "POLICE" -> Icons.Filled.LocalPolice
-                "HOSPITAL" -> Icons.Filled.LocalHospital
-                "PHARMACY" -> Icons.Filled.LocalPharmacy
-                "WOMEN_HELP", "SHELTER" -> Icons.Filled.Shield
-                else -> Icons.Filled.Place
-            }
-
-            SafeHerCard(modifier = Modifier.testTag("safe_place_card_${place.id}")) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        if (!hardware.locationAvailable) {
+            item {
+                SafeHerCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(BrandPrimarySoft),
-                            contentAlignment = Alignment.Center
+                        Icon(Icons.Filled.LocationOff, contentDescription = null, tint = SosCrimson, modifier = Modifier.size(36.dp))
+                        Text(
+                            text = if (!hardware.permissionGranted) "Location Permission Required" else "Waiting for Live GPS Fix",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "SafeHer never shows fake or hardcoded places. Allow GPS access to query real emergency facilities around your location.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = if (!hardware.permissionGranted) onRequestLocationPermission else onRefreshPlaces,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark)
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = place.type,
-                                tint = BrandPrimaryDark,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = place.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "${place.distanceLabel} • ${place.etaMin} min • ${place.address}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (place.open24x7) {
-                            Surface(
-                                color = BrandSuccessSoft,
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = "24/7",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = BrandSuccessDark,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
+                            Text(if (!hardware.permissionGranted) "Grant Location Permission" else "Retry GPS Lookup")
                         }
                     }
-
+                }
+            }
+        } else if (isLoading && places.isEmpty()) {
+            item {
+                SafeHerCard {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp, color = BrandPrimaryDark)
+                        Text("Searching real nearby hospitals, police stations & pharmacies...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        } else if (errorMessage != null && filtered.isEmpty()) {
+            item {
+                SafeHerCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Unable to fetch nearby places", style = MaterialTheme.typography.titleSmall, color = SosCrimson, fontWeight = FontWeight.Bold)
+                        Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(
-                            onClick = { onNavigateToPlace(place) },
+                            onClick = onRefreshPlaces,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("safe_place_nav_${place.id}")
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Directions,
-                                contentDescription = "Navigate",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Safe Route")
+                            Text("Retry")
                         }
-                        OutlinedButton(
-                            onClick = { onCallNumber(place.phone) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("safe_place_call_${place.id}")
+                    }
+                }
+            }
+        } else if (filtered.isEmpty()) {
+            item {
+                SafeHerCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("No matching places within 5 km", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Try selecting All Nearby or tap refresh to re-query OpenStreetMap data for your current coordinates.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        } else {
+            items(filtered, key = { it.id }) { place ->
+                val icon = when (place.type) {
+                    "POLICE" -> Icons.Filled.LocalPolice
+                    "HOSPITAL" -> Icons.Filled.LocalHospital
+                    "PHARMACY" -> Icons.Filled.LocalPharmacy
+                    "FIRE_STATION" -> Icons.Filled.LocalFireDepartment
+                    else -> Icons.Filled.Place
+                }
+
+                SafeHerCard(modifier = Modifier.testTag("safe_place_card_${place.id}")) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Call,
-                                contentDescription = "Call",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Call")
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(BrandPrimarySoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = place.type,
+                                    tint = BrandPrimaryDark,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = place.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${place.distanceLabel} • ${place.address}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (place.open24x7) {
+                                Surface(
+                                    color = BrandSuccessSoft,
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = "24/7",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = BrandSuccessDark,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onNavigateToPlace(place) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("safe_place_nav_${place.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Directions,
+                                    contentDescription = "Navigate",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Safe Route")
+                            }
+                            OutlinedButton(
+                                onClick = { onCallNumber(place.phone) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("safe_place_call_${place.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Call,
+                                    contentDescription = "Call",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Call")
+                            }
                         }
                     }
                 }

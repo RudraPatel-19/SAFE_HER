@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,30 +22,41 @@ import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.HardwareStatus
+import com.example.data.cloud.LiveLocationShare
 import com.example.data.cloud.TrustedGuardian
 import com.example.ui.components.SafeHerCard
 import com.example.ui.theme.BrandPrimaryDark
 import com.example.ui.theme.BrandSuccess
 import com.example.ui.theme.BrandSuccessDark
 import com.example.ui.theme.BrandSuccessSoft
+import com.example.ui.theme.SosCrimson
 import com.example.viewmodel.ActiveJourneyUiState
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -52,13 +64,23 @@ fun LiveTrackingScreen(
     hardwareStatus: HardwareStatus,
     activeJourney: ActiveJourneyUiState,
     guardians: List<TrustedGuardian>,
-    onStartOrStopJourney: () -> Unit,
+    myLocationShare: LiveLocationShare?,
+    incomingLocationShares: List<LiveLocationShare>,
+    onStartLiveCloudShare: (recipientEmails: List<String>, durationMinutes: Long) -> Unit,
+    onStopLiveCloudShare: () -> Unit,
     onToggleGuardianLiveShare: (TrustedGuardian, Boolean) -> Unit,
     onShareLiveLocationIntent: () -> Unit,
     onOpenEmergencyContacts: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+
+    var recipientEmailInput by remember(myLocationShare) {
+        mutableStateOf(myLocationShare?.sharedWithEmails?.joinToString(", ").orEmpty())
+    }
+    var selectedDurationMinutes by remember { mutableLongStateOf(60L) }
+    val isLiveSharing = myLocationShare?.active == true
+    val timeFmt = remember { SimpleDateFormat("hh:mm:ss a", Locale.getDefault()) }
 
     LazyColumn(
         modifier = Modifier
@@ -84,12 +106,12 @@ fun LiveTrackingScreen(
                 Spacer(Modifier.width(4.dp))
                 Column {
                     Text(
-                        text = "Live Tracking",
+                        text = "Live Location Sharing",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Share real-time location with your trusted circle",
+                        text = "Real-time Firestore GPS stream with authorized contacts",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -97,7 +119,7 @@ fun LiveTrackingScreen(
             }
         }
 
-        // Live GPS Status Card
+        // Live GPS Status & Firestore Sharing Card
         item {
             SafeHerCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(
@@ -119,19 +141,19 @@ fun LiveTrackingScreen(
                                 tint = BrandPrimaryDark
                             )
                             Text(
-                                text = if (activeJourney.active) "Live Tracking Active" else "Tracking Standby",
+                                text = if (isLiveSharing) "Live Cloud Sharing Active" else "Sharing Standby",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Surface(
-                            color = if (activeJourney.active) BrandSuccessSoft else MaterialTheme.colorScheme.primaryContainer,
+                            color = if (isLiveSharing) BrandSuccessSoft else MaterialTheme.colorScheme.primaryContainer,
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(
-                                text = if (activeJourney.active) "LIVE" else "READY",
+                                text = if (isLiveSharing) "LIVE" else "OFF",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (activeJourney.active) BrandSuccessDark else BrandPrimaryDark,
+                                color = if (isLiveSharing) BrandSuccessDark else BrandPrimaryDark,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
@@ -143,11 +165,14 @@ fun LiveTrackingScreen(
                             val acc = if (hardwareStatus.locationAccuracyMeters >= 0f) {
                                 " (±${hardwareStatus.locationAccuracyMeters.toInt()}m)"
                             } else ""
+                            val updated = if (hardwareStatus.lastLocationUpdatedAtMs > 0L) {
+                                "\nUpdated: ${timeFmt.format(Date(hardwareStatus.lastLocationUpdatedAtMs))}"
+                            } else ""
                             "${hardwareStatus.locationLabel}\n" +
                                 "Coordinates: ${String.format(Locale.US, "%.5f", hardwareStatus.latitude)}, " +
-                                "${String.format(Locale.US, "%.5f", hardwareStatus.longitude)}$acc"
+                                "${String.format(Locale.US, "%.5f", hardwareStatus.longitude)}$acc$updated"
                         } else {
-                            "Location currently unavailable. Grant GPS permission to share accurate live coordinates."
+                            "Real GPS unavailable (${hardwareStatus.locationLabel}). Grant location permission and enable GPS to broadcast live coordinates."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -165,48 +190,146 @@ fun LiveTrackingScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Battery ${hardwareStatus.batteryPercent}%",
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                            Text("Battery ${hardwareStatus.batteryPercent}%", style = MaterialTheme.typography.labelMedium)
                         }
                         Text(
-                            text = if (hardwareStatus.online) "• Cloud Online" else "• Offline Breadcrumbs",
+                            text = if (hardwareStatus.online) "• Cloud Online" else "• Offline (queued)",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (hardwareStatus.online) BrandSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
+                    OutlinedTextField(
+                        value = recipientEmailInput,
+                        onValueChange = { recipientEmailInput = it },
+                        label = { Text("Authorized Contact Emails (comma-separated)") },
+                        placeholder = { Text("guardian@example.com") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("live_share_emails_input")
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val durations = listOf(15L to "15 min", 60L to "1 hr", 240L to "4 hrs", 480L to "8 hrs")
+                        items(durations) { (mins, label) ->
+                            FilterChip(
+                                selected = selectedDurationMinutes == mins,
+                                onClick = { selectedDurationMinutes = mins },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onStartOrStopJourney,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("live_tracking_toggle_button")
-                        ) {
-                            Text(if (activeJourney.active) "End Live Session" else "Start Live Session")
+                        if (isLiveSharing) {
+                            Button(
+                                onClick = onStopLiveCloudShare,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SosCrimson),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_tracking_stop_button")
+                            ) {
+                                Icon(Icons.Filled.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Stop Sharing")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    val emails = recipientEmailInput
+                                        .split(",", ";", " ")
+                                        .map { it.trim().lowercase() }
+                                        .filter { it.contains("@") && it.contains(".") }
+                                    onStartLiveCloudShare(emails, selectedDurationMinutes)
+                                },
+                                enabled = hardwareStatus.locationAvailable,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_tracking_toggle_button")
+                            ) {
+                                Text("Start Live Share")
+                            }
                         }
                         OutlinedButton(
                             onClick = onShareLiveLocationIntent,
+                            enabled = hardwareStatus.locationAvailable,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.testTag("live_tracking_share_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = "Share link",
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Filled.Share, contentDescription = "Share link", modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Share")
+                            Text("Share Link")
                         }
+                    }
+
+                    if (myLocationShare != null && myLocationShare.active && myLocationShare.expiresAtMs > 0L) {
+                        Text(
+                            text = "Expires at ${timeFmt.format(Date(myLocationShare.expiresAtMs))} • Shared with ${myLocationShare.sharedWithEmails.size} email(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandSuccessDark
+                        )
                     }
                 }
             }
         }
 
-        // Trusted Contacts Live Share Toggles
+        // Incoming Real Live Shares from Authorized Contacts
+        item {
+            Text(
+                text = "Shared With Me (${incomingLocationShares.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        if (incomingLocationShares.isEmpty()) {
+            item {
+                SafeHerCard {
+                    Text(
+                        text = "No contacts are currently sharing their live location with your account email.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(incomingLocationShares, key = { it.id }) { share ->
+                SafeHerCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(share.ownerName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Surface(color = BrandSuccessSoft, shape = RoundedCornerShape(999.dp)) {
+                                Text(
+                                    text = "LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BrandSuccessDark,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(share.locationLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            text = "GPS: ${String.format(Locale.US, "%.5f, %.5f", share.latitude, share.longitude)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Trusted Contacts Emergency SMS / Alert Circle
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -214,7 +337,7 @@ fun LiveTrackingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Shared With Contacts",
+                    text = "Trusted Guardian Circle",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -235,13 +358,9 @@ fun LiveTrackingScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Text("No emergency contacts configured", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "No emergency contacts configured",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Add at least one trusted contact so they can receive your live location updates.",
+                            text = "Add at least one trusted contact so they receive SOS coordinates and SMS fallback links.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -263,22 +382,10 @@ fun LiveTrackingScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Person,
-                                contentDescription = null,
-                                tint = BrandPrimaryDark
-                            )
+                            Icon(imageVector = Icons.Filled.Person, contentDescription = null, tint = BrandPrimaryDark)
                             Column {
-                                Text(
-                                    text = guardian.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "${guardian.relation} • ${guardian.phone}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Text(guardian.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("${guardian.relation} • ${guardian.phone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         Switch(

@@ -238,6 +238,87 @@ final class FirestoreRepository {
             .setData(report.toFirestoreCreateData(), merge: false)
     }
 
+    func updateCommunityReportStatus(reportId: String, status: CommunityReportStatus, isEmailVerified: Bool) async throws {
+        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.communityReports)
+            .document(reportId)
+            .updateData([
+                "status": status.rawValue,
+                "updatedAt": FieldValue.serverTimestamp()
+            ])
+    }
+
+    func deleteCommunityReport(reportId: String, isEmailVerified: Bool) async throws {
+        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.communityReports)
+            .document(reportId)
+            .delete()
+    }
+
+    // MARK: - 7B. Real-Time Live Location Sharing (location_shares/{uid})
+
+    func startOrUpdateLiveLocationShare(_ share: LiveLocationShareRecord, isEmailVerified: Bool) async throws {
+        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        let db = try firebaseConfig.firestore()
+        let ref = db.collection(SafeHerCollection.locationShares).document(share.ownerUid)
+        let exists = (try? await ref.getDocument().exists) ?? false
+        if exists {
+            var updateData = share.toFirestoreData(isCreate: false)
+            updateData.removeValue(forKey: "ownerUid")
+            try await ref.updateData(updateData)
+        } else {
+            try await ref.setData(share.toFirestoreData(isCreate: true), merge: false)
+        }
+    }
+
+    func stopLiveLocationShare(uid: String) async throws {
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.locationShares)
+            .document(uid)
+            .delete()
+    }
+
+    func fetchSharedWithMeLocations(userEmail: String) async throws -> [LiveLocationShareRecord] {
+        let normalized = userEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return [] }
+        let db = try firebaseConfig.firestore()
+        let snapshot = try await db
+            .collection(SafeHerCollection.locationShares)
+            .whereField("active", isEqualTo: true)
+            .whereField("sharedWithEmails", arrayContains: normalized)
+            .limit(to: 20)
+            .getDocuments()
+        return snapshot.documents.compactMap(LiveLocationShareRecord.fromDocument)
+    }
+
+    // MARK: - 7C. Community Assistance Requests (assistance_requests/{requestId})
+
+    func sendAssistanceRequest(_ request: CommunityAssistanceRequestRecord, isEmailVerified: Bool) async throws {
+        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.assistanceRequests)
+            .document(request.id)
+            .setData(request.toFirestoreCreateData(), merge: false)
+    }
+
+    func respondToAssistanceRequest(requestId: String, status: String, isEmailVerified: Bool) async throws {
+        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.assistanceRequests)
+            .document(requestId)
+            .updateData([
+                "status": status.uppercased(),
+                "updatedAt": FieldValue.serverTimestamp()
+            ])
+    }
+
     // MARK: - 8. Volunteers (volunteers/{volunteerId})
 
     /// Strictly filters `visibility == "PUBLIC"` to match `firestore.rules`.
@@ -295,6 +376,7 @@ final class FirestoreRepository {
             SafeHerCollection.guardians,
             SafeHerCollection.incidents,
             SafeHerCollection.journeys,
+            SafeHerCollection.notifications,
             "evidence"
         ] {
             let snap = try await userDoc.collection(sub).getDocuments()
@@ -314,6 +396,10 @@ final class FirestoreRepository {
         let volunteerRef = db.collection(SafeHerCollection.volunteers).document(uid)
         if let volunteerSnap = try? await volunteerRef.getDocument(), volunteerSnap.exists {
             refs.append(volunteerRef)
+        }
+        let shareRef = db.collection(SafeHerCollection.locationShares).document(uid)
+        if let shareSnap = try? await shareRef.getDocument(), shareSnap.exists {
+            refs.append(shareRef)
         }
         refs.append(userDoc)
 

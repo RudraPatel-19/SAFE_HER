@@ -20,8 +20,8 @@ object LocationValidator {
         liveLng: Double?,
         fallbackLat: Double?,
         fallbackLng: Double?,
-        defaultLat: Double = 23.2156,
-        defaultLng: Double = 72.6369
+        defaultLat: Double = 0.0,
+        defaultLng: Double = 0.0
     ): Pair<Double, Double> = EmergencyWorkflowRules.resolveSafeCoordinates(
         liveLat = liveLat,
         liveLng = liveLng,

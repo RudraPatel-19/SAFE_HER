@@ -53,9 +53,9 @@ data class SosIncident(
     val triggerType: String = "BUTTON",
     val status: String = "ACTIVE",
     val silentMode: Boolean = false,
-    val latitude: Double = 23.2156,
-    val longitude: Double = 72.6369,
-    val locationLabel: String = "Current Location",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val locationLabel: String = "Location unavailable",
     val deliveryStatus: String = "SYNCED_CLOUD",
     val meshHops: Long = 0L,
     val aiSummary: String = "",
@@ -103,8 +103,8 @@ data class EvidenceMetadata(
     val title: String = "",
     val encrypted: Boolean = true,
     val checksum: String = "",
-    val latitude: Double = 23.2156,
-    val longitude: Double = 72.6369,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
     val locationLabel: String = "",
     val localFileName: String = "",
     val incidentId: String = "",
@@ -126,6 +126,9 @@ data class CommunityReport(
     val locationLabel: String = "",
     val mapX: Double = 0.5,
     val mapY: Double = 0.5,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val hasRealCoordinates: Boolean = false,
     val description: String = "",
     val hasEvidencePhoto: Boolean = false,
     val status: String = "OPEN",
@@ -145,8 +148,56 @@ data class VolunteerProfile(
     val radiusKm: Long = 5L,
     val skills: String = "First Response & Safe Escort",
     val verificationStatus: String = "SELF_REGISTERED",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val locationSharingEnabled: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LiveLocationShare(
+    @DocumentId val id: String = "",
+    val ownerUid: String = "",
+    val ownerName: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracyMeters: Double = -1.0,
+    val locationLabel: String = "",
+    val sharedWithEmails: List<String> = emptyList(),
+    val active: Boolean = true,
+    val expiresAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CommunityAssistanceRequest(
+    @DocumentId val id: String = "",
+    val requesterUid: String = "",
+    val requesterName: String = "",
+    val volunteerUid: String = "",
+    val volunteerName: String = "",
+    val message: String = "",
+    val locationLabel: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val status: String = "PENDING", // PENDING | ACCEPTED | DECLINED | RESOLVED | CANCELLED
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserNotificationRecord(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val category: String = "SAFETY", // SOS | LOCATION_SHARE | COMMUNITY | SYSTEM
+    val read: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep

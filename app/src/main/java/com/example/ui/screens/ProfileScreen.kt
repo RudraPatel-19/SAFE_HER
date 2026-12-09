@@ -866,13 +866,13 @@ fun ProfileScreen(
                         value = homeInput,
                         onValueChange = { homeInput = it },
                         label = "Home Destination",
-                        placeholder = "e.g. Sector 7 Home, Gandhinagar"
+                        placeholder = "Enter your home address or landmark"
                     )
                     SafeHerTextField(
                         value = workInput,
                         onValueChange = { workInput = it },
                         label = "Work / Campus Destination",
-                        placeholder = "e.g. Infocity IT Park, Gandhinagar"
+                        placeholder = "Enter your work, office, or campus address"
                     )
                 }
             },
