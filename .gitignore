@@ -1,72 +1,82 @@
-# Built application files
+# =============================================================================
+# SafeHer Monorepo (.gitignore — Android + iOS + Firebase)
+# =============================================================================
+
+# Android build artifacts & packages
 *.apk
 *.ap_
 *.aab
 *.dex
-
-# Files for the ART/Dalvik VM
 *.class
-
-# Generated & build outputs
 bin/
 gen/
 out/
 /build/
 app/build/
+android/app/build/
 **/build/
 /captures/
 .externalNativeBuild/
 .cxx/
+.build-outputs/
 
-# Gradle & Kotlin caches
+# Gradle, Kotlin & Android Studio local state
 .gradle/
+**/.gradle/
 .kotlin/
 *.iml
-
-# Local configuration (SDK paths & machine-specific settings)
 local.properties
-/local.properties
-
-# Android Studio / IntelliJ IDEA local state
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-/.idea/deploymentTargetSelector.xml
-/.idea/tasks.xml
-/.idea/gradle.xml
+**/local.properties
+/.idea/
+**/.idea/
 *.hprof
 
-# OS-generated files
-.DS_Store
-Thumbs.db
+# iOS / Xcode build artifacts & packages
+*.ipa
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+*.xcuserstate
+*.xcuserdatad/
+xcuserdata/
+**/xcuserdata/
+DerivedData/
+**/DerivedData/
+.build/
+.swiftpm/
+**/.swiftpm/
 
-# Environment variables & secrets (never commit real secrets)
-.env
-.env.*
-!.env.example
-
-# Signing keystores & private certificates
+# Signing certificates, keystores, provisioning profiles & private keys
 *.jks
 *.keystore
-*.pem
 *.p12
+*.pem
+*.cer
+*.mobileprovision
 debug.keystore
+debug.keystore.base64
+**/debug.keystore
+**/debug.keystore.base64
 my-upload-key.jks
 
-# Service account & admin credentials
+# Firebase client configs & admin credentials (keep *.example templates tracked)
+google-services.json
+**/google-services.json
+!**/google-services.json.example
+GoogleService-Info.plist
+**/GoogleService-Info.plist
+!**/GoogleService-Info.plist.example
 service-account*.json
 *firebase-adminsdk*.json
 
-# NOTE for open-source forks:
-# `app/google-services.json` is kept in this workspace so AI Studio's incremental build
-# succeeds out of the box. Firebase Android API keys are client identifiers, NOT admin
-# secrets, and must be restricted by package name + SHA-1 in Google Cloud Console.
-# For private/production forks, uncomment the line below and supply your own config:
-# app/google-services.json
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+!**/.env.example
 
-# Logs
+# OS & logs
+.DS_Store
+Thumbs.db
 *-debug.log
 *.log

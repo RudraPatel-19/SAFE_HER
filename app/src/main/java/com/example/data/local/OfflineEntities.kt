@@ -1,9 +1,16 @@
 package com.example.data.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "offline_sos_packets")
+@Entity(
+    tableName = "offline_sos_packets",
+    indices = [
+        Index(value = ["syncedToCloud", "createdAtMs"]),
+        Index(value = ["createdAtMs"])
+    ]
+)
 data class OfflineSosPacketEntity(
     @PrimaryKey val packetId: String,
     val senderLabel: String,
@@ -22,7 +29,13 @@ data class OfflineSosPacketEntity(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "local_evidence_items")
+@Entity(
+    tableName = "local_evidence_items",
+    indices = [
+        Index(value = ["syncedToCloud"]),
+        Index(value = ["createdAtMs"])
+    ]
+)
 data class LocalEvidenceEntity(
     @PrimaryKey val evidenceId: String,
     val mediaType: String, // AUDIO, PHOTO, VIDEO
@@ -40,7 +53,10 @@ data class LocalEvidenceEntity(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "location_breadcrumbs")
+@Entity(
+    tableName = "location_breadcrumbs",
+    indices = [Index(value = ["timestampMs"])]
+)
 data class LocationBreadcrumbEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val latitude: Double,
@@ -51,7 +67,10 @@ data class LocationBreadcrumbEntity(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "safety_alerts")
+@Entity(
+    tableName = "safety_alerts",
+    indices = [Index(value = ["timestampMs"])]
+)
 data class SafetyAlertEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val category: String, // SOS, GUARDIAN, JOURNEY, DEVIATION, MESH, COMMUNITY, BATTERY, DELIVERY
@@ -61,3 +80,56 @@ data class SafetyAlertEntity(
     val read: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "offline_map_regions",
+    indices = [
+        Index(value = ["isActive"]),
+        Index(value = ["updatedAtMs"])
+    ]
+)
+data class OfflineMapRegionEntity(
+    @PrimaryKey val regionId: String,
+    val name: String,
+    val stateOrDistrict: String,
+    val minLat: Double,
+    val maxLat: Double,
+    val minLng: Double,
+    val maxLng: Double,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val totalTiles: Int,
+    val downloadedTiles: Int,
+    val sizeBytes: Long,
+    val estimatedSizeBytes: Long,
+    val status: String, // READY, DOWNLOADING, PAUSED, FAILED, CANCELLED
+    val isActive: Boolean = false,
+    val attribution: String = "© OpenStreetMap contributors · © CARTO",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "offline_community_reports",
+    indices = [
+        Index(value = ["syncedToCloud", "createdAtMs"]),
+        Index(value = ["createdAtMs"])
+    ]
+)
+data class OfflineCommunityReportEntity(
+    @PrimaryKey val reportId: String,
+    val anonymous: Boolean,
+    val reporterLabel: String,
+    val category: String,
+    val severity: String,
+    val locationLabel: String,
+    val latitude: Double,
+    val longitude: Double,
+    val mapX: Double,
+    val mapY: Double,
+    val description: String,
+    val hasEvidencePhoto: Boolean,
+    val syncedToCloud: Boolean = false,
+    val syncError: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+

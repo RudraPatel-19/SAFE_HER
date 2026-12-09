@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,7 +77,9 @@ fun OfflineEmergencyScreen(
     onDismissRelay: (String) -> Unit,
     onSyncOfflineQueue: () -> Unit,
     onOpenEmergencyContacts: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    downloadedMapsCount: Int = 0,
+    onOpenOfflineMaps: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -131,6 +134,49 @@ fun OfflineEmergencyScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Offline Maps Quick Access
+        item {
+            SafeHerCard(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Map,
+                        contentDescription = "Offline Maps",
+                        tint = BrandPrimaryDark,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Offline Maps & Local Viewer",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (downloadedMapsCount > 0) {
+                                "$downloadedMapsCount downloaded region(s) ready without internet"
+                            } else {
+                                "Download your city or travel area before going offline"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onOpenOfflineMaps,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("offline_emergency_open_maps_button")
+                    ) {
+                        Text("Open")
+                    }
                 }
             }
         }

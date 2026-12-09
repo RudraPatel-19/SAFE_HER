@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.cloud.GuardianBatchOp
 import com.example.data.cloud.TrustedGuardian
@@ -695,8 +697,16 @@ private fun GuardianSetupCard(
                         contentAlignment = Alignment.Center
                     ) {
                         if (draft.photoUri != null) {
+                            val guardianContext = LocalContext.current
+                            val guardianAvatarRequest = remember(draft.photoUri) {
+                                ImageRequest.Builder(guardianContext)
+                                    .data(draft.photoUri)
+                                    .size(256)
+                                    .crossfade(true)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = draft.photoUri,
+                                model = guardianAvatarRequest,
                                 contentDescription = "Trusted Guardian ${index + 1} Photo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

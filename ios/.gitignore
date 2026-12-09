@@ -1,0 +1,12 @@
+# Never commit real Firebase iOS credentials or Xcode user state
+GoogleService-Info.plist
+**/GoogleService-Info.plist
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+*.ipa
+*.dSYM.zip
+*.dSYM

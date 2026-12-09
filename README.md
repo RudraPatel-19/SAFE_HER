@@ -1,165 +1,249 @@
-# SafeHer — Native Android Personal Safety Application
+# SafeHer — Women Safety Mobile Application
 
-## 1. Project Introduction
+## 1. Description
 
-**SafeHer** is a native Android personal safety application written in **Kotlin** and **Jetpack Compose**, backed by **Firebase Authentication**, **Cloud Firestore**, and **Firebase AI Logic**, with an offline-first architecture powered by **Room**, **Android Keystore**, and **Bluetooth Low Energy (BLE)**.
+**SafeHer** is a personal safety mobile application designed to help users make safer travel decisions, trigger rapid emergency assistance, manage trusted emergency contacts, and access location-based safety resources.
 
-It is built specifically for Android smartphones (`minSdk 24`, `targetSdk 36`) and does not rely on WebViews or browser-based UIs.
+The project maintains **two independent native mobile applications** inside one GitHub repository, connected to a single shared **Firebase** backend:
 
----
+- **Android:** Native **Kotlin** + **Jetpack Compose** (`com.aistudio.safeher.vxqrmk`, `minSdk 24`, `targetSdk 36`).
+- **iOS:** Native **Swift 5.9+** + **SwiftUI** (`iOS 17.0+`, XcodeGen + Swift Package Manager).
+- **Shared Backend:** **Firebase Authentication** (Email/Password), **Cloud Firestore** (named database `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`), and **Firebase App Check**.
 
-## 2. Core Features
-
-- **4-Digit Normal & Duress PIN SOS System**
-  - Configure two distinct 4-digit PINs: a **Normal PIN** (cancels active SOS or ends discreet emergency verification normally) and a **Duress PIN** (triggers a discreet background emergency while displaying a neutral, non-alarming UI state).
-  - Incorrect PIN attempts display a generic error with progressive rate limiting and lockout—never auto-triggering SOS on typos.
-  - All PINs are hashed locally via PBKDF2-HMAC-SHA256 (120,000 iterations + random 16-byte salt) and encrypted with Android Keystore AES-GCM. Plaintext PINs are never uploaded to Firebase.
-  - Active Normal and Duress emergency sessions persist locally (encrypted) across navigation and app restarts until verified with the Normal PIN.
-- **Native BLE SafeHer-to-SafeHer Emergency Relay Network**
-  - During active Normal or Duress SOS, SafeHer advertises a compact 18-byte authenticated BLE Service Data frame (`UUID 0xFE9A`, truncated HMAC-SHA256 tag, unique incident token, timestamp, TTL, hop count—zero personal PII).
-  - Nearby SafeHer users who opt in to **Bluetooth LE Emergency Relay** scan with a strict `ScanFilter` on `0xFE9A` (ignoring non-SafeHer Bluetooth devices), receive a native Android notification on verified beacons, and can **Accept & Forward** multi-hop relays (up to 5 hops) with store-and-forward cloud sync (`emergency_relay_logs`).
-- **5-Tab Simplified Personal Safety Interface**
-  - Calm lavender Material 3 palette (`#B57EDC`, `#DCC6F5`, `#8E5BBE`, `#FFFFFF`, `#F8F6FA`, `#E53935`).
-  - Bottom navigation: **Home**, **Safe Routes**, **SOS**, **Safe Places**, **Profile**.
-  - Dedicated screens for **Safe Route Navigation**, **Safety Score**, **Live Tracking**, **Emergency Contacts**, **Incident Reporting**, **Offline Emergency Mode**, **Nearby Safe Places**, and **Encrypted Evidence Vault**.
-- **Offline-First Sync & Cloud Security**
-  - Room database queues offline SOS packets, GPS breadcrumbs, and encrypted evidence metadata; automatically batch-syncs to Cloud Firestore when connectivity returns.
-  - Zero-trust Firestore security rules (`firestore.rules`) enforce authenticated owner-only access, strict field allow-lists, and terminal state locking on resolved incidents.
+No React Native, Flutter, WebView, or Kotlin Multiplatform bridge is used.
 
 ---
 
-## 3. Technology Stack
+## 2. Motivation & Problem Statement
 
-| Layer | Technology |
-|---|---|
-| Language | Kotlin 2.x |
-| UI | Jetpack Compose, Material Design 3, Poppins & Inter bundled fonts |
-| Architecture | MVVM (`ViewModel`, `StateFlow`, `collectAsStateWithLifecycle`) |
-| Local Persistence | Room (SQLite + KSP), DataStore Preferences, Android Keystore (AES-256-GCM) |
-| Cloud Backend | Firebase Authentication (Email/Password), Cloud Firestore, Firebase App Check, Firebase AI Logic |
-| Proximity & Sensors | Android BLE (`BluetoothLeAdvertiser` / `BluetoothLeScanner`), Wi-Fi Direct (`WifiP2pManager`), Fused Location Provider, Accelerometer |
-| Testing | JUnit 4 (JVM unit tests), `@firebase/rules-unit-testing` (`node --test` against Firestore Emulator) |
+Women traveling daily often face low-light corridors, unfamiliar routes, delayed emergency communication, and areas with unreliable mobile data. SafeHer addresses these challenges with an offline-resilient, privacy-conscious mobile architecture combining rapid SOS capture, local 4-digit Normal & Duress PIN protection, native maps/location, community safety reporting, and opt-in Bluetooth Low Energy (`0xFE9A`) emergency packet relaying.
 
 ---
 
-## 4. Project Folder Structure
+## 3. Features
 
-> Note: Existing Gradle `namespace` (`com.example`) and `applicationId` (`com.aistudio.safeher.vxqrmk`) are intentionally preserved to maintain manifest, resource, signing, and Firebase compatibility while organizing new feature modules cleanly under `features/`.
+- **User Registration, Login & Optional Email Verification:** Firebase Email/Password authentication (`createUserWithEmailAndPassword`, `signInWithEmailAndPassword`, `sendPasswordResetEmail`), automatic Firestore `users/{uid}` profile creation during sign-up, clear validation & error messages (including `ERROR_EMAIL_ALREADY_IN_USE`), session persistence, and optional verification from Profile without locking out newly registered users.
+- **Emergency SOS:** 3-second cancelable countdown, live GPS capture, Cloud Firestore logging (`users/{uid}/incidents` + owner write-only `emergency_events`), and offline queueing with WorkManager background sync on reconnect.
+- **4-Digit Normal & Duress PIN Protection:** Device-local PBKDF2-HMAC-SHA256 (120,000 iterations) in Android Keystore / iOS Keychain. Normal PIN resolves emergencies; Duress PIN displays a calm neutral screen while silently keeping emergency logging active. PINs and hashes are never uploaded to Firebase.
+- **Emergency Contacts / Trusted Guardians:** Prioritized personal contacts stored privately under `users/{uid}/guardians`.
+- **Offline Maps Download & Local Map Viewer (Android):** Dedicated `OfflineMapsScreen` with city/district search (live OpenStreetMap Nominatim when online + curated offline Indian cities/districts catalog), radius/coverage selection, real `StatFs` storage readout, estimated download size, real HTTPS raster tile downloads (CARTO Voyager + OpenStreetMap fallback via OkHttp saved locally to app storage), Pause/Resume/Cancel/Delete, active map switching, and a fully offline Compose tile viewer with live GPS marker.
+- **Safe Route Navigation & Nearby Safe Places:**
+  - Android: Route comparison, safety score indicators, journey check-in timers, offline map access, and national helplines.
+  - iOS: Native Apple **MapKit** (`MKLocalSearch` + `MKDirections`) routes with real ETA/distance, journey check-in logs, and nearby Police Station / Hospital / Pharmacy lookup.
+- **Community Safety Reports & Public Volunteers:** Visibility-filtered reports (`visibility == "COMMUNITY"`) with anonymous submission, offline Room queueing + WorkManager auto-sync, and public volunteers (`visibility == "PUBLIC"`).
+- **Offline Emergency Queue & BLE Relay (`0xFE9A`):** 18-byte authenticated BLE Service Data frames (truncated HMAC-SHA256, 6-byte incident token, timestamp, TTL, max 5 hops, zero sender PII) backed by Room v3 + WorkManager sync (`SafeHerOfflineSyncWorker`).
+
+*Note: Feature maturity differs between Android and iOS. SafeHer does not automatically call 911/112 or dispatch emergency services.*
+
+---
+
+## 4. Technology Stack
+
+| Component | Android | iOS |
+|---|---|---|
+| Language | Kotlin `2.4.21` | Swift `5.9` |
+| UI Framework | Jetpack Compose (BOM `2024.09.00`), Material 3 | SwiftUI (`iOS 17.0+`) |
+| Architecture | MVVM (`ViewModel`, `StateFlow`) | MVVM (`@MainActor ObservableObject`, Swift Concurrency) |
+| Build Tool / IDE | Gradle `9.3.1`, AGP `9.1.1`, JDK `21`, Android Studio | Xcode `15.4+`, XcodeGen (`ios/project.yml`), SwiftPM |
+| Local Storage & Secrets | Room `2.7.0` (v3, KSP `2.3.14`), DataStore `1.1.7`, WorkManager `2.10.0`, Android Keystore | `.completeFileProtection` JSON Queue, iOS Keychain |
+| Firebase SDK | Firebase BOM `35.1.0` (`auth`, `firestore`, `ai`, `appcheck`) | `firebase-ios-sdk` `11.10.0` (`FirebaseAuth`, `FirebaseFirestore`, `FirebaseAppCheck`) |
+| Maps & Location | Google Play Services Location `21.3.0`, OkHttp CARTO/OSM Local Tile Cache | CoreLocation + MapKit |
+| Bluetooth | Android BLE (`0xFE9A`) | CoreBluetooth (`0xFE9A`, foreground-first) |
+| CI / CD | GitHub Actions (`ubuntu-latest`) | GitHub Actions (`macos-15`) |
+
+---
+
+## 5. Repository Structure
+
+> **AI Studio vs GitHub Layout Note:** Inside Google AI Studio's Android container, `app/`, `gradle/`, `gradlew`, `build.gradle.kts`, `settings.gradle.kts`, `firebase.json`, and `firestore.rules` remain at the root so AI Studio's Android build works out of the box. On your local GitHub clone, run `bash scripts/reorganize-for-github.sh` to move them cleanly into `android/` and `firebase/`; `.github/workflows/android-build.yml` and `android-release.yml` automatically detect both layouts.
 
 ```text
 SafeHer/
-├── README.md
-├── build.gradle.kts
-├── settings.gradle.kts
-├── firebase.json
-├── firebase-blueprint.json
-├── firestore.rules
-├── firestore.test.js
+├── app/ (or android/ after local script)   # Native Android project (Kotlin + Jetpack Compose)
+├── ios/                                    # Native iOS project (Swift + SwiftUI + XcodeGen + XCTests)
+│   ├── project.yml
+│   ├── GoogleService-Info.plist.example
+│   ├── SafeHer/
+│   ├── SafeHerTests/
+│   └── README.md
+├── firebase/                               # Shared Firebase indexes & backend docs (+ rules/config after local script)
+│   ├── firestore.indexes.json
+│   └── README.md
+├── apk/
+│   └── README.md                           # Verified Debug APK metadata & download instructions (no binaries in Git)
 ├── docs/
-└── app/
-    ├── build.gradle.kts
-    └── src/
-        ├── main/
-        │   ├── AndroidManifest.xml
-        │   ├── java/com/example/
-        │   │   ├── MainActivity.kt
-        │   │   ├── auth/                # Email/Password Firebase Auth helpers
-        │   │   ├── core/                # BLE mesh controller, hardware monitor, crypto, notifications, AI engine
-        │   │   ├── data/
-        │   │   │   ├── cloud/           # FirestoreModels, SafeHerCloudRepository
-        │   │   │   └── local/           # Room DB/DAO/Entities, SecurityPrefsStore, IndiaSafetyDirectory
-        │   │   ├── features/
-        │   │   │   ├── bluetooth/
-        │   │   │   │   ├── relay/       # BleRelayEngine (dedup, expiry, multi-hop, sync queue)
-        │   │   │   │   └── security/    # BleEmergencyPacketCodec (18-byte HMAC-SHA256 + AES-GCM)
-        │   │   │   └── sos/
-        │   │   │       ├── duress/      # PersistedEmergencySession
-        │   │   │       └── pin/         # DualPinManager, FourDigitEmergencyPinDialog, DualPinSetupDialog
-        │   │   ├── ui/
-        │   │   │   ├── components/      # BottomBar, NavigationRail, SafeHerCard, shared controls
-        │   │   │   ├── screens/         # Home, SafeRoutes, SOS, SafePlaces, SafetyScore, LiveTracking, OfflineEmergency, Profile, Vault, Guardians, Alerts
-        │   │   │   └── theme/           # Color, Theme, Typography
-        │   │   └── viewmodel/           # SafeHerViewModel
-        │   └── res/                     # Bundled fonts, drawables, strings, Firebase config
-        └── test/java/com/example/       # Unit, security, resilience, QA, and Duress/BLE tests
+│   ├── ARCHITECTURE.md
+│   ├── INSTALLATION.md
+│   ├── android-build.md                    # Exact Android versions & Linux Mint setup
+│   ├── ios-build.md                        # Exact iOS / Xcode / TestFlight guide
+│   ├── development-tools.md                # Google AI Studio, Antigravity, Codex, Claude Code
+│   ├── download-and-run.md                 # Direct APK download, ADB install & QA checklist
+│   ├── testing.md                          # Android, iOS & Firestore Emulator test commands
+│   ├── data-model.md
+│   ├── ble-protocol.md
+│   ├── ios-development-audit.md
+│   └── ios-feature-status.md
+├── scripts/
+│   ├── reorganize-for-github.sh
+│   └── firestore.test.js
+├── .github/workflows/
+│   ├── android-build.yml                   # Unit tests + Debug APK artifact (SafeHer-Android-Debug-APK)
+│   ├── android-release.yml                 # Tag-triggered GitHub Release APK publishing
+│   └── ios-build.yml                       # macos-15 XcodeGen + xcodebuild test
+├── .gitignore
+└── README.md
 ```
 
 ---
 
-## 5. Firebase Setup
+## 6. Prerequisites
 
-1. Create a Firebase project and enable:
-   - **Authentication → Email/Password**
-   - **Cloud Firestore**
-   - **App Check** (Play Integrity for release, Debug provider for development)
-2. Register your Android app (`com.aistudio.safeher.vxqrmk`) and place `google-services.json` inside `app/` (or use the pre-provisioned config in this workspace).
-3. Deploy the Firestore security rules (`firestore.rules`):
+- **Android (Linux Mint / Ubuntu / macOS / Windows):** Git, **OpenJDK 21**, Android Studio, Android SDK Platform `36`, Build-Tools `36.x`, ADB. Full Linux Mint steps in [`docs/android-build.md`](docs/android-build.md).
+- **iOS (macOS Required):** macOS `14+`, **Xcode `15.4+`**, **XcodeGen** (`brew install xcodegen`), Apple Developer account for physical device signing / TestFlight. *(Xcode cannot run natively on Linux.)*
+
+---
+
+## 7. Android Installation
+
+1. Clone the repository:
    ```bash
-   firebase deploy --only firestore:rules
+   git clone <repository-url>
+   cd SafeHer
    ```
-4. Collections used:
-   - `/users/{uid}` (+ subcollections `guardians`, `incidents`, `journeys`, `evidence`, `usage`)
-   - `/emergency_events/{incidentId}` — owner-private Normal & Duress SOS event sync (no PIN fields permitted)
-   - `/emergency_relay_logs/{relayLogId}` — authenticated BLE relay participation audit logs (no sender PII)
-   - `/community_reports/{reportId}` & `/volunteers/{volunteerId}`
+2. Place your Firebase `google-services.json` inside `app/` (or `android/app/` if reorganized). Do not commit it (`app/google-services.json.example` shows the structure).
+3. Open the Android Gradle folder in **Android Studio**, sync Gradle, and run on an emulator or USB Android device (API 24+).
+
+Full dependency versions and Linux Mint setup: [`docs/android-build.md`](docs/android-build.md).
 
 ---
 
-## 6. Installation in Android Studio
+## 8. iOS Installation
 
-1. Install **Android Studio Ladybug / Meerkat** or newer with **JDK 17** and **Android SDK 36**.
-2. Clone or open the repository root in Android Studio.
-3. Let Gradle sync dependencies automatically. Do **not** commit `local.properties` or secrets.
-
----
-
-## 7. Running the Application
-
-1. Connect a physical Android device (API 24+, recommended API 31+ for BLE testing) or launch an Android Emulator.
-2. Run from Android Studio (**Run → app**) or via Gradle:
+1. On **macOS**, copy your Firebase iOS plist into `ios/SafeHer/Resources/GoogleService-Info.plist` (template: `ios/GoogleService-Info.plist.example`; never commit real plists).
+2. Generate and open `ios/SafeHer.xcodeproj`:
    ```bash
-   ./gradlew :app:assembleDebug
+   cd ios
+   xcodegen generate
+   open SafeHer.xcodeproj
    ```
-3. Run JVM unit tests:
-   ```bash
-   ./gradlew :app:testDebugUnitTest --tests "com.example.DuressPinAndBleRelayTest" --tests "com.example.SecurityHardeningTest" --tests "com.example.SafeHerQaSuiteTest"
-   ```
-4. Run Firestore security rules tests against the local emulator:
-   ```bash
-   FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
-   ```
+3. Configure your Bundle Identifier and signing team in Xcode, let SwiftPM resolve `firebase-ios-sdk` `11.10.0`, and run on an iOS 17+ Simulator or physical iPhone.
+
+Full setup and TestFlight instructions: [`docs/ios-build.md`](docs/ios-build.md).
 
 ---
 
-## 8. Bluetooth Permissions Setup
+## 9. Firebase Configuration
 
-Declared in `AndroidManifest.xml`:
-- **Android 12+ (API 31+):** `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`
-- **Android 11 and below (API ≤ 30):** `BLUETOOTH`, `BLUETOOTH_ADMIN`, `ACCESS_FINE_LOCATION`
-- **Notifications (Android 13+):** `POST_NOTIFICATIONS` (used to alert opted-in User B devices when a verified nearby SafeHer emergency beacon is detected)
+Both Android and iOS connect to the **same existing Firebase project** and named Cloud Firestore database:
 
-Open **Home → Offline Emergency Mode** (or **Profile → Bluetooth LE Emergency Relay**) to grant runtime permissions and opt in to BLE relay participation.
-
----
-
-## 9. Testing Normal PIN vs Duress PIN
-
-1. Open **SOS** (or **Profile → Security & Privacy**) and tap **Set Up** on **4-Digit Safety & Duress PIN**.
-2. Choose two different strong 4-digit PINs (e.g., Normal PIN `4829`, Duress PIN `7391`, confirm `7391`).
-   - Weak PINs (`0000`, `1234`), matching Normal/Duress PINs, and mismatched confirmations are rejected.
-3. **Normal PIN flow**: Trigger an SOS, tap **I'm Safe — Enter PIN**, and enter `4829`. SOS deactivates normally and logs the closed incident.
-4. **Duress PIN flow**: Tap **Verify PIN** (or **I'm Safe — Enter PIN** during an active SOS) and enter `7391`.
-   - The dialog closes cleanly into a calm, neutral standby screen with no red emergency banners.
-   - In the background, SafeHer logs a `DURESS` emergency event (`emergency_events` when online, Room queue when offline), starts BLE beacon advertising, and persists the active emergency across app restarts.
-   - To end the discreet emergency safely later, open **SOS → Verify PIN** (or **Profile → Security PIN Verification**) and enter the **Normal PIN** (`4829`).
-5. **Incorrect PIN flow**: Enter an unrelated 4-digit PIN (e.g., `9513`). SafeHer displays a generic incorrect PIN error without triggering SOS and locks verification after 5 consecutive failures.
+- **Named Firestore Database ID:** `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`
+- **Required Firebase Console Step:** Automated provisioning enables Google Sign-In only. You **must** manually enable **Authentication → Sign-in method → Email/Password** in Firebase Console before testing live Email/Password account creation on a device.
+- Deploy existing security rules and indexes without weakening rules:
+  ```bash
+  firebase deploy --only firestore:rules,firestore:indexes
+  ```
+- Keep real `google-services.json`, `GoogleService-Info.plist`, keystores, and `.env` files out of Git (enforced by `.gitignore`).
 
 ---
 
-## 10. Known Limitations
+## 10. Building the Android APK
 
-- **Physical Two-Device BLE Radio Testing**: Automated builds in this cloud environment verify packet encoding, HMAC-SHA256 verification, deduplication, expiry, and multi-hop logic via JVM unit tests, but **physical BLE RF transmission between two real Android phones cannot be verified in a headless container** and must be validated on two physical Android devices.
-- **BLE Range & Obstacles**: Bluetooth Low Energy advertisements are short-range (typically 10–50 meters outdoors, shorter indoors through concrete walls) and depend on both devices having Bluetooth enabled and nearby SafeHer users opted in.
-- **OEM Background Restrictions**: Aggressive battery savers (Xiaomi MIUI, Samsung One UI, Oppo/Vivo ColorOS) can throttle background BLE scanning unless the user exempts SafeHer from battery optimization.
-- **Emergency Services Disclaimer**: SafeHer does **not** automatically place calls to 112/911 or dispatch police/ambulance services. Users must explicitly tap **Call 112** when safe to do so.
-- **Protocol HMAC Key**: Inter-device BLE frames use a protocol-domain HMAC key to filter non-SafeHer BLE noise and casual spoofing without requiring internet access; it is not a replacement for online per-device PKI against a reverse-engineered binary.
+```bash
+# cd android first if using the reorganized GitHub layout
+chmod +x ./gradlew
+./gradlew :app:assembleDebug
+```
+
+- **Generated Debug APK:** `app/build/outputs/apk/debug/app-debug.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`).
+- **Debug vs Release:** Debug APKs use a debug keystore for testing only. Production release APKs require private signing credentials injected via environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`)—never commit keystores or passwords.
+
+---
+
+## 11. Direct Android APK Download
+
+- **Method A — GitHub Actions Artifact:** Open **Actions → Android CI Build & Unit Tests** → latest green run → download **`SafeHer-Android-Debug-APK`** and unzip `app-debug.apk`. *(Requires GitHub login; expires after 30 days.)*
+- **Method B — GitHub Releases:** Push a version tag (`git tag v1.0.0 && git push origin v1.0.0`) or run **Actions → Android Debug APK GitHub Release** to build, verify, and attach `SafeHer-Android-v1.0.0-debug.apk` to the repository's **Releases** page.
+
+Step-by-step sideloading, Play Protect guidance, and ADB install commands (`adb install -r app-debug.apk`): [`docs/download-and-run.md`](docs/download-and-run.md) and [`apk/README.md`](apk/README.md).
+
+---
+
+## 12. Testing Android
+
+```bash
+# Run all 8 verified Android JVM unit test suites (65 tests)
+./gradlew :app:testDebugUnitTest \
+  --tests "com.example.ExampleUnitTest" \
+  --tests "com.example.AuthRepositoryTest" \
+  --tests "com.example.EmailPasswordAuthTest" \
+  --tests "com.example.SecurityHardeningTest" \
+  --tests "com.example.PerformanceAndResilienceTest" \
+  --tests "com.example.SafeHerQaSuiteTest" \
+  --tests "com.example.DuressPinAndBleRelayTest" \
+  --tests "com.example.OfflineMapAndSyncTest"
+
+# Verify installed package on a USB device via ADB
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell pm list packages | grep com.aistudio.safeher.vxqrmk
+```
+
+---
+
+## 13. Building & Testing iOS (macOS Only)
+
+```bash
+cd ios
+xcodegen generate
+
+# Build for iOS Simulator (no code signing required)
+xcodebuild -project SafeHer.xcodeproj -scheme SafeHer \
+  -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO build
+
+# Run XCTest unit tests
+xcodebuild test -project SafeHer.xcodeproj -scheme SafeHer \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
+  CODE_SIGNING_ALLOWED=NO
+```
+
+---
+
+## 14. AI Development Tools
+
+SafeHer includes dedicated setup and multi-agent workflow rules for **Google AI Studio**, **Google Antigravity** (`antigravity.google`), **OpenAI Codex CLI** (`@openai/codex`), and **Claude Code** (`claude.ai/install.sh`) in [`docs/development-tools.md`](docs/development-tools.md).
+
+---
+
+## 15. Screenshots
+
+Place verified platform screenshots under `docs/screenshots/android/` and `docs/screenshots/ios/` (or `screenshots/`). No fabricated screenshots are embedded before real device captures are added.
+
+---
+
+## 16. Project Status
+
+| Component | Status | Verification Notes |
+|---|---|---|
+| Android App & Debug APK (`com.aistudio.safeher.vxqrmk`) | **Built and unit-tested** | `:app:assembleDebug` (`31,010,487` bytes, v2 signed) & 8 JVM unit test suites (**65/65 passed**) verified on OpenJDK 21 / Gradle 9.3.1. Live device QA pending. |
+| iOS App (`ios/`, Swift + SwiftUI) | **Implemented but not compiled/tested** | Authored on Linux; requires macOS + Xcode 15.4+ or GitHub Actions `macos-15` to compile and run XCTest. |
+| Shared Firebase Rules & Schema | **Deployed & Emulator-tested** | Named Firestore DB aligned across Android, iOS, and `firebase.json`; **9/9** rules tests passed in `scripts/firestore.test.js` and `firestore.rules` deployed. |
+| GitHub Actions (`android-build.yml`, `android-release.yml`, `ios-build.yml`) | **Configured (not yet run on GitHub)** | Paths verified; live CI pass status requires pushing to GitHub. |
+| Physical BLE Relay (`0xFE9A`) & Offline Tile Downloads | **Unit-tested; hardware/network QA pending** | Requires physical Android phones with internet/GPS/Bluetooth enabled. |
+
+---
+
+## 17. Testing Reference
+
+See [`docs/testing.md`](docs/testing.md) for full Android, iOS, APK inspection (`aapt2` / `apksigner`), and Firebase Firestore Emulator rules testing procedures.
+
+---
+
+## 18. Contributors
+
+Maintained as the **SafeHer** project. Add team members and GitHub profile links here, and open pull requests on separate feature branches keeping Android and iOS codebases independent.
+
+---
+
+## 19. License
+
+See [`docs/LICENSE`](docs/LICENSE) for licensing terms (or add/update a root `LICENSE` file before public distribution).

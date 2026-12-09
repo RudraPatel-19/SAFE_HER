@@ -232,4 +232,43 @@ object SafeHerDomainRules {
             else -> "MEDIUM"
         }
     }
+
+    private val ALLOWED_FIRESTORE_TRIGGER_TYPES = setOf(
+        "BUTTON",
+        "SHAKE",
+        "SILENT",
+        "DURESS_PIN",
+        "JOURNEY_ESCALATION",
+        "VOICE",
+        "VOICE_DISTRESS",
+        "POWER_SHORTCUT",
+        "TEST_MODE"
+    )
+
+    private val ALLOWED_FIRESTORE_DELIVERY_STATUSES = setOf(
+        "QUEUED_OFFLINE",
+        "RELAYED_MESH",
+        "SYNCED_CLOUD",
+        "DELIVERED"
+    )
+
+    /**
+     * Normalizes all UI SOS trigger labels (e.g. HOME_BUTTON, COUNTDOWN_SOS, LONG_PRESS,
+     * IMMEDIATE_OVERRIDE) onto the exact enum set enforced by firestore.rules isValidIncident().
+     */
+    fun normalizeIncidentTriggerTypeForFirestore(rawTriggerType: String): String {
+        val upper = rawTriggerType.trim().uppercase()
+        if (upper in ALLOWED_FIRESTORE_TRIGGER_TYPES) return upper
+        return when (upper) {
+            "HOME_BUTTON", "COUNTDOWN_SOS", "LONG_PRESS", "IMMEDIATE_OVERRIDE", "SOS_BUTTON" -> "BUTTON"
+            "SILENT_SOS" -> "SILENT"
+            "DURESS" -> "DURESS_PIN"
+            else -> "BUTTON"
+        }
+    }
+
+    fun normalizeIncidentDeliveryStatusForFirestore(rawStatus: String): String {
+        val upper = rawStatus.trim().uppercase()
+        return if (upper in ALLOWED_FIRESTORE_DELIVERY_STATUSES) upper else "QUEUED_OFFLINE"
+    }
 }

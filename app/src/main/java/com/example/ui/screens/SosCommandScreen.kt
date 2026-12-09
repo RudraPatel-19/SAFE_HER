@@ -480,9 +480,10 @@ fun SosCommandScreen(
                                         },
                                         completed = hardware.locationAvailable
                                     )
-                                    SosStatusStepRow("Stored in Local Offline Queue (${activeSos.packetId})", completed = true)
-                                    SosStatusStepRow("BLE SafeHer Relay Broadcast (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0 || meshState.broadcastingSos)
-                                    SosStatusStepRow("Synced to Cloud Backup (Emergency services are NOT auto-dialed)", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
+                                    SosStatusStepRow("1. Saved Locally in Offline Queue (${activeSos.packetId})", completed = true)
+                                    SosStatusStepRow("2. Relayed via Bluetooth / Mesh (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0 || meshState.broadcastingSos)
+                                    SosStatusStepRow("3. Transmitted to SafeHer Cloud Backup", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
+                                    SosStatusStepRow("4. Emergency Contact Receipt (Manual — tap SOS SMS or Call 112)", completed = false)
                                 }
                             }
 

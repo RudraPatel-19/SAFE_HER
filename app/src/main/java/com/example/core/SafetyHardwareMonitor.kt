@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 private const val HW_TAG = "SafetyHardware"
@@ -61,6 +62,7 @@ class SafetyHardwareMonitor(private val context: Context) {
 
     private var onShakeCallback: (() -> Unit)? = null
     private var onOnlineRestoredCallback: (() -> Unit)? = null
+    private val networkCallbackRegistered = AtomicBoolean(false)
     private var lastShakeTimeMs = 0L
     private var shakeCount = 0
 
@@ -117,10 +119,13 @@ class SafetyHardwareMonitor(private val context: Context) {
         refreshBattery()
         _status.value = _status.value.copy(online = checkCurrentlyOnline())
 
-        try {
-            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
-        } catch (e: Exception) {
-            Log.w(HW_TAG, "NetworkCallback registration failed", e)
+        if (networkCallbackRegistered.compareAndSet(false, true)) {
+            try {
+                connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            } catch (e: Exception) {
+                networkCallbackRegistered.set(false)
+                Log.w(HW_TAG, "NetworkCallback registration failed", e)
+            }
         }
 
         updateShakeListener(shakeEnabled)
@@ -299,14 +304,16 @@ class SafetyHardwareMonitor(private val context: Context) {
     }
 
     fun launchEmergencyDial(number: String): Boolean {
+        val sanitizedNumber = number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }.take(24)
+        if (sanitizedNumber.isBlank()) return false
         return try {
-            val intent = Intent(Intent.ACTION_DIAL, "tel:$number".toUri()).apply {
+            val intent = Intent(Intent.ACTION_DIAL, "tel:$sanitizedNumber".toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
             true
         } catch (e: Exception) {
-            Log.w(HW_TAG, "Unable to launch emergency dialer for $number", e)
+            Log.w(HW_TAG, "Unable to launch emergency dialer", e)
             false
         }
     }
@@ -329,9 +336,11 @@ class SafetyHardwareMonitor(private val context: Context) {
 
     fun stopMonitoring() {
         sensorManager?.unregisterListener(accelListener)
-        try {
-            connectivityManager?.unregisterNetworkCallback(networkCallback)
-        } catch (_: Exception) {
+        if (networkCallbackRegistered.compareAndSet(true, false)) {
+            try {
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
+            } catch (_: Exception) {
+            }
         }
         stopAudioRecordingAndDiscard()
     }
@@ -340,6 +349,7 @@ class SafetyHardwareMonitor(private val context: Context) {
         val cm = connectivityManager ?: return true
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 }

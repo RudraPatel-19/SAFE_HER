@@ -67,10 +67,11 @@ class SecurityHardeningTest {
 
     @Test
     fun passwordAndPinPolicy_enforcesLengthComplexityAndBlocksBreachedDefaults() {
-        // Password policy: min 12 chars, mixed classes, blocks known breached passwords
+        // Password policy: min 8 chars, letters + digits, blocks known breached passwords
         assertTrue(SecurityInputValidator.validateStrongPassword("Short1!").let { it is ValidationResult.Invalid })
-        assertTrue(SecurityInputValidator.validateStrongPassword("alllowercasepassword12").let { it is ValidationResult.Invalid })
+        assertTrue(SecurityInputValidator.validateStrongPassword("alllowercaseonly").let { it is ValidationResult.Invalid })
         assertTrue(SecurityInputValidator.validateStrongPassword("Passw0rd123!").let { it is ValidationResult.Invalid })
+        assertTrue(SecurityInputValidator.validateStrongPassword("SafeHer2026").let { it is ValidationResult.Valid })
         assertTrue(SecurityInputValidator.validateStrongPassword("SafeHer#92!RouteGuard").let { it is ValidationResult.Valid })
 
         // 6-digit Safety PIN policy: blocks trivial/sequential PINs

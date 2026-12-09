@@ -28,6 +28,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
@@ -75,12 +77,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.auth.EmailAuthResult
-import com.example.auth.registerWithEmailPassword
-import com.example.auth.sendPasswordResetEmailSafe
-import com.example.auth.signInWithEmailPassword
+import com.example.auth.PasswordResetResult
+import com.example.data.cloud.SafeHerCloudRepository
 import com.example.data.local.SecurityPrefsStore
+import com.example.data.repository.AuthOperationState
+import com.example.data.repository.AuthRepository
 import com.example.ui.components.SafeHerBrandMark
 import com.example.ui.components.SafeHerCard
 import com.example.ui.components.SafeHerOutlinedButton
@@ -98,13 +102,16 @@ private enum class AuthTab(val label: String, val tag: String) {
 
 @Composable
 fun SafeHerAuthScreen(
-    onAuthSuccess: () -> Unit,
+    onAuthSuccess: (EmailAuthResult) -> Unit,
     onEmergency112Click: () -> Unit,
-    onLocalOfflineAuth: (String) -> Unit = {}
+    onLocalOfflineAuth: (String) -> Unit = {},
+    onAuthInFlightChange: (Boolean) -> Unit = {},
+    authRepository: AuthRepository = remember { AuthRepository() }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
+    val cloudRepo = remember(context) { SafeHerCloudRepository(context.applicationContext) }
 
     var selectedTab by remember { mutableStateOf(AuthTab.EMAIL_SIGN_IN) }
 
@@ -121,88 +128,92 @@ fun SafeHerAuthScreen(
     var countryMenuExpanded by remember { mutableStateOf(false) }
     var mobileNumber by remember { mutableStateOf("") }
 
-    // Operation & modal states
-    var isLoading by remember { mutableStateOf(false) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
-    var showOfflineModeOption by remember { mutableStateOf(false) }
+    // Operation & modal states backed by AuthRepository
+    val authState by authRepository.authState.collectAsStateWithLifecycle()
     var validatedIdentifier by remember { mutableStateOf("") }
+
+    val isLoading = authState is AuthOperationState.Loading
+    val showOfflineModeOption = (authState as? AuthOperationState.Error)?.providerUnavailable == true
 
     var showTermsDialog by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var resetEmailInput by remember { mutableStateOf("") }
-    var resetFeedback by remember { mutableStateOf<String?>(null) }
+    var resetInProgress by remember { mutableStateOf(false) }
+    var resetResult by remember { mutableStateOf<PasswordResetResult?>(null) }
 
     fun submitEmailSignIn() {
-        feedbackMessage = null
-        showOfflineModeOption = false
-        isLoading = true
-        signInWithEmailPassword(
-            email = email,
-            password = password,
-            scope = scope,
-            onResult = { result ->
-                isLoading = false
-                when (result) {
+        if (isLoading) return
+        scope.launch {
+            onAuthInFlightChange(true)
+            try {
+                when (val result = authRepository.login(email = email, password = password)) {
                     is EmailAuthResult.SignedIn -> {
                         password = ""
-                        onAuthSuccess()
-                    }
-                    is EmailAuthResult.ProviderUnavailable -> {
-                        validatedIdentifier = email.trim()
-                        feedbackMessage = result.userMessage
-                        showOfflineModeOption = true
-                    }
-                    is EmailAuthResult.Failed -> {
-                        feedbackMessage = result.userMessage
+                        onAuthInFlightChange(false)
+                        onAuthSuccess(result)
                     }
                     is EmailAuthResult.RegisteredVerificationSent -> {
                         password = ""
-                        onAuthSuccess()
+                        onAuthInFlightChange(false)
+                        onAuthSuccess(result)
+                    }
+                    is EmailAuthResult.ProviderUnavailable -> {
+                        validatedIdentifier = email.trim()
+                        onAuthInFlightChange(false)
+                    }
+                    is EmailAuthResult.Failed -> {
+                        onAuthInFlightChange(false)
                     }
                 }
+            } finally {
+                onAuthInFlightChange(false)
             }
-        )
+        }
     }
 
     fun submitEmailRegistration() {
-        feedbackMessage = null
-        showOfflineModeOption = false
-        isLoading = true
-        registerWithEmailPassword(
-            fullName = fullName,
-            email = email,
-            password = password,
-            confirmPassword = confirmPassword,
-            countryCode = countryCode,
-            optionalMobile = mobileNumber,
-            scope = scope,
-            onResult = { result ->
-                isLoading = false
-                when (result) {
-                    is EmailAuthResult.RegisteredVerificationSent -> {
-                        password = ""
-                        confirmPassword = ""
-                        if (result.optionalE164Phone.isNotBlank()) {
-                            scope.launch { prefsStore.setCachedPhone(result.optionalE164Phone) }
-                        }
-                        onAuthSuccess()
+        if (isLoading) return
+        scope.launch {
+            onAuthInFlightChange(true)
+            try {
+                val result = authRepository.register(
+                    fullName = fullName,
+                    email = email,
+                    password = password,
+                    confirmPassword = confirmPassword,
+                    countryCode = countryCode,
+                    optionalMobile = mobileNumber,
+                    onPhoneSaved = { e164Phone ->
+                        prefsStore.setCachedPhone(e164Phone)
+                    },
+                    onCreateProfile = { _, name, mail, phone ->
+                        cloudRepo.ensureUserProfile(
+                            fullName = name,
+                            email = mail,
+                            phone = phone
+                        )
                     }
+                )
+                when (result) {
+                    is EmailAuthResult.RegisteredVerificationSent,
                     is EmailAuthResult.SignedIn -> {
                         password = ""
                         confirmPassword = ""
-                        onAuthSuccess()
+                        onAuthInFlightChange(false)
+                        onAuthSuccess(result)
                     }
                     is EmailAuthResult.ProviderUnavailable -> {
                         validatedIdentifier = email.trim()
-                        feedbackMessage = result.userMessage
-                        showOfflineModeOption = true
+                        onAuthInFlightChange(false)
                     }
                     is EmailAuthResult.Failed -> {
-                        feedbackMessage = result.userMessage
+                        onAuthInFlightChange(false)
                     }
                 }
+            } finally {
+                onAuthInFlightChange(false)
             }
-        )
+        }
     }
 
     Box(
@@ -350,10 +361,9 @@ fun SafeHerAuthScreen(
                                             RoundedCornerShape(10.dp)
                                         ) else Modifier
                                     )
-                                    .clickable {
+                                    .clickable(enabled = !isLoading) {
                                         selectedTab = tab
-                                        feedbackMessage = null
-                                        showOfflineModeOption = false
+                                        authRepository.resetState()
                                     }
                                     .testTag(tab.tag),
                                 contentAlignment = Alignment.Center
@@ -378,6 +388,7 @@ fun SafeHerAuthScreen(
                                 label = "Email address",
                                 leadingIcon = Icons.Outlined.Email,
                                 keyboardType = KeyboardType.Email,
+                                enabled = !isLoading,
                                 testTag = "login_email_input"
                             )
 
@@ -389,6 +400,7 @@ fun SafeHerAuthScreen(
                                 label = "Password",
                                 leadingIcon = Icons.Outlined.Lock,
                                 keyboardType = KeyboardType.Password,
+                                enabled = !isLoading,
                                 isPassword = true,
                                 passwordVisible = passwordVisible,
                                 onTogglePasswordVisible = { passwordVisible = !passwordVisible },
@@ -402,9 +414,11 @@ fun SafeHerAuthScreen(
                                 horizontalArrangement = Arrangement.End
                             ) {
                                 TextButton(
+                                    enabled = !isLoading,
                                     onClick = {
                                         resetEmailInput = email
-                                        resetFeedback = null
+                                        resetResult = null
+                                        resetInProgress = false
                                         showForgotPasswordDialog = true
                                     },
                                     modifier = Modifier.testTag("forgot_password_link")
@@ -420,17 +434,26 @@ fun SafeHerAuthScreen(
 
                             Spacer(Modifier.height(8.dp))
 
-                            if (isLoading) {
-                                Box(
+                            val loadingState = authState as? AuthOperationState.Loading
+                            if (loadingState != null) {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(52.dp),
-                                    contentAlignment = Alignment.Center
+                                        .height(52.dp)
+                                        .testTag("auth_loading_indicator"),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(26.dp),
+                                        modifier = Modifier.size(22.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         strokeWidth = 2.5.dp
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = loadingState.message,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             } else {
@@ -452,6 +475,7 @@ fun SafeHerAuthScreen(
                                 label = "Full name",
                                 leadingIcon = Icons.Outlined.Person,
                                 keyboardType = KeyboardType.Text,
+                                enabled = !isLoading,
                                 testTag = "register_name_input"
                             )
 
@@ -463,6 +487,7 @@ fun SafeHerAuthScreen(
                                 label = "Email address",
                                 leadingIcon = Icons.Outlined.Email,
                                 keyboardType = KeyboardType.Email,
+                                enabled = !isLoading,
                                 testTag = "register_email_input"
                             )
 
@@ -475,7 +500,8 @@ fun SafeHerAuthScreen(
                             ) {
                                 Box {
                                     Surface(
-                                        onClick = { countryMenuExpanded = true },
+                                        onClick = { if (!isLoading) countryMenuExpanded = true },
+                                        enabled = !isLoading,
                                         shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.surface,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -521,6 +547,7 @@ fun SafeHerAuthScreen(
                                     label = "Mobile (optional)",
                                     leadingIcon = Icons.Outlined.Call,
                                     keyboardType = KeyboardType.Phone,
+                                    enabled = !isLoading,
                                     testTag = "register_mobile_input",
                                     modifier = Modifier.weight(1f)
                                 )
@@ -534,6 +561,7 @@ fun SafeHerAuthScreen(
                                 label = "Create password",
                                 leadingIcon = Icons.Outlined.Lock,
                                 keyboardType = KeyboardType.Password,
+                                enabled = !isLoading,
                                 isPassword = true,
                                 passwordVisible = passwordVisible,
                                 onTogglePasswordVisible = { passwordVisible = !passwordVisible },
@@ -543,7 +571,7 @@ fun SafeHerAuthScreen(
                             Spacer(Modifier.height(4.dp))
 
                             Text(
-                                text = "Minimum 12 characters with uppercase, lowercase, number, and symbol.",
+                                text = "Minimum 8 characters with letters and numbers.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.fillMaxWidth()
@@ -557,6 +585,7 @@ fun SafeHerAuthScreen(
                                 label = "Confirm password",
                                 leadingIcon = Icons.Outlined.Lock,
                                 keyboardType = KeyboardType.Password,
+                                enabled = !isLoading,
                                 isPassword = true,
                                 passwordVisible = confirmPasswordVisible,
                                 onTogglePasswordVisible = { confirmPasswordVisible = !confirmPasswordVisible },
@@ -565,17 +594,26 @@ fun SafeHerAuthScreen(
 
                             Spacer(Modifier.height(18.dp))
 
-                            if (isLoading) {
-                                Box(
+                            val loadingState = authState as? AuthOperationState.Loading
+                            if (loadingState != null) {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(52.dp),
-                                    contentAlignment = Alignment.Center
+                                        .height(52.dp)
+                                        .testTag("auth_loading_indicator"),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(26.dp),
+                                        modifier = Modifier.size(22.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         strokeWidth = 2.5.dp
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = loadingState.message,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             } else {
@@ -591,21 +629,66 @@ fun SafeHerAuthScreen(
                         }
                     }
 
-                    if (!feedbackMessage.isNullOrBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = feedbackMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp),
-                                textAlign = TextAlign.Center
-                            )
+                    when (val state = authState) {
+                        is AuthOperationState.Success -> {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_success_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Success",
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = state.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
+                        is AuthOperationState.Error -> {
+                            Spacer(Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_error_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ErrorOutline,
+                                        contentDescription = "Error",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = state.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        AuthOperationState.Idle, is AuthOperationState.Loading -> Unit
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -694,7 +777,7 @@ fun SafeHerAuthScreen(
 
     if (showForgotPasswordDialog) {
         AlertDialog(
-            onDismissRequest = { showForgotPasswordDialog = false },
+            onDismissRequest = { if (!resetInProgress) showForgotPasswordDialog = false },
             title = { Text("Reset Password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -705,6 +788,7 @@ fun SafeHerAuthScreen(
                     OutlinedTextField(
                         value = resetEmailInput,
                         onValueChange = { resetEmailInput = it },
+                        enabled = !resetInProgress,
                         singleLine = true,
                         label = { Text("Email address") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -713,31 +797,67 @@ fun SafeHerAuthScreen(
                             .fillMaxWidth()
                             .testTag("reset_password_email_input")
                     )
-                    if (!resetFeedback.isNullOrBlank()) {
-                        Text(
-                            text = resetFeedback.orEmpty(),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                    if (resetInProgress) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "Sending reset link...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        when (val currentReset = resetResult) {
+                            is PasswordResetResult.Sent -> {
+                                Text(
+                                    text = currentReset.message,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            is PasswordResetResult.Failed -> {
+                                Text(
+                                    text = currentReset.message,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            null -> Unit
+                        }
                     }
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = !resetInProgress,
                     onClick = {
-                        sendPasswordResetEmailSafe(
-                            rawEmail = resetEmailInput,
-                            scope = scope,
-                            onComplete = { message -> resetFeedback = message }
-                        )
+                        resetInProgress = true
+                        resetResult = null
+                        scope.launch {
+                            val result = authRepository.sendPasswordReset(resetEmailInput)
+                            resetInProgress = false
+                            resetResult = result
+                        }
                     },
                     modifier = Modifier.testTag("send_reset_link_button")
                 ) {
-                    Text("Send Reset Link", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (resetInProgress) "Sending..." else "Send Reset Link",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showForgotPasswordDialog = false }) {
+                TextButton(
+                    enabled = !resetInProgress,
+                    onClick = { showForgotPasswordDialog = false }
+                ) {
                     Text("Close")
                 }
             }
@@ -754,6 +874,7 @@ private fun AuthOutlinedField(
     keyboardType: KeyboardType,
     testTag: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     isPassword: Boolean = false,
     passwordVisible: Boolean = false,
     onTogglePasswordVisible: (() -> Unit)? = null
@@ -761,6 +882,7 @@ private fun AuthOutlinedField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
+        enabled = enabled,
         label = { Text(label, style = MaterialTheme.typography.bodySmall) },
         leadingIcon = {
             Icon(
@@ -772,7 +894,7 @@ private fun AuthOutlinedField(
         },
         trailingIcon = if (isPassword && onTogglePasswordVisible != null) {
             {
-                IconButton(onClick = onTogglePasswordVisible) {
+                IconButton(onClick = onTogglePasswordVisible, enabled = enabled) {
                     Icon(
                         imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                         contentDescription = if (passwordVisible) "Hide password" else "Show password",
@@ -854,7 +976,9 @@ private fun AuthTrustChip(
 fun EmailVerificationRequiredScreen(
     emailDisplay: String,
     statusMessage: String?,
+    statusIsError: Boolean = false,
     isRefreshing: Boolean,
+    isResending: Boolean = false,
     onResendVerificationEmail: () -> Unit,
     onRefreshVerificationStatus: () -> Unit,
     onSignOut: () -> Unit
@@ -909,29 +1033,46 @@ fun EmailVerificationRequiredScreen(
                     textAlign = TextAlign.Center
                 )
                 if (!statusMessage.isNullOrBlank()) {
-                    Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = TextAlign.Center
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (statusIsError) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (statusIsError) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
                 VioletGradientButton(
                     text = if (isRefreshing) "Checking..." else "I've Verified — Continue",
-                    enabled = !isRefreshing,
+                    enabled = !isRefreshing && !isResending,
                     onClick = onRefreshVerificationStatus,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("verify_email_refresh_button")
                 )
                 SafeHerOutlinedButton(
-                    text = "Resend Verification Email",
+                    text = if (isResending) "Sending Email..." else "Resend Verification Email",
+                    enabled = !isResending && !isRefreshing,
                     onClick = onResendVerificationEmail,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("verify_email_resend_button")
                 )
                 TextButton(
+                    enabled = !isRefreshing && !isResending,
                     onClick = onSignOut,
                     modifier = Modifier.testTag("verify_email_sign_out_button")
                 ) {

@@ -17,8 +17,8 @@ Thank you for your interest in contributing to **SafeHer**. Because SafeHer is a
    # or
    git checkout -b fix/short-description
    ```
-2. Set up your local Android environment using [docs/INSTALLATION.md](docs/INSTALLATION.md) and [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md).
-3. Follow `.editorconfig` and Kotlin / Jetpack Compose Material 3 conventions:
+2. Set up your local Android environment using [INSTALLATION.md](INSTALLATION.md) and [FIREBASE_SETUP.md](FIREBASE_SETUP.md).
+3. Follow Kotlin / Jetpack Compose Material 3 conventions:
    - Use `MaterialTheme.colorScheme` and `MaterialTheme.typography` instead of hardcoded colors or font sizes in composables.
    - Keep screen files modular and single-responsibility (target under 500–700 lines where practical).
    - Provide `contentDescription` on interactive icons/images and `Modifier.testTag(...)` on primary action controls.
@@ -26,9 +26,12 @@ Thank you for your interest in contributing to **SafeHer**. Because SafeHer is a
 4. Run local verification before opening a pull request:
    ```bash
    ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" \
+     --tests "com.example.AuthRepositoryTest" \
+     --tests "com.example.EmailPasswordAuthTest" \
      --tests "com.example.SecurityHardeningTest" \
      --tests "com.example.PerformanceAndResilienceTest" \
-     --tests "com.example.SafeHerQaSuiteTest"
+     --tests "com.example.SafeHerQaSuiteTest" \
+     --tests "com.example.DuressPinAndBleRelayTest"
    ./gradlew :app:assembleDebug
    ```
 5. Open a Pull Request using the repository PR template.
@@ -47,4 +50,4 @@ Use clear imperative commit messages following Conventional Commits:
 
 - For bugs and crashes, use the **Bug Report** issue template.
 - For feature proposals, use the **Feature Request** issue template.
-- For security vulnerabilities, **do not** open a public issue — follow [SECURITY.md](SECURITY.md).
+- For security vulnerabilities, **do not** open a public issue — follow [SECURITY.md](../.github/SECURITY.md).

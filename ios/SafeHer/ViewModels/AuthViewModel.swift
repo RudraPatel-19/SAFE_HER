@@ -1,0 +1,149 @@
+import Foundation
+
+@MainActor
+final class AuthViewModel: ObservableObject {
+    @Published var fullName: String = ""
+    @Published var email: String = ""
+    @Published var password: String = ""
+    @Published var confirmPassword: String = ""
+    @Published var isSignUpMode: Bool = false
+
+    @Published private(set) var isLoading: Bool = false
+    @Published var errorMessage: String?
+    @Published var infoMessage: String?
+
+    private let authRepository: AuthRepository
+    private let firestoreRepository: FirestoreRepository
+
+    init(authRepository: AuthRepository, firestoreRepository: FirestoreRepository) {
+        self.authRepository = authRepository
+        self.firestoreRepository = firestoreRepository
+    }
+
+    func submit() async {
+        errorMessage = nil
+        infoMessage = nil
+
+        if isSignUpMode {
+            await performSignUp()
+        } else {
+            await performSignIn()
+        }
+    }
+
+    func performSignUp() async {
+        guard password == confirmPassword else {
+            errorMessage = "Passwords do not match."
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let session = try await authRepository.signUp(
+                fullName: fullName,
+                email: email,
+                password: password
+            )
+            password = ""
+            confirmPassword = ""
+            infoMessage = "Account created for \(session.email). Check your inbox and verify your email to enable cloud sync."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func performSignIn() async {
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let session = try await authRepository.signIn(email: email, password: password)
+            password = ""
+            if session.isEmailVerified {
+                await ensureUserProfileExists(session: session)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func sendPasswordReset() async {
+        errorMessage = nil
+        infoMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            try await authRepository.sendPasswordReset(email: email)
+            infoMessage = "If an account exists for that email, a password reset link has been sent."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func resendVerificationEmail() async {
+        errorMessage = nil
+        infoMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            try await authRepository.sendEmailVerification()
+            infoMessage = "Verification email sent. Open the link in your inbox, then tap 'I Have Verified'."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshVerificationStatus() async {
+        errorMessage = nil
+        infoMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            if let session = try await authRepository.reloadAndRefreshVerificationStatus() {
+                if session.isEmailVerified {
+                    await ensureUserProfileExists(session: session)
+                    infoMessage = "Email verified. SafeHer cloud sync is active."
+                } else {
+                    infoMessage = "Email is still unverified. Check your spam folder or resend the link."
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func signOut() {
+        errorMessage = nil
+        infoMessage = nil
+        do {
+            try authRepository.signOut()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func ensureUserProfileExists(session: AuthSession) async {
+        do {
+            if try await firestoreRepository.fetchUserProfile(uid: session.uid) == nil {
+                let fallbackName = session.displayName.isEmpty
+                    ? (fullName.isEmpty ? "SafeHer Member" : fullName)
+                    : session.displayName
+                let profile = UserProfileRecord(
+                    userId: session.uid,
+                    fullName: fallbackName,
+                    email: session.email
+                )
+                try await firestoreRepository.upsertUserProfile(
+                    profile,
+                    isEmailVerified: session.isEmailVerified
+                )
+            }
+        } catch {
+            // Non-fatal: user can still complete profile later from ProfileView.
+        }
+    }
+}

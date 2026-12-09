@@ -5,6 +5,7 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const path = require("node:path");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -20,7 +21,8 @@ const pastTime = (offsetMs = 5000) => new Date(Date.now() - offsetMs);
 const futureTime = () => new Date(Date.now() + 120000);
 
 before(async () => {
-  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  const rulesPath = path.resolve(__dirname, "../firestore.rules");
+  const rules = fs.readFileSync(rulesPath, "utf8");
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
@@ -77,7 +79,6 @@ test("UserProfile: owner create/update works; cross-user PII read & shadow field
     })
   );
 
-  // Partial update succeeds while preserving createdAt
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       fullName: "Riya S.",
@@ -86,7 +87,6 @@ test("UserProfile: owner create/update works; cross-user PII read & shadow field
     })
   );
 
-  // Cross-user PII read/update fails
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
@@ -95,7 +95,6 @@ test("UserProfile: owner create/update works; cross-user PII read & shadow field
     })
   );
 
-  // Shadow field injection fails
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       isAdmin: true,
@@ -103,7 +102,6 @@ test("UserProfile: owner create/update works; cross-user PII read & shadow field
     })
   );
 
-  // Immutable createdAt change fails
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       createdAt: pastTime(100),
@@ -111,13 +109,51 @@ test("UserProfile: owner create/update works; cross-user PII read & shadow field
     })
   );
 
-  // Future timestamp fails
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       fullName: "Future Time",
       updatedAt: futureTime(),
     })
   );
+});
+
+test("UserProfile: newly registered Email/Password user (email_verified: false) can create/read own profile; cross-user still denied", async () => {
+  const newUid = "newly_registered_user_03";
+  const newUserDb = testEnv
+    .authenticatedContext(newUid, {
+      email: "newuser@example.com",
+      email_verified: false,
+    })
+    .firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(5000);
+
+  await assertSucceeds(
+    newUserDb.collection("users").doc(newUid).set({
+      userId: newUid,
+      fullName: "Ananya Desai",
+      email: "newuser@example.com",
+      phone: "+919876543210",
+      dob: "",
+      address: "",
+      bloodGroup: "",
+      medicalNotes: "",
+      photoUri: "",
+      language: "en",
+      twoFactorEnabled: false,
+      volunteerMode: false,
+      shakeSosEnabled: true,
+      silentSosDefault: false,
+      autoAudioRecord: true,
+      trustedDevicesCount: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(newUserDb.collection("users").doc(newUid).get());
+  await assertFails(bobDb.collection("users").doc(newUid).get());
+  await assertFails(newUserDb.collection("users").doc(ALICE_UID).get());
 });
 
 test("Guardians subcollection: owner CRUD succeeds; cross-user denied", async () => {
@@ -190,7 +226,6 @@ test("SOS Incidents: terminal state locking prevents modifying RESOLVED incident
     })
   );
 
-  // Active telemetry update allowed
   await assertSucceeds(
     incRef.update({
       deliveryStatus: "SYNCED_CLOUD",
@@ -200,7 +235,6 @@ test("SOS Incidents: terminal state locking prevents modifying RESOLVED incident
     })
   );
 
-  // Transition to RESOLVED allowed
   await assertSucceeds(
     incRef.update({
       status: "RESOLVED",
@@ -209,7 +243,6 @@ test("SOS Incidents: terminal state locking prevents modifying RESOLVED incident
     })
   );
 
-  // Modifying a RESOLVED incident is blocked (Terminal State Lock)
   await assertFails(
     incRef.update({
       status: "ACTIVE",
@@ -252,7 +285,6 @@ test("Safe Journeys & Evidence Vault: owner-only and schema-validated", async ()
     })
   );
 
-  // Completed journey is locked
   await assertFails(
     journeyRef.update({
       status: "ACTIVE",
@@ -310,15 +342,12 @@ test("Community Reports & Volunteers: filtered queries succeed, unfiltered fail,
     })
   );
 
-  // Filtered query matches rule
   await assertSucceeds(
     bobDb.collection("community_reports").where("visibility", "==", "COMMUNITY").get()
   );
 
-  // Unfiltered query is rejected (Query Trust Test)
   await assertFails(bobDb.collection("community_reports").get());
 
-  // Non-author cannot mutate Alice's report
   await assertFails(
     bobDb.collection("community_reports").doc("rep_1").update({
       status: "RESOLVED",
@@ -326,7 +355,6 @@ test("Community Reports & Volunteers: filtered queries succeed, unfiltered fail,
     })
   );
 
-  // Volunteer cannot self-assign COMMUNITY_VERIFIED
   await assertFails(
     aliceDb.collection("volunteers").doc(ALICE_UID).set({
       userId: ALICE_UID,
@@ -342,7 +370,6 @@ test("Community Reports & Volunteers: filtered queries succeed, unfiltered fail,
     })
   );
 
-  // Valid SELF_REGISTERED volunteer creation succeeds
   await assertSucceeds(
     aliceDb.collection("volunteers").doc(ALICE_UID).set({
       userId: ALICE_UID,
@@ -371,10 +398,8 @@ test("Emergency Events (Normal & Duress SOS): owner-private, schema-validated, t
   const ts = pastTime(6000);
   const eventRef = aliceDb.collection("emergency_events").doc("DUR-1001");
 
-  // Unauthenticated denied
   await assertFails(unauthDb.collection("emergency_events").doc("DUR-1001").get());
 
-  // Valid DURESS event creation succeeds
   await assertSucceeds(
     eventRef.set({
       incidentId: "DUR-1001",
@@ -394,7 +419,6 @@ test("Emergency Events (Normal & Duress SOS): owner-private, schema-validated, t
     })
   );
 
-  // Cross-user read & update denied
   await assertFails(bobDb.collection("emergency_events").doc("DUR-1001").get());
   await assertFails(
     bobDb.collection("emergency_events").doc("DUR-1001").update({
@@ -403,7 +427,6 @@ test("Emergency Events (Normal & Duress SOS): owner-private, schema-validated, t
     })
   );
 
-  // Rejects shadow/PIN fields (PINs must NEVER be stored in Firestore)
   await assertFails(
     aliceDb.collection("emergency_events").doc("DUR-1002").set({
       incidentId: "DUR-1002",
@@ -419,7 +442,6 @@ test("Emergency Events (Normal & Duress SOS): owner-private, schema-validated, t
     })
   );
 
-  // Owner can resolve active emergency
   await assertSucceeds(
     eventRef.update({
       status: "RESOLVED",
@@ -428,7 +450,6 @@ test("Emergency Events (Normal & Duress SOS): owner-private, schema-validated, t
     })
   );
 
-  // Terminal lock prevents re-activating a resolved emergency
   await assertFails(
     eventRef.update({
       status: "ACTIVE",
@@ -443,7 +464,6 @@ test("Emergency Relay Logs: authenticated relay audit succeeds; cross-user spoof
   const ts = pastTime(5000);
   const relayRef = bobDb.collection("emergency_relay_logs").doc("TOK123_bob");
 
-  // Bob logs his own BLE relay participation
   await assertSucceeds(
     relayRef.set({
       incidentId: "TOK123",
@@ -456,7 +476,6 @@ test("Emergency Relay Logs: authenticated relay audit succeeds; cross-user spoof
     })
   );
 
-  // Bob can update relay status to SYNCED_CLOUD
   await assertSucceeds(
     relayRef.update({
       relayStatus: "SYNCED_CLOUD",
@@ -464,7 +483,6 @@ test("Emergency Relay Logs: authenticated relay audit succeeds; cross-user spoof
     })
   );
 
-  // Alice cannot read Bob's private relay log or spoof Bob's relayUserId
   await assertFails(aliceDb.collection("emergency_relay_logs").doc("TOK123_bob").get());
   await assertFails(
     aliceDb.collection("emergency_relay_logs").doc("SPOOF_1").set({
@@ -477,4 +495,3 @@ test("Emergency Relay Logs: authenticated relay audit succeeds; cross-user spoof
     })
   );
 });
-

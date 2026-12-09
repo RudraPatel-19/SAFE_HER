@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MedicalInformation
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -97,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.core.AllowedMediaKind
 import com.example.core.MediaUploadValidator
@@ -150,7 +152,12 @@ fun ProfileScreen(
     onOpenDualPinSetup: () -> Unit = {},
     onOpenFourDigitPinVerify: () -> Unit = {},
     onToggleBleRelayOptIn: (Boolean) -> Unit = {},
-    onOpenOfflineEmergency: () -> Unit = {}
+    onOpenOfflineEmergency: () -> Unit = {},
+    downloadedMapsCount: Int = 0,
+    onOpenOfflineMaps: () -> Unit = {},
+    onClearCachedData: () -> Unit = {},
+    isEmailVerified: Boolean = true,
+    onResendVerificationEmail: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
@@ -284,8 +291,15 @@ fun ProfileScreen(
                         ) {
                             val photoUri = profile?.photoUri
                             if (!photoUri.isNullOrBlank()) {
+                                val avatarRequest = remember(photoUri) {
+                                    ImageRequest.Builder(context)
+                                        .data(photoUri)
+                                        .size(256)
+                                        .crossfade(true)
+                                        .build()
+                                }
                                 AsyncImage(
-                                    model = photoUri,
+                                    model = avatarRequest,
                                     contentDescription = "Profile photo",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -653,6 +667,46 @@ fun ProfileScreen(
                         .padding(horizontal = 16.dp)
                         .widthIn(max = 640.dp)
                 ) {
+                    if (!isEmailVerified && !profile?.email.isNullOrBlank()) {
+                        ProfileActionRow(
+                            icon = Icons.Filled.Email,
+                            iconTint = Color.White,
+                            iconBg = RoyalViolet,
+                            title = "Verify Email Address (Optional)",
+                            subtitle = "Tap to resend verification link to ${profile?.email.orEmpty()}",
+                            trailingBadgeText = "Unverified",
+                            trailingBadgeColor = RoyalViolet,
+                            testTag = "profile_verify_email_row",
+                            onClick = onResendVerificationEmail
+                        )
+                        ProfileDivider()
+                    }
+                    ProfileActionRow(
+                        icon = Icons.Filled.Map,
+                        iconTint = Color.White,
+                        iconBg = RoyalViolet,
+                        title = "Manage Downloaded Offline Maps",
+                        subtitle = if (downloadedMapsCount > 0) {
+                            "$downloadedMapsCount offline area(s) stored on device"
+                        } else {
+                            "Download maps for zero-internet navigation"
+                        },
+                        trailingBadgeText = if (downloadedMapsCount > 0) "$downloadedMapsCount saved" else "Download",
+                        trailingBadgeColor = if (downloadedMapsCount > 0) SafeEmerald else RoyalViolet,
+                        testTag = "profile_offline_maps_row",
+                        onClick = onOpenOfflineMaps
+                    )
+                    ProfileDivider()
+                    ProfileActionRow(
+                        icon = Icons.Filled.DeleteOutline,
+                        iconTint = RoyalViolet,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        title = "Clear Cached Data",
+                        subtitle = "Clear temporary cache (keeps downloaded maps & vault)",
+                        testTag = "profile_clear_cache_row",
+                        onClick = onClearCachedData
+                    )
+                    ProfileDivider()
                     ProfileActionRow(
                         icon = Icons.AutoMirrored.Filled.MenuBook,
                         iconTint = RoyalViolet,

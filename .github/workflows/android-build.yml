@@ -3,8 +3,24 @@ name: Android CI Build & Unit Tests
 on:
   push:
     branches: [ main, develop ]
+    paths:
+      - 'android/**'
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/android-build.yml'
   pull_request:
     branches: [ main, develop ]
+    paths:
+      - 'android/**'
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/android-build.yml'
   workflow_dispatch:
 
 permissions:
@@ -16,13 +32,22 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Unit Tests & Debug APK
+    name: Android Unit Tests & Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Detect Android Gradle root
+        id: paths
+        run: |
+          if [ -f "android/settings.gradle.kts" ]; then
+            echo "root=android" >> "$GITHUB_OUTPUT"
+          else
+            echo "root=." >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -35,8 +60,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          build-root-directory: ${{ steps.paths.outputs.root }}
 
       - name: Prepare ephemeral debug keystore for CI
+        working-directory: ${{ steps.paths.outputs.root }}
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
@@ -51,6 +79,7 @@ jobs:
           fi
 
       - name: Ensure google-services.json exists for compilation
+        working-directory: ${{ steps.paths.outputs.root }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
@@ -63,33 +92,47 @@ jobs:
           fi
 
       - name: Ensure Gradle wrapper is executable
+        working-directory: ${{ steps.paths.outputs.root }}
         run: chmod +x ./gradlew
 
       - name: Run JVM unit test suites
+        working-directory: ${{ steps.paths.outputs.root }}
         run: |
           ./gradlew :app:testDebugUnitTest \
             --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.AuthRepositoryTest" \
+            --tests "com.example.EmailPasswordAuthTest" \
             --tests "com.example.SecurityHardeningTest" \
             --tests "com.example.PerformanceAndResilienceTest" \
             --tests "com.example.SafeHerQaSuiteTest" \
+            --tests "com.example.DuressPinAndBleRelayTest" \
             --stacktrace
 
       - name: Build Debug APK
+        working-directory: ${{ steps.paths.outputs.root }}
         run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify generated Debug APK
+        working-directory: ${{ steps.paths.outputs.root }}
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
+          sha256sum "$APK"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: safeher-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: SafeHer-Android-Debug-APK
+          path: ${{ steps.paths.outputs.root }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
 
       - name: Upload Unit Test report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
+          name: android-unit-test-reports
+          path: ${{ steps.paths.outputs.root }}/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 7

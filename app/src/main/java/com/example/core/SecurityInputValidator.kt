@@ -248,27 +248,34 @@ object SecurityInputValidator {
     }
 
     /**
-     * Strong password policy (minimum 12 chars, mixed character classes, rejects known-breached patterns).
+     * Password strength policy: minimum 8 characters (max 128), at least one letter and one number,
+     * and blocks known-breached passwords.
      */
     fun validateStrongPassword(password: String, context: String = "signup"): ValidationResult {
-        if (password.length < 12) {
-            recordRejectedSubmission(context, "password", "below_min_length_12")
+        if (password.length < 8) {
+            recordRejectedSubmission(context, "password", "below_min_length_8")
             return ValidationResult.Invalid(
                 fieldName = "password",
-                internalReason = "below_min_length_12",
-                publicMessage = "Password must be at least 12 characters with upper, lower, number, and symbol."
+                internalReason = "below_min_length_8",
+                publicMessage = "Password must be at least 8 characters long and include both letters and numbers."
             )
         }
-        val hasUpper = password.any { it.isUpperCase() }
-        val hasLower = password.any { it.isLowerCase() }
+        if (password.length > 128) {
+            recordRejectedSubmission(context, "password", "exceeds_max_length_128")
+            return ValidationResult.Invalid(
+                fieldName = "password",
+                internalReason = "exceeds_max_length_128",
+                publicMessage = "Password is too long (maximum 128 characters)."
+            )
+        }
+        val hasLetter = password.any { it.isLetter() }
         val hasDigit = password.any { it.isDigit() }
-        val hasSpecial = password.any { !it.isLetterOrDigit() }
-        if (!hasUpper || !hasLower || !hasDigit || !hasSpecial) {
+        if (!hasLetter || !hasDigit) {
             recordRejectedSubmission(context, "password", "insufficient_complexity")
             return ValidationResult.Invalid(
                 fieldName = "password",
                 internalReason = "insufficient_complexity",
-                publicMessage = "Password must include uppercase, lowercase, a number, and a special character."
+                publicMessage = "Password must include at least one letter and one number."
             )
         }
         if (COMPROMISED_PASSWORDS.any { it.equals(password, ignoreCase = true) }) {
@@ -276,7 +283,7 @@ object SecurityInputValidator {
             return ValidationResult.Invalid(
                 fieldName = "password",
                 internalReason = "compromised_password_blocked",
-                publicMessage = "This password appears in known data breaches. Please choose a unique password."
+                publicMessage = "This password is too common. Please choose a stronger, unique password."
             )
         }
         return ValidationResult.Valid(password)

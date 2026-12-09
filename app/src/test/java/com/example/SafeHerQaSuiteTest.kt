@@ -217,6 +217,65 @@ class SafeHerQaSuiteTest {
         assertEquals(0, packet.batteryPercent)
     }
 
+    @Test
+    fun sos_allUiTriggerTypesMapStrictlyToFirestoreRulesAllowlist() {
+        val allowedByFirestoreRules = setOf(
+            "BUTTON",
+            "SHAKE",
+            "SILENT",
+            "DURESS_PIN",
+            "JOURNEY_ESCALATION",
+            "VOICE",
+            "VOICE_DISTRESS",
+            "POWER_SHORTCUT",
+            "TEST_MODE"
+        )
+        val uiAndDomainTriggers = listOf(
+            "HOME_BUTTON",
+            "COUNTDOWN_SOS",
+            "LONG_PRESS",
+            "IMMEDIATE_OVERRIDE",
+            "SOS_BUTTON",
+            "SILENT_SOS",
+            "DURESS",
+            "BUTTON",
+            "SHAKE",
+            "SILENT",
+            "DURESS_PIN",
+            "JOURNEY_ESCALATION",
+            "VOICE",
+            "VOICE_DISTRESS",
+            "POWER_SHORTCUT",
+            "TEST_MODE",
+            "unknown_trigger",
+            ""
+        )
+
+        uiAndDomainTriggers.forEach { trigger ->
+            val mapped = SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore(trigger)
+            assertTrue(
+                "SOS trigger '$trigger' mapped to '$mapped' which violates firestore.rules isValidIncident() allowlist",
+                mapped in allowedByFirestoreRules
+            )
+        }
+        assertEquals("BUTTON", SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore("HOME_BUTTON"))
+        assertEquals("BUTTON", SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore("COUNTDOWN_SOS"))
+        assertEquals("BUTTON", SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore("LONG_PRESS"))
+        assertEquals("BUTTON", SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore("IMMEDIATE_OVERRIDE"))
+        assertEquals("DURESS_PIN", SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore("DURESS"))
+        assertEquals("SILENT", SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore("SILENT_SOS"))
+    }
+
+    @Test
+    fun sos_deliveryStatusNormalizationMatchesFirestoreRulesAndDefaultsSafely() {
+        assertEquals("QUEUED_OFFLINE", SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore("QUEUED_OFFLINE"))
+        assertEquals("RELAYED_MESH", SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore("relayed_mesh"))
+        assertEquals("SYNCED_CLOUD", SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore("SYNCED_CLOUD"))
+        assertEquals("DELIVERED", SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore("DELIVERED"))
+        assertEquals("QUEUED_OFFLINE", SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore("UNKNOWN_STATUS"))
+        assertEquals("QUEUED_OFFLINE", SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore(""))
+    }
+
     // =========================================================================
     // 3. LOCATION VALIDATION & FALLBACK
     // =========================================================================

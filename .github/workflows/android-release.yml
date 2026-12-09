@@ -1,0 +1,132 @@
+name: Android Debug APK GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag name (e.g., v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-android-debug-apk:
+    name: Build, Verify & Attach Debug APK to GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and Gradle root
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [ -f "android/settings.gradle.kts" ]; then
+            echo "root=android" >> "$GITHUB_OUTPUT"
+          else
+            echo "root=." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          build-root-directory: ${{ steps.meta.outputs.root }}
+
+      - name: Prepare ephemeral debug keystore
+        working-directory: ${{ steps.meta.outputs.root }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Prepare Firebase google-services.json
+        working-directory: ${{ steps.meta.outputs.root }}
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+            else
+              cp app/google-services.json.example app/google-services.json
+            fi
+          fi
+
+      - name: Run unit tests and assemble Debug APK
+        working-directory: ${{ steps.meta.outputs.root }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.AuthRepositoryTest" \
+            --tests "com.example.EmailPasswordAuthTest" \
+            --tests "com.example.SecurityHardeningTest" \
+            --tests "com.example.PerformanceAndResilienceTest" \
+            --tests "com.example.SafeHerQaSuiteTest" \
+            --tests "com.example.DuressPinAndBleRelayTest" \
+            --stacktrace
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Package and verify release asset
+        id: pkg
+        working-directory: ${{ steps.meta.outputs.root }}
+        run: |
+          SRC="app/build/outputs/apk/debug/app-debug.apk"
+          ASSET="SafeHer-Android-${{ steps.meta.outputs.tag }}-debug.apk"
+          test -s "$SRC"
+          cp "$SRC" "$ASSET"
+          SHA=$(sha256sum "$ASSET" | awk '{print $1}')
+          SIZE=$(stat -c '%s' "$ASSET")
+          echo "asset_path=${{ steps.meta.outputs.root }}/${ASSET}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${ASSET}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=${SIZE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with Debug APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: SafeHer Android ${{ steps.meta.outputs.tag }} (Debug Testing Build)
+          prerelease: true
+          files: ${{ steps.pkg.outputs.asset_path }}
+          body: |
+            ## SafeHer Android Testing Build (${{ steps.meta.outputs.tag }})
+
+            > **Notice:** This asset is a **Debug APK** signed with an ephemeral debug key for QA and tester evaluation only. It is **not** a production Play Store signed release build.
+
+            - **APK Asset:** `${{ steps.pkg.outputs.asset_name }}`
+            - **Application ID:** `com.aistudio.safeher.vxqrmk`
+            - **Minimum Android Version:** Android 7.0 (API 24)
+            - **File Size:** `${{ steps.pkg.outputs.size_bytes }}` bytes
+            - **SHA-256:** `${{ steps.pkg.outputs.sha256 }}`
+
+            See `docs/download-and-run.md` for installation and verification instructions.

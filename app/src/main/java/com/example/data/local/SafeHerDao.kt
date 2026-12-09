@@ -91,6 +91,53 @@ interface SafeHerDao {
     @Query("DELETE FROM safety_alerts")
     suspend fun clearAlerts()
 
+    // Downloadable Offline Map Regions
+    @Query("SELECT * FROM offline_map_regions ORDER BY isActive DESC, updatedAtMs DESC")
+    fun observeOfflineMapRegions(): Flow<List<OfflineMapRegionEntity>>
+
+    @Query("SELECT * FROM offline_map_regions WHERE regionId = :regionId LIMIT 1")
+    suspend fun getOfflineMapRegion(regionId: String): OfflineMapRegionEntity?
+
+    @Query("SELECT * FROM offline_map_regions WHERE isActive = 1 LIMIT 1")
+    suspend fun getActiveOfflineMapRegion(): OfflineMapRegionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOfflineMapRegion(region: OfflineMapRegionEntity)
+
+    @Query("UPDATE offline_map_regions SET downloadedTiles = :downloaded, sizeBytes = :sizeBytes, status = :status, updatedAtMs = :updatedAtMs WHERE regionId = :regionId")
+    suspend fun updateOfflineMapProgress(
+        regionId: String,
+        downloaded: Int,
+        sizeBytes: Long,
+        status: String,
+        updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE offline_map_regions SET isActive = CASE WHEN regionId = :regionId THEN 1 ELSE 0 END")
+    suspend fun setActiveOfflineMapRegion(regionId: String)
+
+    @Query("DELETE FROM offline_map_regions WHERE regionId = :regionId")
+    suspend fun deleteOfflineMapRegion(regionId: String)
+
+    // Offline-Queued Community Incident Reports
+    @Query("SELECT * FROM offline_community_reports ORDER BY createdAtMs DESC LIMIT 60")
+    fun observeOfflineCommunityReports(): Flow<List<OfflineCommunityReportEntity>>
+
+    @Query("SELECT * FROM offline_community_reports WHERE syncedToCloud = 0 ORDER BY createdAtMs ASC")
+    suspend fun getUnsyncedCommunityReports(): List<OfflineCommunityReportEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOfflineCommunityReport(report: OfflineCommunityReportEntity)
+
+    @Query("UPDATE offline_community_reports SET syncedToCloud = 1, syncError = NULL WHERE reportId = :reportId")
+    suspend fun markCommunityReportSynced(reportId: String)
+
+    @Query("UPDATE offline_community_reports SET syncError = :error WHERE reportId = :reportId")
+    suspend fun markCommunityReportSyncError(reportId: String, error: String)
+
+    @Query("DELETE FROM offline_community_reports")
+    suspend fun clearOfflineCommunityReports()
+
     /**
      * Batches synced-flag updates for both offline SOS packets and evidence items in a single
      * SQLite transaction, chunking ID lists at 400 to stay safely below SQLite's 999-parameter cap.
@@ -109,7 +156,7 @@ interface SafeHerDao {
     }
 
     /**
-     * Atomically clears all local tables inside one Room transaction instead of 4 separate locks.
+     * Atomically clears user operational tables inside one Room transaction (preserves downloaded maps).
      */
     @Transaction
     suspend fun clearAllTablesInTransaction() {
@@ -117,6 +164,7 @@ interface SafeHerDao {
         clearEvidence()
         clearBreadcrumbs()
         clearAlerts()
+        clearOfflineCommunityReports()
     }
 
     companion object {

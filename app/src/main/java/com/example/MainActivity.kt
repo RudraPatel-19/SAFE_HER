@@ -39,8 +39,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.EmailAuthResult
+import com.example.auth.EmailVerificationRefreshResult
+import com.example.auth.EmailVerificationResendResult
 import com.example.auth.initializeEmailPasswordAuth
 import com.example.auth.performSafeSignOut
+import com.example.auth.refreshEmailVerificationStatus
+import com.example.auth.resendEmailVerificationSafe
 import com.example.core.DeepLinkValidationResult
 import com.example.core.DeepLinkValidator
 import com.example.core.SafeDeepLinkTarget
@@ -63,6 +68,7 @@ import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.IdentityPinVerificationScreen
 import com.example.ui.screens.LiveTrackingScreen
 import com.example.ui.screens.OfflineEmergencyScreen
+import com.example.ui.screens.OfflineMapsScreen
 import com.example.ui.screens.PinVerificationMode
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SafeHerAuthScreen
@@ -92,6 +98,7 @@ private enum class SubOverlayScreen {
     SAFETY_SCORE,
     LIVE_TRACKING,
     OFFLINE_EMERGENCY,
+    OFFLINE_MAPS,
     INCIDENT_REPORTING
 }
 
@@ -154,10 +161,13 @@ private fun SafeHerRootApp(
     val rootPrefs by rootPrefsStore.prefsFlow.collectAsStateWithLifecycle(initialValue = SecurityPreferences())
     var showSplash by remember { mutableStateOf(true) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isEmailVerified by remember { mutableStateOf(Firebase.auth.currentUser?.isEmailVerified == true) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val user = auth.currentUser
+            currentUser = user
+            isEmailVerified = user?.isEmailVerified == true
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
@@ -166,8 +176,7 @@ private fun SafeHerRootApp(
     }
 
     val scope = rememberCoroutineScope()
-    var emailVerifyNotice by remember { mutableStateOf<String?>(null) }
-    var emailVerifyChecking by remember { mutableStateOf(false) }
+    var authInFlight by remember { mutableStateOf(false) }
     val isSignedIn = currentUser != null || rootPrefs.hasLocalSession
 
     DisposableEffect(rootPrefs.darkModeEnabled) {
@@ -213,9 +222,17 @@ private fun SafeHerRootApp(
                 )
             }
 
-            !isSignedIn -> {
+            !isSignedIn || authInFlight -> {
                 SafeHerAuthScreen(
-                    onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                    onAuthSuccess = { _ ->
+                        val activeUser = Firebase.auth.currentUser
+                        currentUser = activeUser
+                        isEmailVerified = activeUser?.isEmailVerified == true
+                        authInFlight = false
+                    },
+                    onAuthInFlightChange = { inFlight ->
+                        authInFlight = inFlight
+                    },
                     onEmergency112Click = {
                         runCatching {
                             val dial = Intent(Intent.ACTION_DIAL, "tel:112".toUri())
@@ -234,44 +251,12 @@ private fun SafeHerRootApp(
                 )
             }
 
-            currentUser != null && !currentUser!!.email.isNullOrBlank() && !currentUser!!.isEmailVerified -> {
-                val unverifiedUser = currentUser!!
-                EmailVerificationRequiredScreen(
-                    emailDisplay = unverifiedUser.email.orEmpty(),
-                    statusMessage = emailVerifyNotice,
-                    isRefreshing = emailVerifyChecking,
-                    onResendVerificationEmail = {
-                        scope.launch {
-                            runCatching { unverifiedUser.sendEmailVerification().await() }
-                            emailVerifyNotice = "If that email is registered, you'll receive a verification link."
-                        }
-                    },
-                    onRefreshVerificationStatus = {
-                        scope.launch {
-                            emailVerifyChecking = true
-                            runCatching { unverifiedUser.reload().await() }
-                            val refreshed = Firebase.auth.currentUser
-                            currentUser = refreshed
-                            emailVerifyChecking = false
-                            if (refreshed != null && !refreshed.isEmailVerified) {
-                                emailVerifyNotice = "Email not verified yet. Please check your inbox and try again."
-                            }
-                        }
-                    },
-                    onSignOut = {
-                        performSafeSignOut(
-                            scope = scope,
-                            beforeSignOut = { rootPrefsStore.setLocalSessionPhone("") }
-                        )
-                    }
-                )
-            }
-
             else -> {
                 val uid = currentUser?.uid ?: "local_offline_user"
                 key(uid) {
                     AuthenticatedSafeHerShell(
                         currentUserId = uid,
+                        isEmailVerified = isEmailVerified || currentUser == null,
                         pendingDeepLink = pendingDeepLink,
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
@@ -284,6 +269,7 @@ private fun SafeHerRootApp(
 @Composable
 private fun AuthenticatedSafeHerShell(
     currentUserId: String,
+    isEmailVerified: Boolean = true,
     pendingDeepLink: SafeDeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {}
 ) {
@@ -313,6 +299,9 @@ private fun AuthenticatedSafeHerShell(
     val localEvidence by viewModel.localEvidence.collectAsStateWithLifecycle()
     val breadcrumbs by viewModel.breadcrumbs.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
+    val offlineMapRegions by viewModel.offlineMapRegions.collectAsStateWithLifecycle()
+    val offlineMapStorage by viewModel.offlineMapStorageStats.collectAsStateWithLifecycle()
+    val activeOfflineDownload by viewModel.activeOfflineMapDownload.collectAsStateWithLifecycle()
     val prefs by viewModel.securityPrefs.collectAsStateWithLifecycle()
     val hardware by viewModel.hardwareStatus.collectAsStateWithLifecycle()
     val meshState by viewModel.meshState.collectAsStateWithLifecycle()
@@ -697,6 +686,36 @@ private fun AuthenticatedSafeHerShell(
                         onDismissRelay = viewModel::dismissBleRelay,
                         onSyncOfflineQueue = viewModel::syncPendingOfflineData,
                         onOpenEmergencyContacts = { subScreen = SubOverlayScreen.GUARDIANS },
+                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        downloadedMapsCount = offlineMapRegions.size,
+                        onOpenOfflineMaps = { subScreen = SubOverlayScreen.OFFLINE_MAPS }
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.OFFLINE_MAPS -> {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    OfflineMapsScreen(
+                        hardwareStatus = hardware,
+                        downloadedRegions = offlineMapRegions,
+                        storageStats = offlineMapStorage,
+                        activeDownload = activeOfflineDownload,
+                        onSearchLocations = viewModel::searchOfflineMapLocations,
+                        onStartDownload = viewModel::startOfflineMapDownload,
+                        onResumeRegion = viewModel::resumeOfflineMapRegion,
+                        onPauseDownload = viewModel::pauseOfflineMapDownload,
+                        onCancelDownload = viewModel::cancelOfflineMapDownload,
+                        onSetActiveRegion = viewModel::setActiveOfflineMapRegion,
+                        onDeleteRegion = viewModel::deleteOfflineMapRegion,
+                        onResolveTileFile = viewModel::resolveOfflineMapTileFile,
+                        onRefreshLocation = viewModel::refreshLiveLocation,
                         onBack = { subScreen = SubOverlayScreen.NONE }
                     )
                 }
@@ -905,7 +924,9 @@ private fun AuthenticatedSafeHerShell(
                                 onOpenNotifications = {
                                     alertsInitialSection = 0
                                     subScreen = SubOverlayScreen.INCIDENT_REPORTING
-                                }
+                                },
+                                downloadedMapsCount = offlineMapRegions.size,
+                                onOpenOfflineMaps = { subScreen = SubOverlayScreen.OFFLINE_MAPS }
                             )
 
                             SafeHerTab.SAFE_ROUTES -> SafeMapNavigatorScreen(
@@ -932,7 +953,7 @@ private fun AuthenticatedSafeHerShell(
                                 onCancelJourney = viewModel::cancelSafeJourney,
                                 onSubmitJourneyFeedback = viewModel::submitJourneyFeedback,
                                 onToggleFavoriteRoute = viewModel::toggleFavoriteRoute,
-                                onDownloadOfflineMap = viewModel::downloadOfflineMapArea,
+                                onDownloadOfflineMap = { subScreen = SubOverlayScreen.OFFLINE_MAPS },
                                 onSpeakGuidance = viewModel::speakGuidance,
                                 onVoiceDestinationSpoken = { spoken ->
                                     viewModel.handleVoiceResult(spoken) {}
@@ -1065,7 +1086,22 @@ private fun AuthenticatedSafeHerShell(
                                     showFourDigitPinDialog = true
                                 },
                                 onToggleBleRelayOptIn = viewModel::setBleRelayOptIn,
-                                onOpenOfflineEmergency = { subScreen = SubOverlayScreen.OFFLINE_EMERGENCY }
+                                onOpenOfflineEmergency = { subScreen = SubOverlayScreen.OFFLINE_EMERGENCY },
+                                downloadedMapsCount = offlineMapRegions.size,
+                                onOpenOfflineMaps = { subScreen = SubOverlayScreen.OFFLINE_MAPS },
+                                onClearCachedData = viewModel::clearCachedAppData,
+                                isEmailVerified = isEmailVerified,
+                                onResendVerificationEmail = {
+                                    val user = Firebase.auth.currentUser
+                                    if (user != null) {
+                                        scope.launch {
+                                            when (val res = resendEmailVerificationSafe(user)) {
+                                                is EmailVerificationResendResult.Sent -> viewModel.showMessage(res.message)
+                                                is EmailVerificationResendResult.Failed -> viewModel.showMessage(res.message)
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         }
                     }

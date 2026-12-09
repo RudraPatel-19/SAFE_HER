@@ -1,0 +1,626 @@
+import FirebaseFirestore
+import Foundation
+
+/// Exact Firestore collection paths matching `firestore.rules` and Android `FirestoreModels.kt`.
+enum SafeHerCollection {
+    static let users = "users"
+    static let guardians = "guardians"
+    static let incidents = "incidents"
+    static let journeys = "journeys"
+    static let evidence = "evidence"
+    static let usage = "usage"
+    static let communityReports = "community_reports"
+    static let volunteers = "volunteers"
+    static let emergencyEvents = "emergency_events"
+    static let emergencyRelayLogs = "emergency_relay_logs"
+}
+
+// MARK: - Enums (Exact wire strings validated by firestore.rules)
+
+enum SupportedLanguage: String, Codable, CaseIterable, Identifiable {
+    case en
+    case hi
+    case gu
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .en: return "English"
+        case .hi: return "Hindi"
+        case .gu: return "Gujarati"
+        }
+    }
+}
+
+enum GuardianInviteStatus: String, Codable, CaseIterable {
+    case invited = "INVITED"
+    case verified = "VERIFIED"
+    case pending = "PENDING"
+}
+
+enum IncidentTriggerType: String, Codable, CaseIterable {
+    case button = "BUTTON"
+    case shake = "SHAKE"
+    case silent = "SILENT"
+    case duressPin = "DURESS_PIN"
+    case journeyEscalation = "JOURNEY_ESCALATION"
+    case voice = "VOICE"
+    case voiceDistress = "VOICE_DISTRESS"
+    case powerShortcut = "POWER_SHORTCUT"
+    case testMode = "TEST_MODE"
+}
+
+enum IncidentStatus: String, Codable, CaseIterable {
+    case active = "ACTIVE"
+    case resolved = "RESOLVED"
+    case cancelled = "CANCELLED"
+
+    var isTerminal: Bool {
+        self == .resolved || self == .cancelled
+    }
+}
+
+enum IncidentDeliveryStatus: String, Codable, CaseIterable {
+    case queuedOffline = "QUEUED_OFFLINE"
+    case relayedMesh = "RELAYED_MESH"
+    case syncedCloud = "SYNCED_CLOUD"
+    case delivered = "DELIVERED"
+}
+
+enum JourneyRouteType: String, Codable, CaseIterable, Identifiable {
+    case safestLit = "SAFEST_LIT"
+    case balanced = "BALANCED"
+    case mainRoad = "MAIN_ROAD"
+    case shortest = "SHORTEST"
+    case fastest = "FASTEST"
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .safestLit: return "Main Lit Route"
+        case .balanced: return "Balanced"
+        case .mainRoad: return "Main Roads"
+        case .shortest: return "Shortest"
+        case .fastest: return "Fastest"
+        }
+    }
+}
+
+enum JourneyStatus: String, Codable, CaseIterable {
+    case active = "ACTIVE"
+    case completed = "COMPLETED"
+    case delayed = "DELAYED"
+    case deviated = "DEVIATED"
+    case escalated = "ESCALATED"
+}
+
+enum EvidenceMediaType: String, Codable, CaseIterable {
+    case audio = "AUDIO"
+    case photo = "PHOTO"
+    case video = "VIDEO"
+}
+
+enum CommunityReportCategory: String, Codable, CaseIterable, Identifiable {
+    case harassment = "HARASSMENT"
+    case unsafeLocation = "UNSAFE_LOCATION"
+    case poorLighting = "POOR_LIGHTING"
+    case suspiciousActivity = "SUSPICIOUS_ACTIVITY"
+    case safeHaven = "SAFE_HAVEN"
+
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .harassment: return "Harassment"
+        case .unsafeLocation: return "Unsafe Location"
+        case .poorLighting: return "Poor Lighting"
+        case .suspiciousActivity: return "Suspicious Activity"
+        case .safeHaven: return "Safe Haven"
+        }
+    }
+}
+
+enum CommunityReportSeverity: String, Codable, CaseIterable, Identifiable {
+    case low = "LOW"
+    case medium = "MEDIUM"
+    case high = "HIGH"
+
+    var id: String { rawValue }
+    var displayName: String { rawValue.capitalized }
+}
+
+enum CommunityReportStatus: String, Codable, CaseIterable {
+    case open = "OPEN"
+    case reviewed = "REVIEWED"
+    case resolved = "RESOLVED"
+}
+
+enum EmergencyEventType: String, Codable, CaseIterable {
+    case normal = "NORMAL"
+    case duress = "DURESS"
+}
+
+enum EmergencyRelayStatus: String, Codable, CaseIterable {
+    case none = "NONE"
+    case queuedOffline = "QUEUED_OFFLINE"
+    case advertisingBle = "ADVERTISING_BLE"
+    case relayed = "RELAYED"
+    case synced = "SYNCED"
+}
+
+enum RelayLogStatus: String, Codable, CaseIterable {
+    case detected = "DETECTED"
+    case accepted = "ACCEPTED"
+    case forwarded = "FORWARDED"
+    case syncedCloud = "SYNCED_CLOUD"
+}
+
+// MARK: - 1. users/{uid}
+
+struct UserProfileRecord: Identifiable, Equatable {
+    var id: String { userId }
+    var userId: String
+    var fullName: String
+    var email: String
+    var phone: String = ""
+    var dob: String = ""
+    var address: String = ""
+    var bloodGroup: String = ""
+    var medicalNotes: String = ""
+    var photoUri: String = ""
+    var language: SupportedLanguage = .en
+    var twoFactorEnabled: Bool = false
+    var volunteerMode: Bool = false
+    var shakeSosEnabled: Bool = true
+    var silentSosDefault: Bool = false
+    var autoAudioRecord: Bool = false
+    var trustedDevicesCount: Int = 1
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+        var data: [String: Any] = [
+            "userId": userId,
+            "fullName": InputValidator.sanitizePlainText(fullName, maxLength: 100),
+            "email": InputValidator.sanitizePlainText(email, maxLength: 160),
+            "phone": InputValidator.sanitizePlainText(phone, maxLength: 30),
+            "dob": InputValidator.sanitizePlainText(dob, maxLength: 30),
+            "address": InputValidator.sanitizePlainText(address, maxLength: 240),
+            "bloodGroup": InputValidator.sanitizePlainText(bloodGroup, maxLength: 12),
+            "medicalNotes": InputValidator.sanitizePlainText(medicalNotes, maxLength: 500),
+            "photoUri": InputValidator.sanitizePlainText(photoUri, maxLength: 400),
+            "language": language.rawValue,
+            "twoFactorEnabled": twoFactorEnabled,
+            "volunteerMode": volunteerMode,
+            "shakeSosEnabled": shakeSosEnabled,
+            "silentSosDefault": silentSosDefault,
+            "autoAudioRecord": autoAudioRecord,
+            "trustedDevicesCount": min(20, max(0, trustedDevicesCount)),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+        if isCreate {
+            data["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return data
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> UserProfileRecord? {
+        guard let data = doc.data() else { return nil }
+        return UserProfileRecord(
+            userId: (data["userId"] as? String) ?? doc.documentID,
+            fullName: (data["fullName"] as? String) ?? "",
+            email: (data["email"] as? String) ?? "",
+            phone: (data["phone"] as? String) ?? "",
+            dob: (data["dob"] as? String) ?? "",
+            address: (data["address"] as? String) ?? "",
+            bloodGroup: (data["bloodGroup"] as? String) ?? "",
+            medicalNotes: (data["medicalNotes"] as? String) ?? "",
+            photoUri: (data["photoUri"] as? String) ?? "",
+            language: SupportedLanguage(rawValue: (data["language"] as? String) ?? "en") ?? .en,
+            twoFactorEnabled: (data["twoFactorEnabled"] as? Bool) ?? false,
+            volunteerMode: (data["volunteerMode"] as? Bool) ?? false,
+            shakeSosEnabled: (data["shakeSosEnabled"] as? Bool) ?? true,
+            silentSosDefault: (data["silentSosDefault"] as? Bool) ?? false,
+            autoAudioRecord: (data["autoAudioRecord"] as? Bool) ?? false,
+            trustedDevicesCount: (data["trustedDevicesCount"] as? Int) ?? 1,
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 2. users/{uid}/guardians/{guardianId}
+
+struct GuardianRecord: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var phone: String
+    var relation: String
+    var priority: Int = 1
+    var verified: Bool = false
+    /// Preference toggle only — does NOT grant cross-user Firestore live-tracking access.
+    var liveShareEnabled: Bool = false
+    var inviteStatus: GuardianInviteStatus = .invited
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+        var data: [String: Any] = [
+            "name": InputValidator.sanitizePlainText(name, maxLength: 80),
+            "phone": InputValidator.sanitizePlainText(phone, maxLength: 30),
+            "relation": InputValidator.sanitizePlainText(relation, maxLength: 40),
+            "priority": min(10, max(1, priority)),
+            "verified": verified,
+            "liveShareEnabled": liveShareEnabled,
+            "inviteStatus": inviteStatus.rawValue,
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+        if isCreate {
+            data["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return data
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> GuardianRecord? {
+        guard let data = doc.data() else { return nil }
+        return GuardianRecord(
+            id: doc.documentID,
+            name: (data["name"] as? String) ?? "",
+            phone: (data["phone"] as? String) ?? "",
+            relation: (data["relation"] as? String) ?? "",
+            priority: (data["priority"] as? Int) ?? 1,
+            verified: (data["verified"] as? Bool) ?? false,
+            liveShareEnabled: (data["liveShareEnabled"] as? Bool) ?? false,
+            inviteStatus: GuardianInviteStatus(rawValue: (data["inviteStatus"] as? String) ?? "INVITED") ?? .invited,
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 3. users/{uid}/incidents/{incidentId}
+
+struct IncidentRecord: Identifiable, Equatable {
+    var id: String
+    var triggerType: IncidentTriggerType
+    var status: IncidentStatus
+    var silentMode: Bool
+    var latitude: Double
+    var longitude: Double
+    var locationLabel: String
+    var deliveryStatus: IncidentDeliveryStatus
+    var meshHops: Int
+    var aiSummary: String = ""
+    var audioEvidenceId: String = ""
+    var notes: String = ""
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "triggerType": triggerType.rawValue,
+            "status": status.rawValue,
+            "silentMode": silentMode,
+            "latitude": latitude,
+            "longitude": longitude,
+            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 180),
+            "deliveryStatus": deliveryStatus.rawValue,
+            "meshHops": min(50, max(0, meshHops)),
+            "aiSummary": InputValidator.sanitizePlainText(aiSummary, maxLength: 500),
+            "audioEvidenceId": InputValidator.sanitizePlainText(audioEvidenceId, maxLength: 80),
+            "notes": InputValidator.sanitizePlainText(notes, maxLength: 500),
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> IncidentRecord? {
+        guard let data = doc.data() else { return nil }
+        return IncidentRecord(
+            id: doc.documentID,
+            triggerType: IncidentTriggerType(rawValue: (data["triggerType"] as? String) ?? "BUTTON") ?? .button,
+            status: IncidentStatus(rawValue: (data["status"] as? String) ?? "ACTIVE") ?? .active,
+            silentMode: (data["silentMode"] as? Bool) ?? false,
+            latitude: (data["latitude"] as? Double) ?? 0.0,
+            longitude: (data["longitude"] as? Double) ?? 0.0,
+            locationLabel: (data["locationLabel"] as? String) ?? "",
+            deliveryStatus: IncidentDeliveryStatus(rawValue: (data["deliveryStatus"] as? String) ?? "SYNCED_CLOUD") ?? .syncedCloud,
+            meshHops: (data["meshHops"] as? Int) ?? 0,
+            aiSummary: (data["aiSummary"] as? String) ?? "",
+            audioEvidenceId: (data["audioEvidenceId"] as? String) ?? "",
+            notes: (data["notes"] as? String) ?? "",
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 4. users/{uid}/journeys/{journeyId}
+
+struct SafeJourneyRecord: Identifiable, Equatable {
+    var id: String
+    var originLabel: String
+    var destinationLabel: String
+    var routeType: JourneyRouteType = .balanced
+    var etaMinutes: Int = 15
+    var checkInMinutes: Int = 10
+    var status: JourneyStatus = .active
+    var sharedWithGuardians: Bool = false
+    var autoSosEnabled: Bool = false
+    var missedCheckIns: Int = 0
+    /// Strictly local display field — NEVER persisted to Firestore (mirrors Android `@Exclude`).
+    var localDistanceMeters: Double? = nil
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "originLabel": InputValidator.sanitizePlainText(originLabel, maxLength: 140),
+            "destinationLabel": InputValidator.sanitizePlainText(destinationLabel, maxLength: 140),
+            "routeType": routeType.rawValue,
+            "etaMinutes": min(600, max(1, etaMinutes)),
+            "checkInMinutes": min(120, max(1, checkInMinutes)),
+            "status": status.rawValue,
+            "sharedWithGuardians": sharedWithGuardians,
+            "autoSosEnabled": autoSosEnabled,
+            "missedCheckIns": min(50, max(0, missedCheckIns)),
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> SafeJourneyRecord? {
+        guard let data = doc.data() else { return nil }
+        return SafeJourneyRecord(
+            id: doc.documentID,
+            originLabel: (data["originLabel"] as? String) ?? "",
+            destinationLabel: (data["destinationLabel"] as? String) ?? "",
+            routeType: JourneyRouteType(rawValue: (data["routeType"] as? String) ?? "BALANCED") ?? .balanced,
+            etaMinutes: (data["etaMinutes"] as? Int) ?? 15,
+            checkInMinutes: (data["checkInMinutes"] as? Int) ?? 10,
+            status: JourneyStatus(rawValue: (data["status"] as? String) ?? "ACTIVE") ?? .active,
+            sharedWithGuardians: (data["sharedWithGuardians"] as? Bool) ?? false,
+            autoSosEnabled: (data["autoSosEnabled"] as? Bool) ?? false,
+            missedCheckIns: (data["missedCheckIns"] as? Int) ?? 0,
+            localDistanceMeters: nil,
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 5. users/{uid}/evidence/{evidenceId}
+
+struct EvidenceVaultRecord: Identifiable, Equatable {
+    var id: String
+    var incidentId: String = ""
+    var mediaType: EvidenceMediaType = .audio
+    var title: String
+    var durationSec: Int = 0
+    var encrypted: Bool = true
+    var checksum: String
+    var latitude: Double
+    var longitude: Double
+    var locationLabel: String
+    var localFileName: String
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "incidentId": InputValidator.sanitizePlainText(incidentId, maxLength: 80),
+            "mediaType": mediaType.rawValue,
+            "title": InputValidator.sanitizePlainText(title, maxLength: 120),
+            "durationSec": min(14_400, max(0, durationSec)),
+            "encrypted": encrypted,
+            "checksum": InputValidator.sanitizePlainText(checksum, maxLength: 128),
+            "latitude": latitude,
+            "longitude": longitude,
+            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 180),
+            "localFileName": localFileName,
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+    }
+}
+
+// MARK: - 6. users/{uid}/usage/{yyyy-MM-dd}
+
+struct DailyUsageRecord: Identifiable, Equatable {
+    var id: String { dayKey }
+    var dayKey: String
+    var aiRequestsCount: Int
+    var lastRequestAt: Date?
+    var updatedAt: Date?
+}
+
+// MARK: - 7. community_reports/{reportId}
+
+struct CommunityReportRecord: Identifiable, Equatable {
+    var id: String
+    var authorUid: String
+    var visibility: String = "COMMUNITY"
+    var anonymous: Bool = true
+    var reporterLabel: String = "Anonymous"
+    var category: CommunityReportCategory
+    var severity: CommunityReportSeverity
+    var locationLabel: String
+    var mapX: Double = 0.5
+    var mapY: Double = 0.5
+    var description: String
+    var hasEvidencePhoto: Bool = false
+    var status: CommunityReportStatus = .open
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "authorUid": authorUid,
+            "visibility": "COMMUNITY",
+            "anonymous": anonymous,
+            "reporterLabel": anonymous ? "Anonymous" : InputValidator.sanitizePlainText(reporterLabel, maxLength: 80),
+            "category": category.rawValue,
+            "severity": severity.rawValue,
+            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
+            "mapX": min(1.0, max(0.0, mapX)),
+            "mapY": min(1.0, max(0.0, mapY)),
+            "description": InputValidator.sanitizePlainText(description, maxLength: 600),
+            "hasEvidencePhoto": hasEvidencePhoto,
+            "status": CommunityReportStatus.open.rawValue,
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> CommunityReportRecord? {
+        guard let data = doc.data() else { return nil }
+        return CommunityReportRecord(
+            id: doc.documentID,
+            authorUid: (data["authorUid"] as? String) ?? "",
+            visibility: (data["visibility"] as? String) ?? "COMMUNITY",
+            anonymous: (data["anonymous"] as? Bool) ?? true,
+            reporterLabel: (data["reporterLabel"] as? String) ?? "Anonymous",
+            category: CommunityReportCategory(rawValue: (data["category"] as? String) ?? "UNSAFE_LOCATION") ?? .unsafeLocation,
+            severity: CommunityReportSeverity(rawValue: (data["severity"] as? String) ?? "MEDIUM") ?? .medium,
+            locationLabel: (data["locationLabel"] as? String) ?? "",
+            mapX: (data["mapX"] as? Double) ?? 0.5,
+            mapY: (data["mapY"] as? Double) ?? 0.5,
+            description: (data["description"] as? String) ?? "",
+            hasEvidencePhoto: (data["hasEvidencePhoto"] as? Bool) ?? false,
+            status: CommunityReportStatus(rawValue: (data["status"] as? String) ?? "OPEN") ?? .open,
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 8. volunteers/{volunteerId}
+
+struct VolunteerProfileRecord: Identifiable, Equatable {
+    var id: String
+    var userId: String
+    var visibility: String = "PUBLIC"
+    var displayName: String
+    var areaLabel: String
+    var available: Bool = false
+    var radiusKm: Int = 3
+    var skills: String = "Community Escort"
+    var verificationStatus: String = "SELF_REGISTERED"
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+        var data: [String: Any] = [
+            "userId": userId,
+            "visibility": "PUBLIC",
+            "displayName": InputValidator.sanitizePlainText(displayName, maxLength: 80),
+            "areaLabel": InputValidator.sanitizePlainText(areaLabel, maxLength: 140),
+            "available": available,
+            "radiusKm": min(25, max(1, radiusKm)),
+            "skills": InputValidator.sanitizePlainText(skills, maxLength: 200),
+            "verificationStatus": "SELF_REGISTERED",
+            "updatedAt": FieldValue.serverTimestamp()
+        ]
+        if isCreate {
+            data["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return data
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> VolunteerProfileRecord? {
+        guard let data = doc.data() else { return nil }
+        return VolunteerProfileRecord(
+            id: doc.documentID,
+            userId: (data["userId"] as? String) ?? doc.documentID,
+            visibility: (data["visibility"] as? String) ?? "PUBLIC",
+            displayName: (data["displayName"] as? String) ?? "",
+            areaLabel: (data["areaLabel"] as? String) ?? "",
+            available: (data["available"] as? Bool) ?? false,
+            radiusKm: (data["radiusKm"] as? Int) ?? 3,
+            skills: (data["skills"] as? String) ?? "",
+            verificationStatus: (data["verificationStatus"] as? String) ?? "SELF_REGISTERED",
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
+            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 9. emergency_events/{incidentId} (STRICTLY OWNER WRITE-ONLY ON iOS)
+
+struct EmergencyLocationPayload: Equatable {
+    var latitude: Double
+    var longitude: Double
+    var label: String
+    var available: Bool
+
+    /// Exact 4-key map required by `firestore.rules` `validEmergencyLocation`.
+    func toFirestoreMap() -> [String: Any] {
+        [
+            "latitude": latitude,
+            "longitude": longitude,
+            "label": InputValidator.sanitizePlainText(label, maxLength: 180),
+            "available": available
+        ]
+    }
+}
+
+/// Strictly write-only model for `emergency_events/{incidentId}`.
+/// Never includes Normal PIN, Duress PIN, or PIN hashes. Never read by iOS clients.
+struct EmergencyEventWritePayload: Equatable {
+    var incidentId: String
+    var userId: String
+    var emergencyType: EmergencyEventType
+    var status: IncidentStatus
+    var location: EmergencyLocationPayload
+    var locationAccuracy: Double
+    var relayStatus: EmergencyRelayStatus
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "incidentId": incidentId,
+            "userId": userId,
+            "createdAt": FieldValue.serverTimestamp(),
+            "updatedAt": FieldValue.serverTimestamp(),
+            "emergencyType": emergencyType.rawValue,
+            "status": status.rawValue,
+            "location": location.toFirestoreMap(),
+            "locationAccuracy": min(50_000.0, max(-1.0, locationAccuracy)),
+            "relayStatus": relayStatus.rawValue
+        ]
+    }
+
+    /// Only includes the 5 mutable keys allowed by `firestore.rules` line 477:
+    /// `['status', 'location', 'locationAccuracy', 'relayStatus', 'updatedAt']`.
+    /// `emergencyType` is immutable on update by rule; duress escalation creates a dedicated DURESS event.
+    func toFirestoreUpdateData() -> [String: Any] {
+        [
+            "updatedAt": FieldValue.serverTimestamp(),
+            "status": status.rawValue,
+            "location": location.toFirestoreMap(),
+            "locationAccuracy": min(50_000.0, max(-1.0, locationAccuracy)),
+            "relayStatus": relayStatus.rawValue
+        ]
+    }
+}
+
+// MARK: - 10. emergency_relay_logs/{relayLogId}
+
+struct EmergencyRelayLogRecord: Identifiable, Equatable {
+    var id: String
+    var incidentId: String
+    var relayUserId: String
+    var relayDeviceReference: String
+    var relayStatus: RelayLogStatus
+    var hopCount: Int
+
+    func toFirestoreCreateData() -> [String: Any] {
+        [
+            "incidentId": InputValidator.sanitizePlainText(incidentId, maxLength: 80),
+            "relayUserId": relayUserId,
+            "relayDeviceReference": InputValidator.sanitizePlainText(relayDeviceReference, maxLength: 80),
+            "receivedAt": FieldValue.serverTimestamp(),
+            "forwardedAt": FieldValue.serverTimestamp(),
+            "relayStatus": relayStatus.rawValue,
+            "hopCount": min(10, max(0, hopCount))
+        ]
+    }
+}

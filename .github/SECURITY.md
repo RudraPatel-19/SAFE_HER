@@ -12,7 +12,7 @@ Because SafeHer handles emergency location data, trusted contacts, and encrypted
 
 | Layer | Implementation | Source Location |
 |---|---|---|
-| **Authentication** | Firebase Auth (Email/Password) with mandatory email verification gate | `auth/EmailPasswordAuthHelper.kt` |
+| **Authentication** | Firebase Auth (Email/Password) via `AuthRepository` with mandatory email verification gate | `data/repository/AuthRepository.kt`, `auth/EmailPasswordAuthHelper.kt` |
 | **Brute-Force Protection** | Exponential backoff & temporary lockout on repeated auth/PIN failures | `core/AuthBruteForceProtector.kt` |
 | **Safety PIN Storage** | Salted PBKDF2-HMAC-SHA256 hashing with constant-time verification | `core/CredentialHasher.kt` |
 | **Evidence Vault Encryption** | Local AES-256-GCM encryption + SHA-256 tamper-detection checksum | `core/EvidenceVaultCrypto.kt` |

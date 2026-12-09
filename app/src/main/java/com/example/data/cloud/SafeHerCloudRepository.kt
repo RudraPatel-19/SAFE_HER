@@ -194,14 +194,9 @@ class SafeHerCloudRepository(
     }
 
     private fun requireUserId(): String {
-        val user = auth.currentUser
-        val uid = user?.uid
+        val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
             throw IllegalStateException("Authentication required before accessing cloud safety data.")
-        }
-        // Block cloud access until the email/password account has verified its email address
-        if (!user.email.isNullOrBlank() && !user.isEmailVerified) {
-            throw IllegalStateException("Please verify your email address before continuing.")
         }
         return uid
     }
@@ -268,15 +263,16 @@ class SafeHerCloudRepository(
         val path = "users/$uid"
         return try {
             val docRef = db.collection("users").document(uid)
-            val snap = docRef.get().await()
+            val snap = executeGuarded { docRef.get().await() }
+            val safeName = fullName.trim().ifBlank { "SafeHer Member" }.take(80)
+            val safeEmail = email.trim().take(120)
+            val safePhone = phone.trim().take(24)
             if (!snap.exists()) {
-                val safeName = fullName.trim().ifBlank { "SafeHer Member" }.take(80)
-                val safeEmail = email.trim().take(120)
                 val payload = mapOf(
                     "userId" to uid,
                     "fullName" to safeName,
                     "email" to safeEmail,
-                    "phone" to phone.trim().take(24),
+                    "phone" to safePhone,
                     "dob" to "",
                     "address" to "",
                     "bloodGroup" to "",
@@ -292,7 +288,23 @@ class SafeHerCloudRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(payload).await()
+                rejectMarkupOrUnsafeStrings(payload, "ensure_user_profile")
+                executeGuarded { docRef.set(payload).await() }
+            } else {
+                val existingName = snap.getString("fullName").orEmpty()
+                val existingPhone = snap.getString("phone").orEmpty()
+                val backfill = mutableMapOf<String, Any>()
+                if ((existingName.isBlank() || existingName == "SafeHer Member") && safeName != "SafeHer Member") {
+                    backfill["fullName"] = safeName
+                }
+                if (existingPhone.isBlank() && safePhone.isNotBlank()) {
+                    backfill["phone"] = safePhone
+                }
+                if (backfill.isNotEmpty()) {
+                    backfill["updatedAt"] = FieldValue.serverTimestamp()
+                    rejectMarkupOrUnsafeStrings(backfill, "ensure_user_profile_backfill")
+                    executeGuarded { docRef.update(backfill).await() }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -566,14 +578,16 @@ class SafeHerCloudRepository(
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid).collection("incidents").document()
             path = docRef.path
+            val safeTrigger = SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore(triggerType)
+            val safeDelivery = SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore(deliveryStatus)
             val payload = mutableMapOf<String, Any?>(
-                "triggerType" to triggerType,
+                "triggerType" to safeTrigger,
                 "status" to "ACTIVE",
                 "silentMode" to silentMode,
                 "latitude" to latitude.coerceIn(-90.0, 90.0),
                 "longitude" to longitude.coerceIn(-180.0, 180.0),
                 "locationLabel" to locationLabel.trim().ifBlank { "Unknown Location" }.take(160),
-                "deliveryStatus" to deliveryStatus,
+                "deliveryStatus" to safeDelivery,
                 "meshHops" to meshHops.coerceIn(0L, 50L),
                 "aiSummary" to aiSummary?.take(1500),
                 "notes" to notes?.take(500),
@@ -610,14 +624,16 @@ class SafeHerCloudRepository(
                     val batch = db.batch()
                     chunk.forEach { item ->
                         val docRef = col.document()
+                        val safeTrigger = SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore(item.triggerType)
+                        val safeDelivery = SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore(item.deliveryStatus)
                         val payload = mutableMapOf<String, Any?>(
-                            "triggerType" to item.triggerType,
+                            "triggerType" to safeTrigger,
                             "status" to "ACTIVE",
                             "silentMode" to item.silentMode,
                             "latitude" to item.latitude.coerceIn(-90.0, 90.0),
                             "longitude" to item.longitude.coerceIn(-180.0, 180.0),
                             "locationLabel" to item.locationLabel.trim().ifBlank { "Unknown Location" }.take(160),
-                            "deliveryStatus" to item.deliveryStatus,
+                            "deliveryStatus" to safeDelivery,
                             "meshHops" to item.meshHops.coerceIn(0L, 50L),
                             "notes" to item.notes?.take(500),
                             "createdAt" to FieldValue.serverTimestamp(),
@@ -1134,6 +1150,57 @@ class SafeHerCloudRepository(
                 db.collection("emergency_events").document(safeIncidentId).update(
                     mapOf(
                         "status" to normalizedStatus,
+                        "relayStatus" to normalizedRelay,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateEmergencyEventLocation(
+        incidentId: String,
+        latitude: Double,
+        longitude: Double,
+        locationLabel: String,
+        locationAvailable: Boolean,
+        locationAccuracyMeters: Float,
+        relayStatus: String
+    ): Result<Unit> {
+        val safeIncidentId = incidentId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(128)
+        if (safeIncidentId.isBlank()) return Result.failure(IllegalArgumentException("Missing incident ID"))
+        val path = "emergency_events/$safeIncidentId"
+        return try {
+            requireUserId()
+            val safeLabel = locationLabel.trim().ifBlank { "Location unavailable" }.take(160)
+            rejectMarkupOrUnsafeStrings(mapOf("locationLabel" to safeLabel), "update_emergency_event_loc")
+            val safeLat = if (latitude.isNaN() || latitude.isInfinite()) 0.0 else latitude.coerceIn(-90.0, 90.0)
+            val safeLng = if (longitude.isNaN() || longitude.isInfinite()) 0.0 else longitude.coerceIn(-180.0, 180.0)
+            val safeAccuracy = if (locationAccuracyMeters.isNaN() || locationAccuracyMeters.isInfinite()) {
+                -1.0
+            } else {
+                locationAccuracyMeters.toDouble().coerceIn(-1.0, 50000.0)
+            }
+            val normalizedRelay = when (relayStatus.uppercase()) {
+                "NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED" -> relayStatus.uppercase()
+                else -> "SYNCED"
+            }
+            executeGuarded {
+                db.collection("emergency_events").document(safeIncidentId).update(
+                    mapOf(
+                        "location" to mapOf(
+                            "latitude" to safeLat,
+                            "longitude" to safeLng,
+                            "label" to safeLabel,
+                            "available" to locationAvailable
+                        ),
+                        "locationAccuracy" to safeAccuracy,
                         "relayStatus" to normalizedRelay,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

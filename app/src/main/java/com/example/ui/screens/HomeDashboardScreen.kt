@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.ReportProblem
@@ -117,7 +118,9 @@ fun HomeDashboardScreen(
     onOpenOfflineEmergency: () -> Unit,
     onOpenNearbySafePlaces: () -> Unit,
     onOpenProfile: () -> Unit,
-    onOpenNotifications: () -> Unit
+    onOpenNotifications: () -> Unit,
+    downloadedMapsCount: Int = 0,
+    onOpenOfflineMaps: () -> Unit = {}
 ) {
     val firstName = userProfile?.fullName
         ?.trim()
@@ -184,6 +187,14 @@ fun HomeDashboardScreen(
             badge = if (activeRelaysCount > 0) "$activeRelaysCount" else null,
             tag = "card_offline_emergency",
             onClick = onOpenOfflineEmergency
+        ),
+        QuickFeatureCardData(
+            title = "Offline Maps",
+            subtitle = if (downloadedMapsCount > 0) "$downloadedMapsCount area(s) saved" else "Download maps for zero-net",
+            icon = Icons.Filled.Map,
+            badge = if (downloadedMapsCount > 0) "$downloadedMapsCount" else null,
+            tag = "card_offline_maps",
+            onClick = onOpenOfflineMaps
         ),
         QuickFeatureCardData(
             title = "Nearby Safe Places",
