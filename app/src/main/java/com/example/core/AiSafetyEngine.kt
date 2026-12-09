@@ -390,7 +390,7 @@ class AiSafetyEngine(
                 "longStopStationaryMinutes" to stationaryMinutes.coerceAtLeast(0),
                 "voiceDistressCue" to (distressKeywordHeard ?: "None"),
                 "nearbyCommunityReports" to nearbyReportCount.coerceAtLeast(0),
-                "nearbySafeZones" to "2 police stations, 2 hospitals, 24x7 pharmacy, Sakhi women help centre"
+                "nearbySafeZones" to "Use Safe Places tab to query live nearby emergency services"
             )
         )
 
@@ -488,9 +488,8 @@ class AiSafetyEngine(
             ),
             explainableFactors = factors.ifEmpty {
                 listOf(
-                    "2 Police Stations & 2 Hospitals within 1.5 km",
                     "Nearby community reports analyzed: $nearbyReportCount",
-                    if (isNight) "Night-time travel active — well-lit corridor prioritized" else "Daytime visibility strong along main avenues"
+                    if (isNight) "Night-time travel active — stay on well-populated main roads" else "Daytime context active"
                 )
             },
             offlineMode = false
@@ -821,13 +820,13 @@ class AiSafetyEngine(
                 ),
                 falseAlarmCheckQuestion = "Quick safety check: Are you safe and did you mean to pause here?",
                 routeInsight = if (routeDeviated) {
-                    "Route deviation cue detected — consider rerouting to the nearest police outpost."
+                    "Route deviation cue detected — consider rerouting toward the nearest verified safe place."
                 } else {
-                    "Offline vector safety map has 8 nearby safe zones cached locally."
+                    "Offline mode active — use downloaded Offline Map regions and Safe Places when connectivity returns."
                 },
                 explainableFactors = listOf(
-                    "Street Lighting: $lighting% • Crowd Density: $crowd%",
-                    "2 Police Stations, 2 Hospitals & Women Help Centre cached nearby",
+                    "Time-of-day heuristic: ${if (hourOfDay >= 20 || hourOfDay <= 5) "Night window" else "Daytime"} • Battery: $batteryPercent%",
+                    "Real-time OSM safe places require online search or downloaded offline map regions",
                     "Community Reports Analyzed: $nearbyReportCount"
                 ),
                 offlineMode = true

@@ -39,10 +39,19 @@
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>SafeHer uses your location to attach coordinates to emergency SOS alerts, navigate routes on MapKit, and locate nearby police stations and hospitals.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>SafeHer uses background location only while an active SOS emergency, Safe Journey, or Guardian Live Location Share is running.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>SafeHer uses Bluetooth Low Energy while the app is open to broadcast or relay anonymized emergency SOS packets (0xFE9A) when mobile connectivity is unavailable.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>SafeHer lets you optionally attach a photo or video to your profile or community safety reports.</string>
 	<key>NSUserNotificationsUsageDescription</key>
-	<string>SafeHer uses local notifications to confirm active emergency alerts, offline sync recovery, and nearby Bluetooth emergency relay detections.</string>
+	<string>SafeHer uses push and local notifications to deliver real-time SOS alerts, guardian location shares, assistance requests, and offline sync confirmations.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>remote-notification</string>
+	</array>
 	<key>SafeHerFirestoreDatabaseID</key>
 	<string>ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99</string>
 </dict>

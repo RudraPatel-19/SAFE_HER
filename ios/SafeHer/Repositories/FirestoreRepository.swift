@@ -283,17 +283,153 @@ final class FirestoreRepository {
             .delete()
     }
 
-    func fetchSharedWithMeLocations(userEmail: String) async throws -> [LiveLocationShareRecord] {
-        let normalized = userEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return [] }
+    func fetchSharedWithMeLocations(userUid: String, userEmail: String) async throws -> [LiveLocationShareRecord] {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let db = try firebaseConfig.firestore()
-        let snapshot = try await db
+        var merged: [String: LiveLocationShareRecord] = [:]
+
+        if !userUid.isEmpty {
+            let uidSnap = try? await db
+                .collection(SafeHerCollection.locationShares)
+                .whereField("active", isEqualTo: true)
+                .whereField("sharedWithUids", arrayContains: userUid)
+                .whereField("expiresAtMs", isGreaterThan: nowMs)
+                .limit(to: 20)
+                .getDocuments()
+            uidSnap?.documents.compactMap(LiveLocationShareRecord.fromDocument).forEach { merged[$0.ownerUid] = $0 }
+        }
+
+        let normalized = userEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !normalized.isEmpty {
+            let emailSnap = try? await db
+                .collection(SafeHerCollection.locationShares)
+                .whereField("active", isEqualTo: true)
+                .whereField("sharedWithEmails", arrayContains: normalized)
+                .whereField("expiresAtMs", isGreaterThan: nowMs)
+                .limit(to: 20)
+                .getDocuments()
+            emailSnap?.documents.compactMap(LiveLocationShareRecord.fromDocument).forEach { merged[$0.ownerUid] = $0 }
+        }
+        return Array(merged.values).filter { $0.expiresAtMs > nowMs }
+    }
+
+    // MARK: - 7D. Real-Time Snapshot Listeners (Phase 4 Cross-Platform Sync)
+
+    func observeCommunityReports(
+        limit: Int = 40,
+        onUpdate: @escaping ([CommunityReportRecord]) -> Void
+    ) -> ListenerRegistration? {
+        guard let db = try? firebaseConfig.firestore() else { return nil }
+        return db
+            .collection(SafeHerCollection.communityReports)
+            .whereField("visibility", isEqualTo: "COMMUNITY")
+            .limit(to: limit)
+            .addSnapshotListener { snapshot, _ in
+                guard let docs = snapshot?.documents else { return }
+                let items = docs.compactMap(CommunityReportRecord.fromDocument)
+                    .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+                onUpdate(items)
+            }
+    }
+
+    func observeNotifications(
+        uid: String,
+        limit: Int = 40,
+        onUpdate: @escaping ([UserNotificationRecord]) -> Void
+    ) -> ListenerRegistration? {
+        guard !uid.isEmpty, let db = try? firebaseConfig.firestore() else { return nil }
+        return db
+            .collection(SafeHerCollection.users)
+            .document(uid)
+            .collection(SafeHerCollection.notifications)
+            .limit(to: limit)
+            .addSnapshotListener { snapshot, _ in
+                guard let docs = snapshot?.documents else { return }
+                let items = docs.compactMap(UserNotificationRecord.fromDocument)
+                    .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+                onUpdate(items)
+            }
+    }
+
+    func observeSharedWithMeLocations(
+        userUid: String,
+        onUpdate: @escaping ([LiveLocationShareRecord]) -> Void
+    ) -> ListenerRegistration? {
+        guard !userUid.isEmpty, let db = try? firebaseConfig.firestore() else { return nil }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        return db
             .collection(SafeHerCollection.locationShares)
             .whereField("active", isEqualTo: true)
-            .whereField("sharedWithEmails", arrayContains: normalized)
+            .whereField("sharedWithUids", arrayContains: userUid)
+            .whereField("expiresAtMs", isGreaterThan: nowMs)
             .limit(to: 20)
-            .getDocuments()
-        return snapshot.documents.compactMap(LiveLocationShareRecord.fromDocument)
+            .addSnapshotListener { snapshot, _ in
+                let currentMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let items = (snapshot?.documents.compactMap(LiveLocationShareRecord.fromDocument) ?? [])
+                    .filter { $0.expiresAtMs > currentMs }
+                onUpdate(items)
+            }
+    }
+
+    // MARK: - 7E. FCM Token Registration, Notifications & Confirmations
+
+    func registerFcmToken(uid: String, deviceId: String, token: String) async throws {
+        guard !uid.isEmpty, !token.isEmpty else { return }
+        let db = try firebaseConfig.firestore()
+        let safeDevice = InputValidator.sanitizePlainText(deviceId, maxLength: 100)
+        try await db
+            .collection(SafeHerCollection.users)
+            .document(uid)
+            .collection(SafeHerCollection.fcmTokens)
+            .document(safeDevice)
+            .setData([
+                "token": token,
+                "platform": "IOS",
+                "deviceId": safeDevice,
+                "createdAt": FieldValue.serverTimestamp(),
+                "updatedAt": FieldValue.serverTimestamp()
+            ], merge: true)
+    }
+
+    func removeFcmToken(uid: String, deviceId: String) async throws {
+        guard !uid.isEmpty else { return }
+        let db = try firebaseConfig.firestore()
+        let safeDevice = InputValidator.sanitizePlainText(deviceId, maxLength: 100)
+        try await db
+            .collection(SafeHerCollection.users)
+            .document(uid)
+            .collection(SafeHerCollection.fcmTokens)
+            .document(safeDevice)
+            .delete()
+    }
+
+    func acknowledgeNotification(uid: String, notificationId: String) async throws {
+        guard !uid.isEmpty, !notificationId.isEmpty else { return }
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.users)
+            .document(uid)
+            .collection(SafeHerCollection.notifications)
+            .document(notificationId)
+            .updateData([
+                "read": true,
+                "status": "ACKNOWLEDGED",
+                "acknowledgedAt": FieldValue.serverTimestamp()
+            ])
+    }
+
+    func confirmCommunityReport(reportId: String, uid: String) async throws {
+        guard !reportId.isEmpty, !uid.isEmpty else { return }
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.communityReports)
+            .document(reportId)
+            .collection(SafeHerCollection.confirmations)
+            .document(uid)
+            .setData([
+                "uid": uid,
+                "createdAt": FieldValue.serverTimestamp()
+            ], merge: false)
     }
 
     // MARK: - 7C. Community Assistance Requests (assistance_requests/{requestId})
@@ -377,7 +513,9 @@ final class FirestoreRepository {
             SafeHerCollection.incidents,
             SafeHerCollection.journeys,
             SafeHerCollection.notifications,
-            "evidence"
+            SafeHerCollection.fcmTokens,
+            SafeHerCollection.usage,
+            SafeHerCollection.evidence
         ] {
             let snap = try await userDoc.collection(sub).getDocuments()
             refs.append(contentsOf: snap.documents.map(\.reference))
@@ -386,7 +524,8 @@ final class FirestoreRepository {
         let ownerQueries: [Query] = [
             db.collection(SafeHerCollection.emergencyEvents).whereField("userId", isEqualTo: uid),
             db.collection(SafeHerCollection.emergencyRelayLogs).whereField("relayUserId", isEqualTo: uid),
-            db.collection(SafeHerCollection.communityReports).whereField("authorUid", isEqualTo: uid)
+            db.collection(SafeHerCollection.communityReports).whereField("authorUid", isEqualTo: uid),
+            db.collection(SafeHerCollection.assistanceRequests).whereField("requesterUid", isEqualTo: uid)
         ]
         for query in ownerQueries {
             let snap = try await query.getDocuments()

@@ -14,7 +14,7 @@
         "bloodGroup": { "type": "string", "description": "Blood group for medical emergency." },
         "medicalNotes": { "type": "string", "description": "Allergies or emergency medical notes." },
         "photoUri": { "type": "string", "description": "Optional profile avatar URI." },
-        "language": { "type": "string", "enum": ["en", "hi"], "description": "Preferred app language." },
+        "language": { "type": "string", "enum": ["en", "hi", "gu"], "description": "Preferred app language." },
         "twoFactorEnabled": { "type": "boolean", "description": "Whether 6-digit PIN/2FA app lock is enabled." },
         "volunteerMode": { "type": "boolean", "description": "Whether user opted in as community helper." },
         "shakeSosEnabled": { "type": "boolean", "description": "Whether shake-to-SOS is enabled." },
@@ -34,12 +34,14 @@
         "name": { "type": "string", "description": "Guardian full name." },
         "phone": { "type": "string", "description": "Guardian phone number." },
         "relation": { "type": "string", "description": "Relationship label." },
+        "email": { "type": "string", "description": "Optional linked SafeHer email for live share and push notifications." },
+        "guardianUid": { "type": "string", "description": "Optional linked Firebase Auth UID for deterministic push delivery." },
         "priority": { "type": "integer", "description": "Escalation priority from 1 to 10." },
         "verified": { "type": "boolean", "description": "Guardian verification status." },
         "liveShareEnabled": { "type": "boolean", "description": "Whether live journey sharing is enabled for this guardian." },
         "inviteStatus": { "type": "string", "enum": ["INVITED", "VERIFIED", "PENDING"], "description": "Invitation state." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "phone", "relation", "priority", "verified", "liveShareEnabled", "inviteStatus", "createdAt", "updatedAt"]
     },
@@ -48,7 +50,7 @@
       "description": "Emergency SOS event history record with mesh relay status and optional AI summary.",
       "type": "object",
       "properties": {
-        "triggerType": { "type": "string", "enum": ["BUTTON", "SHAKE", "SILENT", "JOURNEY_ESCALATION", "VOICE_DISTRESS", "POWER_SHORTCUT", "TEST_MODE"] },
+        "triggerType": { "type": "string", "enum": ["BUTTON", "SHAKE", "SILENT", "DURESS_PIN", "JOURNEY_ESCALATION", "VOICE", "VOICE_DISTRESS", "POWER_SHORTCUT", "TEST_MODE"] },
         "status": { "type": "string", "enum": ["ACTIVE", "RESOLVED", "CANCELLED"] },
         "silentMode": { "type": "boolean" },
         "latitude": { "type": "number" },
@@ -59,8 +61,8 @@
         "aiSummary": { "type": "string" },
         "audioEvidenceId": { "type": "string" },
         "notes": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["triggerType", "status", "silentMode", "latitude", "longitude", "locationLabel", "deliveryStatus", "meshHops", "createdAt", "updatedAt"]
     },
@@ -71,15 +73,15 @@
       "properties": {
         "originLabel": { "type": "string" },
         "destinationLabel": { "type": "string" },
-        "routeType": { "type": "string", "enum": ["SAFEST_LIT", "MAIN_ROAD", "FASTEST"] },
+        "routeType": { "type": "string", "enum": ["SAFEST_LIT", "BALANCED", "MAIN_ROAD", "SHORTEST", "FASTEST"] },
         "etaMinutes": { "type": "integer" },
         "checkInMinutes": { "type": "integer" },
-        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "DELAYED", "DEVIATED", "ESCALATED"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "CANCELLED", "DELAYED", "DEVIATED", "ESCALATED"] },
         "sharedWithGuardians": { "type": "boolean" },
         "autoSosEnabled": { "type": "boolean" },
         "missedCheckIns": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["originLabel", "destinationLabel", "routeType", "etaMinutes", "checkInMinutes", "status", "sharedWithGuardians", "autoSosEnabled", "missedCheckIns", "createdAt", "updatedAt"]
     },
@@ -96,12 +98,45 @@
         "longitude": { "type": "number" },
         "locationLabel": { "type": "string" },
         "localFileName": { "type": "string" },
+        "storageUrl": { "type": "string", "description": "Optional Firebase Storage download URL for backed-up evidence." },
         "incidentId": { "type": "string" },
         "durationSec": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["mediaType", "title", "encrypted", "checksum", "latitude", "longitude", "locationLabel", "localFileName", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Owner-private notification history and honest server-updated delivery ledger.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["SOS", "LOCATION_SHARE", "ASSISTANCE_REQUEST", "COMMUNITY", "SYSTEM", "SAFETY"] },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "status": { "type": "string", "enum": ["CREATED", "QUEUED", "SENT_TO_PROVIDER", "DELIVERED", "ACKNOWLEDGED", "FAILED", "UNAVAILABLE"] },
+        "read": { "type": "boolean" },
+        "incidentId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "failureReason": { "type": "string" },
+        "acknowledgedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "category", "read", "createdAt"]
+    },
+    "FcmDeviceToken": {
+      "title": "FcmDeviceToken",
+      "description": "Owner-private FCM registration token per device for server-side Cloud Functions push fan-out.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "IOS"] },
+        "deviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["token", "platform", "deviceId", "createdAt", "updatedAt"]
     },
     "CommunityReport": {
       "title": "CommunityReport",
@@ -117,13 +152,28 @@
         "locationLabel": { "type": "string" },
         "mapX": { "type": "number" },
         "mapY": { "type": "number" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "hasRealCoordinates": { "type": "boolean" },
+        "mediaUrl": { "type": "string" },
         "description": { "type": "string" },
         "hasEvidencePhoto": { "type": "boolean" },
         "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "RESOLVED"] },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authorUid", "visibility", "anonymous", "reporterLabel", "category", "severity", "locationLabel", "mapX", "mapY", "description", "hasEvidencePhoto", "status", "createdAt", "updatedAt"]
+    },
+    "ReportConfirmation": {
+      "title": "ReportConfirmation",
+      "description": "One-per-user corroboration marker stored under community_reports/{reportId}/confirmations/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "reportId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
     },
     "VolunteerProfile": {
       "title": "VolunteerProfile",
@@ -138,8 +188,11 @@
         "radiusKm": { "type": "integer" },
         "skills": { "type": "string" },
         "verificationStatus": { "type": "string", "enum": ["SELF_REGISTERED", "COMMUNITY_VERIFIED"] },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationSharingEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "visibility", "displayName", "areaLabel", "available", "radiusKm", "skills", "verificationStatus", "createdAt", "updatedAt"]
     },
@@ -156,7 +209,8 @@
         "status": { "type": "string", "enum": ["ACTIVE", "RESOLVED", "CANCELLED"] },
         "location": { "type": "object" },
         "locationAccuracy": { "type": "number" },
-        "relayStatus": { "type": "string", "enum": ["NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED"] }
+        "relayStatus": { "type": "string", "enum": ["NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED"] },
+        "incidentToken": { "type": "string" }
       },
       "required": ["incidentId", "userId", "createdAt", "updatedAt", "emergencyType", "status", "location", "locationAccuracy", "relayStatus"]
     },
@@ -174,6 +228,45 @@
         "hopCount": { "type": "integer" }
       },
       "required": ["incidentId", "relayUserId", "relayDeviceReference", "receivedAt", "relayStatus", "hopCount"]
+    },
+    "LiveLocationShare": {
+      "title": "LiveLocationShare",
+      "description": "Time-bounded live GPS location share accessible only to the owner and authorized UID or verified-email recipients while active and unexpired.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "locationLabel": { "type": "string" },
+        "sharedWithEmails": { "type": "array", "items": { "type": "string" } },
+        "sharedWithUids": { "type": "array", "items": { "type": "string" } },
+        "active": { "type": "boolean" },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerName", "latitude", "longitude", "accuracyMeters", "locationLabel", "sharedWithEmails", "active", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "AssistanceRequest": {
+      "title": "AssistanceRequest",
+      "description": "Direct community assistance request scoped strictly to requester and opted-in volunteer.",
+      "type": "object",
+      "properties": {
+        "requesterUid": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "volunteerUid": { "type": "string" },
+        "volunteerName": { "type": "string" },
+        "message": { "type": "string" },
+        "locationLabel": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED", "RESOLVED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterUid", "requesterName", "volunteerUid", "volunteerName", "message", "locationLabel", "latitude", "longitude", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -197,9 +290,21 @@
       "schema": { "$ref": "#/entities/EvidenceMetadata" },
       "description": "Owner-private encrypted evidence vault metadata backups."
     },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Owner-private safety notification inbox and delivery audit ledger."
+    },
+    "/users/{userId}/fcm_tokens/{deviceId}": {
+      "schema": { "$ref": "#/entities/FcmDeviceToken" },
+      "description": "Owner-private FCM push notification device tokens."
+    },
     "/community_reports/{reportId}": {
       "schema": { "$ref": "#/entities/CommunityReport" },
       "description": "Shared non-PII community safety map reports."
+    },
+    "/community_reports/{reportId}/confirmations/{confirmUid}": {
+      "schema": { "$ref": "#/entities/ReportConfirmation" },
+      "description": "One-per-user corroboration markers for community safety reports."
     },
     "/volunteers/{volunteerId}": {
       "schema": { "$ref": "#/entities/VolunteerProfile" },
@@ -212,6 +317,14 @@
     "/emergency_relay_logs/{relayLogId}": {
       "schema": { "$ref": "#/entities/EmergencyRelayLog" },
       "description": "Authenticated SafeHer-to-SafeHer BLE relay participation logs."
+    },
+    "/location_shares/{shareId}": {
+      "schema": { "$ref": "#/entities/LiveLocationShare" },
+      "description": "Active, time-bounded live GPS location shares."
+    },
+    "/assistance_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AssistanceRequest" },
+      "description": "Requester-to-volunteer community assistance requests."
     }
   }
 }

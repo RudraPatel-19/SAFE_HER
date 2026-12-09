@@ -213,7 +213,11 @@ fun OfflineEmergencyScreen(
                     }
 
                     Text(
-                        text = "• Offline Safe Places & Vector Routes cached on-device\n" +
+                        text = (if (downloadedMapsCount > 0) {
+                            "• Offline map regions downloaded on-device: $downloadedMapsCount\n"
+                        } else {
+                            "• Offline map regions: None downloaded yet (open Offline Maps to download)\n"
+                        }) +
                             "• Emergency Contacts saved locally: $guardiansCount\n" +
                             "• Pending offline SOS packets waiting to sync: $pendingPackets",
                         style = MaterialTheme.typography.bodySmall,

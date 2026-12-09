@@ -16,6 +16,8 @@ enum SafeHerCollection {
     static let locationShares = "location_shares"
     static let assistanceRequests = "assistance_requests"
     static let notifications = "notifications"
+    static let fcmTokens = "fcm_tokens"
+    static let confirmations = "confirmations"
 }
 
 // MARK: - Enums (Exact wire strings validated by firestore.rules)
@@ -131,6 +133,7 @@ enum JourneyRouteType: String, Codable, CaseIterable, Identifiable {
 enum JourneyStatus: String, Codable, CaseIterable {
     case active = "ACTIVE"
     case completed = "COMPLETED"
+    case cancelled = "CANCELLED"
     case delayed = "DELAYED"
     case deviated = "DEVIATED"
     case escalated = "ESCALATED"
@@ -276,6 +279,8 @@ struct GuardianRecord: Identifiable, Equatable {
     var id: String
     var name: String
     var phone: String
+    var email: String = ""
+    var guardianUid: String = ""
     var relation: String
     var priority: Int = 1
     var verified: Bool = false
@@ -289,6 +294,8 @@ struct GuardianRecord: Identifiable, Equatable {
         var data: [String: Any] = [
             "name": InputValidator.sanitizePlainText(name, maxLength: 80),
             "phone": InputValidator.sanitizePlainText(phone, maxLength: 30),
+            "email": InputValidator.sanitizePlainText(email.lowercased(), maxLength: 160),
+            "guardianUid": InputValidator.sanitizePlainText(guardianUid, maxLength: 128),
             "relation": InputValidator.sanitizePlainText(relation, maxLength: 40),
             "priority": min(10, max(1, priority)),
             "verified": verified,
@@ -308,6 +315,8 @@ struct GuardianRecord: Identifiable, Equatable {
             id: doc.documentID,
             name: (data["name"] as? String) ?? "",
             phone: (data["phone"] as? String) ?? "",
+            email: (data["email"] as? String) ?? "",
+            guardianUid: (data["guardianUid"] as? String) ?? "",
             relation: (data["relation"] as? String) ?? "",
             priority: (data["priority"] as? Int) ?? 1,
             verified: (data["verified"] as? Bool) ?? false,
@@ -493,6 +502,7 @@ struct CommunityReportRecord: Identifiable, Equatable {
     var hasRealCoordinates: Bool = false
     var description: String
     var hasEvidencePhoto: Bool = false
+    var mediaUrl: String = ""
     var status: CommunityReportStatus = .open
     var createdAt: Date?
     var updatedAt: Date?
@@ -503,7 +513,7 @@ struct CommunityReportRecord: Identifiable, Equatable {
             latitude >= -90.0 && latitude <= 90.0 &&
             longitude >= -180.0 && longitude <= 180.0 &&
             !(latitude == 0.0 && longitude == 0.0)
-        return [
+        var data: [String: Any] = [
             "authorUid": authorUid,
             "visibility": "COMMUNITY",
             "anonymous": anonymous,
@@ -522,6 +532,10 @@ struct CommunityReportRecord: Identifiable, Equatable {
             "createdAt": FieldValue.serverTimestamp(),
             "updatedAt": FieldValue.serverTimestamp()
         ]
+        if !mediaUrl.isEmpty {
+            data["mediaUrl"] = InputValidator.sanitizePlainText(mediaUrl, maxLength: 500)
+        }
+        return data
     }
 
     static func fromDocument(_ doc: DocumentSnapshot) -> CommunityReportRecord? {
@@ -545,6 +559,7 @@ struct CommunityReportRecord: Identifiable, Equatable {
             hasRealCoordinates: hasCoords,
             description: (data["description"] as? String) ?? "",
             hasEvidencePhoto: (data["hasEvidencePhoto"] as? Bool) ?? false,
+            mediaUrl: (data["mediaUrl"] as? String) ?? "",
             status: CommunityReportStatus(rawValue: (data["status"] as? String) ?? "OPEN") ?? .open,
             createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
             updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
@@ -710,6 +725,7 @@ struct LiveLocationShareRecord: Identifiable, Equatable {
     var accuracyMeters: Double
     var locationLabel: String
     var sharedWithEmails: [String]
+    var sharedWithUids: [String] = []
     var expiresAtMs: Int64
     var createdAt: Date?
     var updatedAt: Date?
@@ -724,6 +740,7 @@ struct LiveLocationShareRecord: Identifiable, Equatable {
             "accuracyMeters": max(-1.0, accuracyMeters),
             "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
             "sharedWithEmails": Array(Set(sharedWithEmails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })).prefix(10).map { $0 },
+            "sharedWithUids": Array(Set(sharedWithUids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).prefix(10).map { $0 },
             "expiresAtMs": expiresAtMs,
             "updatedAt": FieldValue.serverTimestamp()
         ]
@@ -745,6 +762,7 @@ struct LiveLocationShareRecord: Identifiable, Equatable {
             accuracyMeters: (data["accuracyMeters"] as? Double) ?? -1.0,
             locationLabel: (data["locationLabel"] as? String) ?? "",
             sharedWithEmails: (data["sharedWithEmails"] as? [String]) ?? [],
+            sharedWithUids: (data["sharedWithUids"] as? [String]) ?? [],
             expiresAtMs: (data["expiresAtMs"] as? Int64) ?? 0,
             createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
             updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
@@ -781,5 +799,53 @@ struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
             "createdAt": FieldValue.serverTimestamp(),
             "updatedAt": FieldValue.serverTimestamp()
         ]
+    }
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> CommunityAssistanceRequestRecord? {
+        guard let data = doc.data() else { return nil }
+        return CommunityAssistanceRequestRecord(
+            id: doc.documentID,
+            requesterUid: (data["requesterUid"] as? String) ?? "",
+            requesterName: (data["requesterName"] as? String) ?? "",
+            volunteerUid: (data["volunteerUid"] as? String) ?? "",
+            volunteerName: (data["volunteerName"] as? String) ?? "",
+            message: (data["message"] as? String) ?? "",
+            locationLabel: (data["locationLabel"] as? String) ?? "",
+            latitude: (data["latitude"] as? Double) ?? 0.0,
+            longitude: (data["longitude"] as? Double) ?? 0.0,
+            status: (data["status"] as? String) ?? "PENDING",
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
+// MARK: - 13. users/{uid}/notifications/{notificationId}
+
+struct UserNotificationRecord: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var body: String
+    var category: String
+    var severity: String
+    var status: String
+    var read: Bool
+    var incidentId: String = ""
+    var requestId: String = ""
+    var createdAt: Date?
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> UserNotificationRecord? {
+        guard let data = doc.data() else { return nil }
+        return UserNotificationRecord(
+            id: doc.documentID,
+            title: (data["title"] as? String) ?? "",
+            body: (data["body"] as? String) ?? "",
+            category: (data["category"] as? String) ?? "SYSTEM",
+            severity: (data["severity"] as? String) ?? "INFO",
+            status: (data["status"] as? String) ?? "CREATED",
+            read: (data["read"] as? Bool) ?? false,
+            incidentId: (data["incidentId"] as? String) ?? "",
+            requestId: (data["requestId"] as? String) ?? "",
+            createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
+        )
     }
 }

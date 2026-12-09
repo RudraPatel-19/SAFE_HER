@@ -9,6 +9,9 @@ struct RouteOption: Identifiable {
     let distanceMeters: CLLocationDistance
     let polyline: MKPolyline
     let routeTypeHint: JourneyRouteType
+    let travelModeLabel: String
+    let providerLabel: String
+    let steps: [String]
 
     var etaMinutes: Int {
         max(1, Int(ceil(expectedTravelTimeSeconds / 60.0)))
@@ -57,9 +60,17 @@ enum MapRoutingError: LocalizedError {
     }
 }
 
-/// Native MapKit search and routing service.
-/// Uses Apple Maps directions & POI search directly without fabricating synthetic AI safety scores.
+/// Native MapKit search and routing service with TTL caching, retries, turn-by-turn steps,
+/// and explicit travel-mode reporting (never fabricates routes or places).
 final class MapRoutingService {
+    private struct TimedCacheEntry<T> {
+        let value: T
+        let expiresAt: Date
+    }
+
+    private var nearbyCache: [String: TimedCacheEntry<[NearbySafePlace]>] = [:]
+    private let cacheLock = NSLock()
+
     func calculateRoutes(
         from originCoordinate: CLLocationCoordinate2D,
         destinationQuery: String,
@@ -76,37 +87,82 @@ final class MapRoutingService {
             longitudinalMeters: 25_000
         )
 
-        let searchResponse = try await MKLocalSearch(request: searchRequest).start()
+        let searchResponse = try await withRetry {
+            try await MKLocalSearch(request: searchRequest).start()
+        }
         guard let targetItem = searchResponse.mapItems.first else {
             throw MapRoutingError.destinationNotFound
         }
 
+        let primaryResult = try? await requestDirections(
+            from: originCoordinate,
+            to: targetItem,
+            transportType: transportType,
+            modeLabel: transportType == .walking ? "Walking" : "Driving"
+        )
+
+        let resolvedRoutes: [RouteOption]
+        if let primaryResult, !primaryResult.isEmpty {
+            resolvedRoutes = primaryResult
+        } else if transportType == .walking {
+            // Explicit driving fallback when walking directions are unavailable for long distances
+            let fallback = try await requestDirections(
+                from: originCoordinate,
+                to: targetItem,
+                transportType: .automobile,
+                modeLabel: "Driving (fallback)"
+            )
+            guard !fallback.isEmpty else { throw MapRoutingError.noRouteAvailable }
+            resolvedRoutes = fallback
+        } else {
+            throw MapRoutingError.noRouteAvailable
+        }
+
+        return (
+            destinationTitle: targetItem.name ?? trimmed,
+            destinationCoordinate: targetItem.placemark.coordinate,
+            routes: resolvedRoutes
+        )
+    }
+
+    private func requestDirections(
+        from originCoordinate: CLLocationCoordinate2D,
+        to targetItem: MKMapItem,
+        transportType: MKDirectionsTransportType,
+        modeLabel: String
+    ) async throws -> [RouteOption] {
         let directionsRequest = MKDirections.Request()
         directionsRequest.source = MKMapItem(placemark: MKPlacemark(coordinate: originCoordinate))
         directionsRequest.destination = targetItem
         directionsRequest.transportType = transportType
         directionsRequest.requestsAlternateRoutes = true
 
-        let response = try await MKDirections(request: directionsRequest).calculate()
-        guard !response.routes.isEmpty else {
-            throw MapRoutingError.noRouteAvailable
+        let response = try await withRetry {
+            try await MKDirections(request: directionsRequest).calculate()
         }
+        return response.routes.enumerated().map { index, route in
+            let turnSteps = route.steps
+                .map { step -> String in
+                    let instruction = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if instruction.isEmpty { return "" }
+                    if step.distance >= 10 {
+                        return "\(instruction) (\(Int(step.distance)) m)"
+                    }
+                    return instruction
+                }
+                .filter { !$0.isEmpty }
 
-        let mapped = response.routes.enumerated().map { index, route in
-            RouteOption(
+            return RouteOption(
                 name: route.name.isEmpty ? "Route \(index + 1)" : route.name,
                 expectedTravelTimeSeconds: route.expectedTravelTime,
                 distanceMeters: route.distance,
                 polyline: route.polyline,
-                routeTypeHint: index == 0 ? .balanced : .mainRoad
+                routeTypeHint: index == 0 ? .balanced : .mainRoad,
+                travelModeLabel: modeLabel,
+                providerLabel: "Apple MapKit Directions",
+                steps: turnSteps
             )
         }
-
-        return (
-            destinationTitle: targetItem.name ?? trimmed,
-            destinationCoordinate: targetItem.placemark.coordinate,
-            routes: mapped
-        )
     }
 
     func searchNearbySafePlaces(
@@ -114,6 +170,11 @@ final class MapRoutingService {
         query: String,
         categoryLabel: String
     ) async throws -> [NearbySafePlace] {
+        let cacheKey = String(format: "%@:%.2f:%.2f", query.lowercased(), center.latitude, center.longitude)
+        if let cached = cachedPlaces(for: cacheKey) {
+            return cached
+        }
+
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = query
         request.region = MKCoordinateRegion(
@@ -121,10 +182,12 @@ final class MapRoutingService {
             latitudinalMeters: 8_000,
             longitudinalMeters: 8_000
         )
-        let response = try await MKLocalSearch(request: request).start()
+        let response = try await withRetry {
+            try await MKLocalSearch(request: request).start()
+        }
         let originLocation = CLLocation(latitude: center.latitude, longitude: center.longitude)
 
-        return response.mapItems.prefix(10).map { item in
+        let items = response.mapItems.prefix(12).map { item in
             let coord = item.placemark.coordinate
             let targetLocation = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
             let distance = originLocation.distance(from: targetLocation)
@@ -144,5 +207,39 @@ final class MapRoutingService {
             )
         }
         .sorted { ($0.distanceMeters ?? .greatestFiniteMagnitude) < ($1.distanceMeters ?? .greatestFiniteMagnitude) }
+
+        storePlaces(items, for: cacheKey, ttlSeconds: 180)
+        return items
+    }
+
+    private func cachedPlaces(for key: String) -> [NearbySafePlace]? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let entry = nearbyCache[key], entry.expiresAt > Date() else {
+            nearbyCache.removeValue(forKey: key)
+            return nil
+        }
+        return entry.value
+    }
+
+    private func storePlaces(_ value: [NearbySafePlace], for key: String, ttlSeconds: TimeInterval) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        nearbyCache[key] = TimedCacheEntry(value: value, expiresAt: Date().addingTimeInterval(ttlSeconds))
+    }
+
+    private func withRetry<T>(maxAttempts: Int = 2, operation: () async throws -> T) async throws -> T {
+        var lastError: Error?
+        for attempt in 1...maxAttempts {
+            do {
+                return try await operation()
+            } catch {
+                lastError = error
+                if attempt < maxAttempts {
+                    try? await Task.sleep(nanoseconds: UInt64(attempt) * 400_000_000)
+                }
+            }
+        }
+        throw lastError ?? MapRoutingError.noRouteAvailable
     }
 }

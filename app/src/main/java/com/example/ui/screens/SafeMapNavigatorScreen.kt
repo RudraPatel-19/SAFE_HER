@@ -176,9 +176,11 @@ fun SafeMapNavigatorScreen(
     var selectedMarker by remember { mutableStateOf<MapMarkerSelection?>(null) }
     var showReportDialog by remember { mutableStateOf(false) }
 
+    var heatmapCategoryFilter by remember { mutableStateOf("ALL") } // ALL | HARASSMENT | POOR_LIGHTING | UNSAFE_LOCATION | SAFE_HAVEN
+
     val filteredPlaces = remember(nearbyPlaces, activeFilter) {
         when (activeFilter) {
-            "HOSPITAL" -> nearbyPlaces.filter { it.type == "HOSPITAL" || it.type == "PHARMACY" }
+            "HOSPITAL" -> nearbyPlaces.filter { it.type == "HOSPITAL" || it.type == "PHARMACY" || it.type == "EMERGENCY_MEDICAL" }
             "POLICE" -> nearbyPlaces.filter { it.type == "POLICE" || it.type == "FIRE_STATION" }
             "INCIDENTS" -> emptyList()
             else -> nearbyPlaces
@@ -188,6 +190,11 @@ fun SafeMapNavigatorScreen(
     val filteredReports = remember(communityReports, activeFilter) {
         if (activeFilter == "HOSPITAL" || activeFilter == "POLICE") emptyList()
         else communityReports
+    }
+
+    val filteredHeatPoints = remember(heatPoints, heatmapCategoryFilter) {
+        if (heatmapCategoryFilter == "ALL") heatPoints
+        else heatPoints.filter { it.category.equals(heatmapCategoryFilter, ignoreCase = true) }
     }
 
     Box(
@@ -207,7 +214,7 @@ fun SafeMapNavigatorScreen(
             showCrosshair = showCrosshair,
             places = filteredPlaces,
             reports = filteredReports,
-            heatPoints = heatPoints,
+            heatPoints = filteredHeatPoints,
             volunteers = volunteers,
             incomingShares = incomingShares,
             activeRoute = selectedRoute,
@@ -424,7 +431,7 @@ fun SafeMapNavigatorScreen(
                         onClick = { showHeatmap = !showHeatmap },
                         label = {
                             Text(
-                                text = if (showHeatmap) "Heatmap (${heatPoints.size})" else "Heatmap Off",
+                                text = if (showHeatmap) "Heatmap (${filteredHeatPoints.size})" else "Heatmap Off",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -499,28 +506,57 @@ fun SafeMapNavigatorScreen(
                 }
             }
 
-            // Compact Crime Heatmap Legend Pill (honest count, zero fake hotspots)
+            // Compact Safety Heatmap Legend + Category Filter (honest distinction: unverified vs reviewed vs active SOS vs safe haven)
             if (showHeatmap) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.95f),
                     shadowElevation = 3.dp,
                     modifier = Modifier.testTag("map_heatmap_legend")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        LegendDot(Color(0xFFDC2626), "High")
-                        LegendDot(Color(0xFFF97316), "Med")
-                        LegendDot(Color(0xFFF59E0B), "Low")
-                        LegendDot(Color(0xFF10B981), "Safe")
-                        Text(
-                            text = if (heatPoints.isEmpty()) "• No reports in DB yet" else "• ${heatPoints.size} live",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF4B5563)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LegendDot(Color(0xFFDC2626), "Active SOS")
+                            LegendDot(Color(0xFFF97316), "Reviewed")
+                            LegendDot(Color(0xFFF59E0B), "Unverified")
+                            LegendDot(Color(0xFF10B981), "Safe Haven")
+                            Text(
+                                text = if (filteredHeatPoints.isEmpty()) "• 0 live records" else "• ${filteredHeatPoints.size} live",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF4B5563)
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val heatCats = listOf(
+                                "ALL" to "All Types",
+                                "HARASSMENT" to "Harassment",
+                                "UNSAFE_LOCATION" to "Unsafe Area",
+                                "POOR_LIGHTING" to "Lighting",
+                                "SAFE_HAVEN" to "Safe Haven"
+                            )
+                            items(heatCats) { (code, label) ->
+                                Surface(
+                                    onClick = { heatmapCategoryFilter = code },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (heatmapCategoryFilter == code) RoyalViolet else Color(0xFFF3F4F6),
+                                    modifier = Modifier.testTag("heatmap_cat_${code.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 10.sp,
+                                        color = if (heatmapCategoryFilter == code) Color.White else Color(0xFF374151),
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -736,13 +772,14 @@ fun SafeMapNavigatorScreen(
                                         Text("Safe Route")
                                     }
                                     OutlinedButton(
-                                        onClick = { onDialPlace(place.phone) },
+                                        onClick = { if (place.phone.isNotBlank()) onDialPlace(place.phone) },
+                                        enabled = place.phone.isNotBlank(),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Filled.Call, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Call ${place.phone}")
+                                        Text(if (place.phone.isNotBlank()) "Call ${place.phone}" else "No phone listed")
                                     }
                                 }
                             }
@@ -859,10 +896,15 @@ fun SafeMapNavigatorScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${selectedRoute.etaMinutes} min • ${selectedRoute.distanceKm} km • Safety ${selectedRoute.safetyScore}/100",
+                                            text = "${selectedRoute.etaMinutes} min • ${selectedRoute.distanceKm} km • ${selectedRoute.travelMode} • Safety ${selectedRoute.safetyScore}/100",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = RoyalViolet,
                                             fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Provider: ${selectedRoute.routeProvider}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF6B7280)
                                         )
                                     }
                                     StatusPill(
@@ -892,6 +934,44 @@ fun SafeMapNavigatorScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFF4B5563)
                                 )
+
+                                if (selectedRoute.steps.isNotEmpty()) {
+                                    var showSteps by remember(selectedRoute.id) { mutableStateOf(false) }
+                                    TextButton(
+                                        onClick = { showSteps = !showSteps },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        modifier = Modifier.testTag("map_route_steps_toggle")
+                                    ) {
+                                        Text(
+                                            text = if (showSteps) "Hide Turn-by-Turn (${selectedRoute.steps.size})" else "Show Turn-by-Turn Directions (${selectedRoute.steps.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = RoyalViolet,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (showSteps) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = Color(0xFFF9FAFB),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 120.dp)
+                                        ) {
+                                            LazyColumn(
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                items(selectedRoute.steps.take(15)) { step ->
+                                                    Text(
+                                                        text = "• $step",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color(0xFF374151)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (activeJourney.active) {

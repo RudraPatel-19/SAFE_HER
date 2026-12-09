@@ -18,6 +18,7 @@ struct ProfileAndSettingsView: View {
 
     @State private var isShowingAddGuardian: Bool = false
     @State private var editingGuardian: GuardianRecord?
+    @State private var showDeleteAccountAlert: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -56,6 +57,14 @@ struct ProfileAndSettingsView: View {
                 GuardianEditorSheet(existing: guardian, viewModel: profileViewModel) {
                     editingGuardian = nil
                 }
+            }
+            .alert("Delete Account & Cloud Data?", isPresented: $showDeleteAccountAlert) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete Permanently", role: .destructive) {
+                    Task { _ = await authViewModel.deleteAccountAndData() }
+                }
+            } message: {
+                Text("This permanently deletes your SafeHer profile, emergency contacts, incidents, journeys, community reports, notifications, and authentication account.")
             }
         }
     }
@@ -221,14 +230,46 @@ struct ProfileAndSettingsView: View {
                 }
 
                 HStack {
-                    Text("Notifications")
+                    Text("Push & Local Alerts")
                         .font(.subheadline)
                     Spacer()
-                    Button("Enable") {
-                        Task { _ = await notificationService.requestPermission() }
+                    Button("Enable Push") {
+                        Task {
+                            _ = await notificationService.requestPermission()
+                            _ = await PushMessagingService.shared.requestPermissionAndRegisterForRemoteNotifications()
+                            await PushMessagingService.shared.syncCurrentTokenIfSignedIn()
+                        }
                     }
                     .font(.caption.weight(.semibold))
                     .tint(SafeHerTheme.darkLavender)
+                }
+
+                if let session = authViewModel.currentSession, !session.isEmailVerified {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Email Verification Pending (\(session.email))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SafeHerTheme.warningAmber)
+                        HStack(spacing: 12) {
+                            Button("Resend Verification") {
+                                Task { await authViewModel.resendVerificationEmail() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .tint(SafeHerTheme.darkLavender)
+
+                            Button("Refresh Status") {
+                                Task { await authViewModel.refreshVerificationStatus() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .tint(SafeHerTheme.safeGreen)
+                        }
+                    }
+                }
+
+                if let authError = authViewModel.errorMessage {
+                    SafeHerStatusBanner(message: authError, tone: .danger)
+                } else if let authInfo = authViewModel.infoMessage {
+                    SafeHerStatusBanner(message: authInfo, tone: .success)
                 }
 
                 Divider()
@@ -237,6 +278,14 @@ struct ProfileAndSettingsView: View {
                     authViewModel.signOut()
                 } label: {
                     Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button(role: .destructive) {
+                    showDeleteAccountAlert = true
+                } label: {
+                    Label("Delete Account & All Data", systemImage: "trash.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -262,6 +311,7 @@ private struct GuardianEditorSheet: View {
 
     @State private var name: String
     @State private var phone: String
+    @State private var email: String
     @State private var relation: String
     @State private var priority: Int
     @State private var liveSharePreference: Bool
@@ -276,6 +326,7 @@ private struct GuardianEditorSheet: View {
         self.onDismiss = onDismiss
         _name = State(initialValue: existing?.name ?? "")
         _phone = State(initialValue: existing?.phone ?? "")
+        _email = State(initialValue: existing?.email ?? "")
         _relation = State(initialValue: existing?.relation ?? "Family")
         _priority = State(initialValue: existing?.priority ?? 1)
         _liveSharePreference = State(initialValue: existing?.liveShareEnabled ?? false)
@@ -288,6 +339,9 @@ private struct GuardianEditorSheet: View {
                     TextField("Name", text: $name)
                     TextField("Phone Number", text: $phone)
                         .keyboardType(.phonePad)
+                    TextField("SafeHer Email (optional, for push & live share)", text: $email)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
                     TextField("Relationship (e.g., Mother, Sister, Friend)", text: $relation)
                     Stepper("Priority: \(priority)", value: $priority, in: 1...10)
                 }
@@ -310,6 +364,7 @@ private struct GuardianEditorSheet: View {
                                 existingId: existing?.id,
                                 name: name,
                                 phone: phone,
+                                email: email,
                                 relation: relation,
                                 priority: priority,
                                 liveSharePreference: liveSharePreference

@@ -15,6 +15,7 @@ struct SafeRoutesAndPlacesView: View {
     @State private var reportLocationLabel: String = ""
     @State private var reportDescription: String = ""
     @State private var reportAnonymous: Bool = true
+    @State private var showTurnSteps: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -43,6 +44,7 @@ struct SafeRoutesAndPlacesView: View {
                 }
             }
             .task {
+                viewModel.startObservingCommunityReports()
                 await viewModel.loadMapSafetyLayers()
             }
             .sheet(isPresented: $showReportSheet) {
@@ -54,23 +56,24 @@ struct SafeRoutesAndPlacesView: View {
     private var fullBleedSafetyMapContent: some View {
         ZStack {
             // 1. Full-bleed native Apple Map with Police shields, Hospital 'H' markers,
-            // Incident warning triangles, OSRM/Apple route polyline, and real Firestore Crime Heatmap
+            // Incident warning triangles, Apple MapKit route polyline, and real Firestore Safety Heatmap
             Map(position: $cameraPosition) {
                 UserAnnotation()
 
-                // Real Firestore-backed Crime & Safety Density Heatmap overlay
+                // Real Firestore-backed Safety Heatmap overlay distinguishing source types
                 if viewModel.showHeatmap {
                     ForEach(viewModel.crimeHeatmapPoints) { point in
+                        let pointColor: Color = {
+                            switch point.sourceType {
+                            case .activeEmergency: return .red
+                            case .communityReviewed: return .orange
+                            case .communityUnverified: return .yellow
+                            case .safeHaven: return .green
+                            }
+                        }()
                         MapCircle(center: point.coordinate, radius: point.radiusMeters)
-                            .foregroundStyle(
-                                (point.weight >= 0.75 ? Color.red : Color.orange)
-                                    .opacity(0.24)
-                            )
-                            .stroke(
-                                (point.weight >= 0.75 ? Color.red : Color.orange)
-                                    .opacity(0.45),
-                                lineWidth: 1.5
-                            )
+                            .foregroundStyle(pointColor.opacity(0.24))
+                            .stroke(pointColor.opacity(0.48), lineWidth: 1.5)
                     }
                 }
 
@@ -215,6 +218,52 @@ struct SafeRoutesAndPlacesView: View {
                     Spacer()
                 }
 
+                if viewModel.showHeatmap {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Label("Reviewed", systemImage: "circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                            Label("Unverified", systemImage: "circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.yellow)
+                            Label("Safe Haven", systemImage: "circle.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                            Spacer()
+                            Text(viewModel.crimeHeatmapPoints.isEmpty ? "0 live records" : "\(viewModel.crimeHeatmapPoints.count) live")
+                                .font(.caption2)
+                                .foregroundStyle(SafeHerTheme.secondaryText)
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach([
+                                    ("ALL", "All"),
+                                    ("HARASSMENT", "Harassment"),
+                                    ("UNSAFE_LOCATION", "Unsafe Area"),
+                                    ("POOR_LIGHTING", "Lighting"),
+                                    ("SAFE_HAVEN", "Safe Haven")
+                                ], id: \.0) { code, title in
+                                    Button(title) {
+                                        viewModel.heatmapCategoryFilter = code
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(viewModel.heatmapCategoryFilter == code ? SafeHerTheme.darkLavender : Color.gray.opacity(0.14))
+                                    .foregroundStyle(viewModel.heatmapCategoryFilter == code ? .white : SafeHerTheme.primaryText)
+                                    .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.95))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .shadow(color: Color.black.opacity(0.10), radius: 5, y: 2)
+                }
+
                 if let error = viewModel.errorMessage {
                     SafeHerStatusBanner(message: error, tone: .danger)
                 } else if let status = viewModel.statusMessage {
@@ -231,9 +280,12 @@ struct SafeRoutesAndPlacesView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(viewModel.destinationTitle)
                                         .font(.headline)
-                                    Text("\(route.etaMinutes) min • \(route.formattedDistance)")
+                                    Text("\(route.etaMinutes) min • \(route.formattedDistance) • \(route.travelModeLabel)")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(SafeHerTheme.darkLavender)
+                                    Text(route.providerLabel)
+                                        .font(.caption2)
+                                        .foregroundStyle(SafeHerTheme.secondaryText)
                                 }
                                 Spacer()
                                 if viewModel.activeJourney == nil {
@@ -248,6 +300,27 @@ struct SafeRoutesAndPlacesView: View {
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(SafeHerTheme.safeGreen)
+                                }
+                            }
+                            if !route.steps.isEmpty {
+                                Button(showTurnSteps ? "Hide Turn-by-Turn (\(route.steps.count))" : "Turn-by-Turn Directions (\(route.steps.count))") {
+                                    showTurnSteps.toggle()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(SafeHerTheme.darkLavender)
+
+                                if showTurnSteps {
+                                    ScrollView {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            ForEach(Array(route.steps.prefix(15).enumerated()), id: \.offset) { _, step in
+                                                Text("• \(step)")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(SafeHerTheme.secondaryText)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .frame(maxHeight: 110)
                                 }
                             }
                         }
@@ -365,18 +438,20 @@ struct SafeRoutesAndPlacesView: View {
     private var safePlacesContent: some View {
         ScrollView {
             VStack(spacing: 14) {
-                HStack(spacing: 8) {
-                    ForEach(["Police Station", "Hospital", "Pharmacy"], id: \.self) { category in
-                        Button(category) {
-                            Task { await viewModel.loadNearbySafePlaces(category: category) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(["Police Station", "Hospital", "Fire Station", "Pharmacy", "Urgent Care"], id: \.self) { category in
+                            Button(category) {
+                                Task { await viewModel.loadNearbySafePlaces(category: category) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(
+                                viewModel.selectedPlaceFilter == category
+                                    ? SafeHerTheme.darkLavender
+                                    : SafeHerTheme.lightLavender
+                            )
+                            .foregroundStyle(viewModel.selectedPlaceFilter == category ? .white : SafeHerTheme.primaryText)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(
-                            viewModel.selectedPlaceFilter == category
-                                ? SafeHerTheme.darkLavender
-                                : SafeHerTheme.lightLavender
-                        )
-                        .foregroundStyle(viewModel.selectedPlaceFilter == category ? .white : SafeHerTheme.primaryText)
                     }
                 }
 

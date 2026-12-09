@@ -60,7 +60,8 @@ struct AppCoordinatorView: View {
         _communityViewModel = StateObject(
             wrappedValue: CommunityReportsViewModel(
                 authRepository: environment.authRepository,
-                firestoreRepository: environment.firestoreRepository
+                firestoreRepository: environment.firestoreRepository,
+                locationService: environment.locationService
             )
         )
     }
@@ -100,6 +101,17 @@ struct AppCoordinatorView: View {
             }
         }
         .tint(SafeHerTheme.darkLavender)
+        .onChange(of: authRepository.currentSession?.uid) { _, newUid in
+            if newUid != nil {
+                Task { await environment.pushMessagingService.syncCurrentTokenIfSignedIn() }
+            }
+        }
+        .onReceive(environment.pushMessagingService.$pendingRouteTab) { routeTab in
+            if let routeTab {
+                selectedTab = routeTab
+                environment.pushMessagingService.pendingRouteTab = nil
+            }
+        }
     }
 
     private var mainTabShell: some View {

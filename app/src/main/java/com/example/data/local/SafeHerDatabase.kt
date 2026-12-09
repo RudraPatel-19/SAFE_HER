@@ -124,7 +124,6 @@ abstract class SafeHerDatabase : RoomDatabase() {
                     "safeher_offline.db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

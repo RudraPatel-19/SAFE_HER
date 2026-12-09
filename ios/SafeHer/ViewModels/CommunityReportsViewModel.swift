@@ -1,3 +1,4 @@
+import FirebaseFirestore
 import Foundation
 
 @MainActor
@@ -10,10 +11,21 @@ final class CommunityReportsViewModel: ObservableObject {
 
     private let authRepository: AuthRepository
     private let firestoreRepository: FirestoreRepository
+    private let locationService: LocationService?
+    private var reportsListener: ListenerRegistration?
 
-    init(authRepository: AuthRepository, firestoreRepository: FirestoreRepository) {
+    init(
+        authRepository: AuthRepository,
+        firestoreRepository: FirestoreRepository,
+        locationService: LocationService? = nil
+    ) {
         self.authRepository = authRepository
         self.firestoreRepository = firestoreRepository
+        self.locationService = locationService
+    }
+
+    deinit {
+        reportsListener?.remove()
     }
 
     func loadCommunityData() async {
@@ -21,8 +33,16 @@ final class CommunityReportsViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
 
+        if reportsListener == nil {
+            reportsListener = firestoreRepository.observeCommunityReports(limit: 40) { [weak self] liveReports in
+                Task { @MainActor in
+                    self?.reports = liveReports
+                }
+            }
+        }
+
         do {
-            async let fetchedReports = firestoreRepository.fetchCommunityReports(limit: 30)
+            async let fetchedReports = firestoreRepository.fetchCommunityReports(limit: 40)
             async let fetchedVolunteers = firestoreRepository.fetchPublicVolunteers(limit: 20)
             reports = try await fetchedReports
             volunteers = try await fetchedVolunteers
@@ -47,6 +67,12 @@ final class CommunityReportsViewModel: ObservableObject {
         statusMessage = nil
         defer { isLoading = false }
 
+        let captured = await locationService?.captureCurrentLocation() ?? .unavailable
+        let hasRealCoords = captured.isAvailable && !(captured.latitude == 0.0 && captured.longitude == 0.0)
+        let resolvedLocationLabel = locationLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (hasRealCoords ? captured.label : "Location unspecified")
+            : locationLabel
+
         let report = CommunityReportRecord(
             id: "rep_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(14))",
             authorUid: session.uid,
@@ -55,9 +81,12 @@ final class CommunityReportsViewModel: ObservableObject {
             reporterLabel: anonymous ? "Anonymous" : (session.displayName.isEmpty ? "SafeHer Member" : session.displayName),
             category: category,
             severity: severity,
-            locationLabel: locationLabel,
+            locationLabel: resolvedLocationLabel,
             mapX: 0.5,
             mapY: 0.5,
+            latitude: hasRealCoords ? captured.latitude : 0.0,
+            longitude: hasRealCoords ? captured.longitude : 0.0,
+            hasRealCoordinates: hasRealCoords,
             description: description,
             hasEvidencePhoto: false,
             status: .open
@@ -68,8 +97,10 @@ final class CommunityReportsViewModel: ObservableObject {
                 report,
                 isEmailVerified: session.isEmailVerified
             )
-            statusMessage = "Safety report submitted to SafeHer community feed."
-            reports = try await firestoreRepository.fetchCommunityReports(limit: 30)
+            statusMessage = hasRealCoords
+                ? "Geo-tagged safety report submitted to SafeHer community feed."
+                : "Safety report submitted (GPS unavailable — not plotted on map)."
+            reports = try await firestoreRepository.fetchCommunityReports(limit: 40)
             return true
         } catch {
             errorMessage = error.localizedDescription

@@ -37,6 +37,8 @@ data class TrustedGuardian(
     @DocumentId val id: String = "",
     val name: String = "",
     val phone: String = "",
+    val email: String = "",
+    val guardianUid: String = "",
     val relation: String = "Family",
     val priority: Long = 1L,
     val verified: Boolean = false,
@@ -107,6 +109,7 @@ data class EvidenceMetadata(
     val longitude: Double = 0.0,
     val locationLabel: String = "",
     val localFileName: String = "",
+    val storageUrl: String = "",
     val incidentId: String = "",
     val durationSec: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -131,6 +134,7 @@ data class CommunityReport(
     val hasRealCoordinates: Boolean = false,
     val description: String = "",
     val hasEvidencePhoto: Boolean = false,
+    val mediaUrl: String = "",
     val status: String = "OPEN",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -166,6 +170,7 @@ data class LiveLocationShare(
     val accuracyMeters: Double = -1.0,
     val locationLabel: String = "",
     val sharedWithEmails: List<String> = emptyList(),
+    val sharedWithUids: List<String> = emptyList(),
     val active: Boolean = true,
     val expiresAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -195,9 +200,25 @@ data class UserNotificationRecord(
     @DocumentId val id: String = "",
     val title: String = "",
     val body: String = "",
-    val category: String = "SAFETY", // SOS | LOCATION_SHARE | COMMUNITY | SYSTEM
+    val category: String = "SAFETY", // SOS | LOCATION_SHARE | ASSISTANCE_REQUEST | COMMUNITY | SYSTEM | SAFETY
+    val status: String = "CREATED",  // CREATED | QUEUED | SENT_TO_PROVIDER | DELIVERED | ACKNOWLEDGED | FAILED | EXPIRED
+    val incidentId: String = "",
+    val requestId: String = "",
+    val failureReason: String = "",
     val read: Boolean = false,
+    @ServerTimestamp val acknowledgedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FcmTokenRecord(
+    @DocumentId val id: String = "",
+    val token: String = "",
+    val platform: String = "ANDROID",
+    val deviceId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep
@@ -214,6 +235,7 @@ data class EmergencyLocationPayload(
 data class EmergencyEventRecord(
     @DocumentId val id: String = "",
     val incidentId: String = "",
+    val incidentToken: String = "",
     val userId: String = "",
     val emergencyType: String = "NORMAL", // NORMAL | DURESS
     val status: String = "ACTIVE",        // ACTIVE | RESOLVED | CANCELLED

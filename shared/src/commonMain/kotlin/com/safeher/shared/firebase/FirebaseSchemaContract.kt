@@ -14,11 +14,16 @@ object FirebaseSchemaContract {
     const val SUBCOLLECTION_JOURNEYS = "journeys"
     const val SUBCOLLECTION_EVIDENCE = "evidence"
     const val SUBCOLLECTION_USAGE = "usage"
+    const val SUBCOLLECTION_NOTIFICATIONS = "notifications"
+    const val SUBCOLLECTION_FCM_TOKENS = "fcm_tokens"
+    const val SUBCOLLECTION_CONFIRMATIONS = "confirmations"
 
     const val COLLECTION_EMERGENCY_EVENTS = "emergency_events"
     const val COLLECTION_EMERGENCY_RELAY_LOGS = "emergency_relay_logs"
     const val COLLECTION_COMMUNITY_REPORTS = "community_reports"
     const val COLLECTION_VOLUNTEERS = "volunteers"
+    const val COLLECTION_LOCATION_SHARES = "location_shares"
+    const val COLLECTION_ASSISTANCE_REQUESTS = "assistance_requests"
 
     val ALLOWED_INCIDENT_TRIGGER_TYPES: Set<String> = setOf(
         "BUTTON",
@@ -38,6 +43,27 @@ object FirebaseSchemaContract {
         "SYNCED_CLOUD",
         "DELIVERED"
     )
+
+    val ALLOWED_JOURNEY_STATUSES: Set<String> = setOf(
+        "ACTIVE",
+        "COMPLETED",
+        "CANCELLED",
+        "DELAYED",
+        "DEVIATED",
+        "ESCALATED"
+    )
+
+    val ALLOWED_NOTIFICATION_STATUSES: Set<String> = setOf(
+        "CREATED",
+        "QUEUED",
+        "SENT_TO_PROVIDER",
+        "DELIVERED",
+        "ACKNOWLEDGED",
+        "FAILED",
+        "EXPIRED"
+    )
+
+    val ALLOWED_LOCATION_SHARE_DURATIONS_MIN: Set<Int> = setOf(15, 60, 240, 480)
 
     val ALLOWED_COMMUNITY_CATEGORIES: Set<String> = setOf(
         "HARASSMENT",

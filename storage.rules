@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isSafeFileName(fileName) {
+      return fileName.size() >= 1 && fileName.size() <= 160 &&
+        fileName.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isImageOrVideo() {
+      return request.resource != null &&
+        request.resource.contentType != null &&
+        (request.resource.contentType.matches('image/.*') ||
+         request.resource.contentType.matches('video/.*'));
+    }
+
+    function isEvidenceMedia() {
+      return request.resource != null &&
+        request.resource.contentType != null &&
+        (request.resource.contentType.matches('image/.*') ||
+         request.resource.contentType.matches('video/.*') ||
+         request.resource.contentType.matches('audio/.*') ||
+         request.resource.contentType == 'application/octet-stream');
+    }
+
+    // 1. User profile avatar (owner-only read/write, image/* <= 5 MB)
+    match /users/{uid}/avatar/{fileName} {
+      allow read: if isOwner(uid) && isSafeFileName(fileName);
+      allow create, update: if isOwner(uid) &&
+        isSafeFileName(fileName) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('image/.*');
+      allow delete: if isOwner(uid) && isSafeFileName(fileName);
+    }
+
+    // 2. Community safety report media (authenticated read, owner-only write/delete, image/video <= 25 MB)
+    match /community_reports/{uid}/{reportId}/{fileName} {
+      allow read: if isSignedIn() && isSafeFileName(fileName);
+      allow create, update: if isOwner(uid) &&
+        isSafeFileName(fileName) &&
+        isImageOrVideo() &&
+        request.resource.size > 0 &&
+        request.resource.size <= 25 * 1024 * 1024;
+      allow delete: if isOwner(uid) && isSafeFileName(fileName);
+    }
+
+    // 3. Encrypted Evidence Vault backup (strictly owner-only read/write/delete, <= 50 MB)
+    match /evidence_vault/{uid}/{evidenceId}/{fileName} {
+      allow read: if isOwner(uid) && isSafeFileName(fileName);
+      allow create, update: if isOwner(uid) &&
+        isSafeFileName(fileName) &&
+        isEvidenceMedia() &&
+        request.resource.size > 0 &&
+        request.resource.size <= 50 * 1024 * 1024;
+      allow delete: if isOwner(uid) && isSafeFileName(fileName);
+    }
+  }
+}

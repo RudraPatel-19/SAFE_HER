@@ -2,11 +2,17 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import com.example.data.cloud.SafeHerStorageRepository
+import com.example.services.SafeHerFirebaseMessagingService
+import com.google.firebase.messaging.FirebaseMessaging
+import com.safeher.shared.core.AppResult
+import com.safeher.shared.tracking.SharedOfflineMapMath
 import com.example.core.AiAssessmentState
 import com.example.core.AiSafetyEngine
 import com.example.core.AllowedMediaKind
@@ -191,11 +197,13 @@ class SafeHerViewModel(
     private val dualPinManager = DualPinManager()
     private val offlineMapManager = OfflineMapManager(appContext, dao)
     private val realMapService = RealMapDataService(appContext)
+    private val storageRepo = SafeHerStorageRepository(appContext)
     private var lastPlacesQueryLat = 0.0
     private var lastPlacesQueryLng = 0.0
     private var lastReverseGeoLat = 0.0
     private var lastReverseGeoLng = 0.0
     private var lastLiveSharePushMs = 0L
+    private var activeJourneyCheckInMinutes = 5
 
     private val isCloudSignedIn: Boolean
         get() = currentUserId != "local_offline_user" && Firebase.auth.currentUser?.uid == currentUserId
@@ -372,6 +380,7 @@ class SafeHerViewModel(
         localPending.filter { !it.syncedToCloud }.forEach { offline ->
             val key = "${offline.category}:${offline.locationLabel.lowercase()}"
             if (key !in existingLocs) {
+                val hasValidCoords = RealMapEngine.isUsableRealCoordinate(offline.latitude, offline.longitude)
                 merged.add(
                     0,
                     CommunityReport(
@@ -385,6 +394,9 @@ class SafeHerViewModel(
                         locationLabel = offline.locationLabel,
                         mapX = offline.mapX,
                         mapY = offline.mapY,
+                        latitude = if (hasValidCoords) offline.latitude else 0.0,
+                        longitude = if (hasValidCoords) offline.longitude else 0.0,
+                        hasRealCoordinates = hasValidCoords,
                         description = offline.description,
                         hasEvidencePhoto = offline.hasEvidencePhoto,
                         status = "OPEN",
@@ -626,7 +638,7 @@ class SafeHerViewModel(
                 )
             }
 
-            // 2. Run cloud profile bootstrap & offline queue sync asynchronously when online
+            // 2. Run cloud profile bootstrap, FCM token sync, & offline queue sync asynchronously when online
             val user = Firebase.auth.currentUser
             if (user != null && user.uid == currentUserId && hardwareMonitor.status.value.online) {
                 viewModelScope.launch {
@@ -636,9 +648,43 @@ class SafeHerViewModel(
                         phone = prefs.cachedPhone,
                         photoUri = user.photoUrl?.toString().orEmpty()
                     )
+                    syncCurrentFcmToken()
                 }
             }
             syncPendingOfflineData()
+        }
+    }
+
+    fun syncCurrentFcmToken() {
+        if (!isCloudSignedIn) return
+        viewModelScope.launch {
+            runCatching {
+                SafeHerFirebaseMessagingService.ensureChannels(appContext)
+                val token = FirebaseMessaging.getInstance().token.await()
+                if (token.isNotBlank()) {
+                    val deviceId = SafeHerFirebaseMessagingService.stableDeviceId(appContext)
+                    cloudRepo.registerFcmToken(
+                        token = token,
+                        deviceId = deviceId,
+                        platform = "ANDROID"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun clearFcmTokenBeforeSignOut() {
+        if (!isCloudSignedIn) return
+        runCatching {
+            val deviceId = SafeHerFirebaseMessagingService.stableDeviceId(appContext)
+            cloudRepo.removeFcmToken(deviceId)
+        }
+    }
+
+    fun acknowledgeCloudNotification(notificationId: String) {
+        if (!isCloudSignedIn || notificationId.isBlank()) return
+        viewModelScope.launch {
+            cloudRepo.acknowledgeNotification(notificationId)
         }
     }
 
@@ -1351,12 +1397,22 @@ class SafeHerViewModel(
 
     fun sendEmergencySmsToGuardians() {
         val hw = hardwareMonitor.status.value
-        val phones = guardians.value.map { it.phone }.ifEmpty { listOf("112") }
+        val phones = guardians.value.map { it.phone.trim() }.filter { it.isNotBlank() }
+        if (phones.isEmpty()) {
+            showMessage("Add at least one Trusted Guardian phone number before sending emergency SMS.")
+            return
+        }
         val userName = userProfile.value?.fullName?.ifBlank { "SafeHer User" } ?: "SafeHer User"
-        val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
+        val hasRealGps = hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)
+        val locationPart = if (hasRealGps) {
+            val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
+            "Location: ${hw.locationLabel} ($mapLink)"
+        } else {
+            "Location: GPS unavailable (${hw.locationLabel})"
+        }
         val smsBody = "SAFEHER EMERGENCY SOS! $userName needs urgent help. " +
-            "Location: ${hw.locationLabel} ($mapLink). Battery: ${hw.batteryPercent}%. " +
-            "Please call immediately or alert 112."
+            "$locationPart. Battery: ${hw.batteryPercent}%. " +
+            "Please call immediately or contact local emergency services."
         val opened = hardwareMonitor.launchEmergencySms(phones, smsBody)
         if (opened) {
             if (_activeSos.value.active) {
@@ -1391,10 +1447,16 @@ class SafeHerViewModel(
     fun buildLiveLocationShareIntent(): Intent {
         val hw = hardwareMonitor.status.value
         val userName = userProfile.value?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
-        val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
-        val body = "SafeHer Live Location • $userName is currently near ${hw.locationLabel}. " +
-            "GPS: ${String.format(Locale.US, "%.5f", hw.latitude)}, ${String.format(Locale.US, "%.5f", hw.longitude)} ($mapLink). " +
-            "Battery: ${hw.batteryPercent}%."
+        val hasRealGps = hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)
+        val body = if (hasRealGps) {
+            val mapLink = "https://maps.google.com/?q=${hw.latitude},${hw.longitude}"
+            "SafeHer Live Location • $userName is currently near ${hw.locationLabel}. " +
+                "GPS: ${String.format(Locale.US, "%.5f", hw.latitude)}, ${String.format(Locale.US, "%.5f", hw.longitude)} ($mapLink). " +
+                "Battery: ${hw.batteryPercent}%."
+        } else {
+            "SafeHer Safety Update • $userName tried to share location, but live GPS coordinates are currently unavailable (${hw.locationLabel}). " +
+                "Battery: ${hw.batteryPercent}%."
+        }
         return Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "SafeHer Live Location")
@@ -1473,6 +1535,7 @@ class SafeHerViewModel(
 
                 var syncedReportCount = 0
                 unsyncedReports.forEach { rep ->
+                    val hasRealCoords = RealMapEngine.isUsableRealCoordinate(rep.latitude, rep.longitude)
                     val result = cloudRepo.submitCommunityReport(
                         anonymous = rep.anonymous,
                         reporterLabel = rep.reporterLabel,
@@ -1483,7 +1546,10 @@ class SafeHerViewModel(
                         mapY = rep.mapY,
                         description = rep.description,
                         hasEvidencePhoto = rep.hasEvidencePhoto,
-                        documentId = rep.reportId
+                        documentId = rep.reportId,
+                        latitude = if (hasRealCoords) rep.latitude else 0.0,
+                        longitude = if (hasRealCoords) rep.longitude else 0.0,
+                        hasRealCoordinates = hasRealCoords
                     )
                     if (result.isSuccess) {
                         dao.markCommunityReportSynced(rep.reportId)
@@ -1687,6 +1753,41 @@ class SafeHerViewModel(
             loadNearbyEmergencyPlaces(lat, lng)
         }
 
+        // Update real Safe Journey progress, remaining ETA, and route deviation (> 120m off polyline)
+        val curJourney = _activeJourney.value
+        val route = curJourney.selectedRoute
+        if (curJourney.active && !curJourney.paused && route != null && route.polyline.size >= 2) {
+            val coords = route.polyline.map { it.latitude to it.longitude }
+            val (progress, deviationMeters) = SharedOfflineMapMath.routeProgressAndDeviation(
+                currentLat = lat,
+                currentLng = lng,
+                polyline = coords
+            )
+            val deviated = deviationMeters > 120.0
+            val remainingMeters = (route.distanceKm * 1000.0 * (1.0 - progress)).coerceAtLeast(0.0)
+            val remainingEta = RealMapEngine.estimateWalkingEtaMinutes(remainingMeters)
+            val stepIdx = if (route.steps.isNotEmpty()) {
+                ((progress * route.steps.lastIndex).toInt()).coerceIn(0, route.steps.lastIndex)
+            } else 0
+            val wasDeviated = curJourney.routeDeviated
+            _activeJourney.update {
+                it.copy(
+                    progressFraction = progress.toFloat().coerceIn(0f, 1f),
+                    etaRemainingMin = if (progress >= 0.98) 0 else remainingEta,
+                    routeDeviated = deviated,
+                    currentStepIndex = stepIdx
+                )
+            }
+            if (deviated && !wasDeviated) {
+                logAlert(
+                    category = "JOURNEY",
+                    title = "Route Deviation Detected",
+                    message = "You are ${deviationMeters.toInt()}m off your selected route to ${curJourney.destinationLabel}.",
+                    severity = "WARNING"
+                )
+            }
+        }
+
         // Stream live coordinate update to active Firestore location_shares if enabled
         val activeShare = myLocationShare.value
         val now = System.currentTimeMillis()
@@ -1704,6 +1805,7 @@ class SafeHerViewModel(
                 accuracyMeters = accuracy,
                 locationLabel = hardwareMonitor.status.value.locationLabel,
                 sharedWithEmails = activeShare.sharedWithEmails,
+                sharedWithUids = activeShare.sharedWithUids,
                 expiresAtMs = activeShare.expiresAtMs,
                 active = true
             )
@@ -1866,6 +1968,7 @@ class SafeHerViewModel(
                 ).onSuccess { journeyId = it }
             }
 
+            activeJourneyCheckInMinutes = safeCheckInMinutes
             _activeJourney.value = ActiveJourneyUiState(
                 active = true,
                 paused = false,
@@ -1874,7 +1977,7 @@ class SafeHerViewModel(
                 destinationLabel = cleanDestination,
                 selectedRoute = route,
                 etaRemainingMin = route.etaMinutes,
-                checkInCountdownSec = (safeCheckInMinutes * 60).coerceAtMost(90),
+                checkInCountdownSec = safeCheckInMinutes * 60,
                 checkInDue = false,
                 missedCheckIns = 0,
                 routeDeviated = false,
@@ -1882,10 +1985,27 @@ class SafeHerViewModel(
                 longStopDetected = false,
                 sharedWithGuardians = sharedWithGuardians,
                 autoSosEnabled = autoSosEnabled,
-                progressFraction = 0.08f,
+                progressFraction = 0.0f,
                 currentStepIndex = 0,
                 startedAtMillis = System.currentTimeMillis()
             )
+
+            // If guardian sharing is requested and guardians have linked emails/UIDs, start a real Firestore live share
+            if (sharedWithGuardians && isCloudSignedIn) {
+                val guardianEmails = guardians.value
+                    .filter { it.liveShareEnabled && it.email.contains("@") }
+                    .map { it.email }
+                val guardianUids = guardians.value
+                    .filter { it.liveShareEnabled && it.guardianUid.isNotBlank() }
+                    .map { it.guardianUid }
+                if (guardianEmails.isNotEmpty() || guardianUids.isNotEmpty()) {
+                    startLiveCloudLocationShare(
+                        recipientEmails = guardianEmails,
+                        durationMinutes = (route.etaMinutes.toLong() + 30L).coerceIn(15L, 480L),
+                        recipientUids = guardianUids
+                    )
+                }
+            }
 
             val firstStep = route.steps.firstOrNull().orEmpty()
             if (firstStep.isNotBlank()) {
@@ -1936,7 +2056,7 @@ class SafeHerViewModel(
         _activeJourney.update {
             it.copy(
                 checkInDue = false,
-                checkInCountdownSec = 60,
+                checkInCountdownSec = (activeJourneyCheckInMinutes.coerceAtLeast(1) * 60),
                 routeDeviated = false,
                 delayedWarning = false
             )
@@ -1972,7 +2092,7 @@ class SafeHerViewModel(
             journeyTimerJob?.cancel()
             if (isCloudSignedIn) {
                 cur.journeyId?.let { id ->
-                    cloudRepo.updateJourney(journeyId = id, status = "COMPLETED")
+                    cloudRepo.updateJourney(journeyId = id, status = "CANCELLED")
                 }
             }
             _activeJourney.value = ActiveJourneyUiState(active = false)
@@ -2294,7 +2414,9 @@ class SafeHerViewModel(
         anonymous: Boolean,
         mapX: Double,
         mapY: Double,
-        hasEvidencePhoto: Boolean
+        hasEvidencePhoto: Boolean,
+        mediaUri: Uri? = null,
+        mediaIsVideo: Boolean = false
     ) {
         viewModelScope.launch {
             val safeCategory = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category)
@@ -2308,8 +2430,7 @@ class SafeHerViewModel(
                         (kotlin.math.abs(existing.mapX - mapX) < 0.04 && kotlin.math.abs(existing.mapY - mapY) < 0.04))
             }
             if (duplicate != null) {
-                prefsStore.markReportConfirmed(duplicate.id)
-                showMessage("Similar report already exists at ${duplicate.locationLabel} — confirmed to boost credibility!")
+                confirmCommunityReport(duplicate)
                 return@launch
             }
 
@@ -2335,7 +2456,10 @@ class SafeHerViewModel(
             val cleanLocLabel = (locCheck as ValidationResult.Valid).sanitizedValue
 
             val reporter = userProfile.value?.fullName ?: "SafeHer Member"
+            val reportDocId = "REP-${UUID.randomUUID().toString().take(10).uppercase()}"
             val opId = "op_rep_${UUID.randomUUID()}"
+            val hw = hardwareStatus.value
+            val hasCoords = hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)
             val optimisticReport = CommunityReport(
                 id = "pending_$opId",
                 authorUid = currentUserId,
@@ -2347,15 +2471,16 @@ class SafeHerViewModel(
                 locationLabel = cleanLocLabel,
                 mapX = mapX.coerceIn(0.0, 1.0),
                 mapY = mapY.coerceIn(0.0, 1.0),
+                latitude = if (hasCoords) hw.latitude else 0.0,
+                longitude = if (hasCoords) hw.longitude else 0.0,
+                hasRealCoordinates = hasCoords,
                 description = cleanDesc,
-                hasEvidencePhoto = hasEvidencePhoto,
+                hasEvidencePhoto = hasEvidencePhoto || mediaUri != null,
                 status = "OPEN",
                 createdAt = Timestamp.now()
             )
             _optimisticReports.update { it.addOptimistic(opId, optimisticReport) }
 
-            val hw = hardwareStatus.value
-            val hasCoords = hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)
             val cleanReporterLabel = if (anonymous) {
                 "Anonymous Member"
             } else {
@@ -2377,7 +2502,7 @@ class SafeHerViewModel(
                         mapX = mapX.coerceIn(0.0, 1.0),
                         mapY = mapY.coerceIn(0.0, 1.0),
                         description = cleanDesc,
-                        hasEvidencePhoto = hasEvidencePhoto,
+                        hasEvidencePhoto = hasEvidencePhoto || mediaUri != null,
                         syncedToCloud = false
                     )
                 )
@@ -2395,6 +2520,17 @@ class SafeHerViewModel(
                 return@launch
             }
 
+            // Upload real photo/video media to Firebase Storage when selected
+            var uploadedMediaUrl = ""
+            if (mediaUri != null) {
+                when (val uploadRes = storageRepo.uploadCommunityReportMedia(reportDocId, mediaUri, mediaIsVideo)) {
+                    is AppResult.Success -> uploadedMediaUrl = uploadRes.value
+                    is AppResult.Failure -> {
+                        showMessage("Media upload failed (${uploadRes.error.userMessage}). Submitting report text without cloud media.")
+                    }
+                }
+            }
+
             cloudRepo.submitCommunityReport(
                 anonymous = anonymous,
                 reporterLabel = reporter,
@@ -2404,17 +2540,19 @@ class SafeHerViewModel(
                 mapX = mapX,
                 mapY = mapY,
                 description = cleanDesc,
-                hasEvidencePhoto = hasEvidencePhoto,
+                hasEvidencePhoto = uploadedMediaUrl.isNotBlank() || hasEvidencePhoto,
+                documentId = reportDocId,
                 latitude = if (hasCoords) hw.latitude else 0.0,
                 longitude = if (hasCoords) hw.longitude else 0.0,
-                hasRealCoordinates = hasCoords
+                hasRealCoordinates = hasCoords,
+                mediaUrl = uploadedMediaUrl
             ).onSuccess { serverId ->
                 _optimisticReports.update { it.confirmAdd(opId, serverId) }
                 RenderedFragmentCache.shared.invalidateFragment(RenderedFragmentCache.FRAGMENT_AI_REGIONAL_BRIEF)
                 logAlert(
                     category = "COMMUNITY",
                     title = "Safety Report Published",
-                    message = "Marked $cleanLocLabel ($safeCategory) on the Community Crime Heatmap.",
+                    message = "Marked $cleanLocLabel ($safeCategory) on the Community Safety Heatmap.",
                     severity = "INFO"
                 )
                 showMessage("Community report submitted.")
@@ -2554,7 +2692,11 @@ class SafeHerViewModel(
         }
     }
 
-    fun startLiveCloudLocationShare(recipientEmails: List<String>, durationMinutes: Long) {
+    fun startLiveCloudLocationShare(
+        recipientEmails: List<String>,
+        durationMinutes: Long,
+        recipientUids: List<String> = emptyList()
+    ) {
         val hw = hardwareMonitor.status.value
         if (!hw.locationAvailable || !RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
             showMessage("Live GPS fix is required before starting live location sharing.")
@@ -2573,13 +2715,15 @@ class SafeHerViewModel(
                 accuracyMeters = hw.locationAccuracyMeters,
                 locationLabel = hw.locationLabel,
                 sharedWithEmails = recipientEmails,
+                sharedWithUids = recipientUids,
                 expiresAtMs = expiresAtMs,
                 active = true
             ).onSuccess {
                 lastLiveSharePushMs = System.currentTimeMillis()
+                val recipientCount = (recipientEmails.size + recipientUids.size).coerceAtLeast(1)
                 cloudRepo.recordUserNotification(
                     title = "Live Location Sharing Started",
-                    body = "Sharing live GPS with ${recipientEmails.size} authorized email(s) for $durationMinutes min.",
+                    body = "Sharing live GPS with $recipientCount authorized contact(s) for $durationMinutes min.",
                     category = "LOCATION_SHARE"
                 )
                 showMessage("Live location sharing active for $durationMinutes min.")
@@ -2617,7 +2761,7 @@ class SafeHerViewModel(
                 cloudRepo.recordUserNotification(
                     title = "Assistance Request Sent",
                     body = "Sent request to ${volunteer.displayName}: ${message.take(100)}",
-                    category = "COMMUNITY"
+                    category = "ASSISTANCE_REQUEST"
                 )
                 showMessage("Assistance request sent to ${volunteer.displayName}.")
             }.onFailure { err ->
@@ -2637,10 +2781,17 @@ class SafeHerViewModel(
 
     fun confirmCommunityReport(report: CommunityReport) {
         viewModelScope.launch {
+            if (isCloudSignedIn && hardwareMonitor.status.value.online && !report.id.startsWith("OFFREP-") && !report.id.startsWith("pending_")) {
+                val res = cloudRepo.confirmCommunityReport(report.id)
+                if (res.isFailure) {
+                    showMessage("Unable to record confirmation: ${res.exceptionOrNull()?.localizedMessage ?: "Check connection"}")
+                    return@launch
+                }
+            }
             prefsStore.markReportConfirmed(report.id)
             logAlert(
                 category = "COMMUNITY",
-                title = "Report Verified by Community",
+                title = "Report Confirmed",
                 message = "You confirmed ${report.category} near ${report.locationLabel}.",
                 severity = "INFO"
             )
@@ -2933,9 +3084,22 @@ class SafeHerViewModel(
                 showMessage("Profile photo updated locally.")
                 return@launch
             }
-            cloudRepo.updateUserProfile(mapOf("photoUri" to cleanUri))
+            // Upload content:// URIs to Firebase Storage so the avatar persists across restarts and devices
+            val finalPhotoUrl = if (cleanUri.startsWith("content://")) {
+                when (val uploadRes = storageRepo.uploadProfileAvatar(Uri.parse(cleanUri))) {
+                    is AppResult.Success -> uploadRes.value
+                    is AppResult.Failure -> {
+                        _optimisticProfile.update { it.clearPatch(opId) }
+                        showMessage(uploadRes.error.userMessage)
+                        return@launch
+                    }
+                }
+            } else {
+                cleanUri
+            }
+            cloudRepo.updateUserProfile(mapOf("photoUri" to finalPhotoUrl))
                 .onSuccess {
-                    showMessage("Profile photo updated.")
+                    showMessage("Profile photo uploaded & synced.")
                     delay(400L)
                     _optimisticProfile.update { it.clearPatch(opId) }
                 }
@@ -3052,16 +3216,14 @@ class SafeHerViewModel(
     }
 
     fun downloadOfflineMapArea() {
-        viewModelScope.launch {
-            prefsStore.setOfflineMapCached(true)
-            logAlert(
-                category = "OFFLINE_MAP",
-                title = "Offline Safety Map Updated",
-                message = "City vector grid & all 8 nearby Safe Zone categories cached for zero-internet navigation.",
-                severity = "SUCCESS"
-            )
-            showMessage("Offline Safety Map & 8 Safe Zones cached locally.")
-        }
+        val count = offlineMapRegions.value.size
+        showMessage(
+            if (count > 0) {
+                "$count offline map region(s) stored on device. Open Offline Maps to manage areas."
+            } else {
+                "Open Offline Maps to search and download real OpenStreetMap tiles for your area."
+            }
+        )
     }
 
     fun updateSmartNotificationPrefs(

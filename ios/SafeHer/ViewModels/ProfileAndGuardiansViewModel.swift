@@ -75,6 +75,7 @@ final class ProfileAndGuardiansViewModel: ObservableObject {
         existingId: String? = nil,
         name: String,
         phone: String,
+        email: String = "",
         relation: String,
         priority: Int,
         liveSharePreference: Bool
@@ -92,6 +93,7 @@ final class ProfileAndGuardiansViewModel: ObservableObject {
             id: existingId ?? UUID().uuidString,
             name: name,
             phone: phone,
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
             relation: relation,
             priority: priority,
             verified: false,

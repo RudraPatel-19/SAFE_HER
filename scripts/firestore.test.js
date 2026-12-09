@@ -702,15 +702,21 @@ test("Geo-Tagged Community Reports & Opt-In Volunteer Coordinates: valid real la
   );
 });
 
-test("Live Location Shares: owner CRUD + authorized email recipient read succeed; unauthorized user denied", async () => {
+test("Live Location Shares: owner CRUD + authorized verified email & UID recipient read succeed; unverified, expired, and unauthorized users denied", async () => {
   const aliceDb = testEnv
-    .authenticatedContext(ALICE_UID, { email: "alice@example.com" })
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
     .firestore();
   const guardianDb = testEnv
-    .authenticatedContext(BOB_UID, { email: "guardian@example.com" })
+    .authenticatedContext(BOB_UID, { email: "guardian@example.com", email_verified: true })
+    .firestore();
+  const unverifiedEmailDb = testEnv
+    .authenticatedContext("unverified_user", { email: "guardian@example.com", email_verified: false })
+    .firestore();
+  const uidRecipientDb = testEnv
+    .authenticatedContext("linked_uid_42", { email: "other@example.com", email_verified: false })
     .firestore();
   const strangerDb = testEnv
-    .authenticatedContext("stranger_99", { email: "stranger@example.com" })
+    .authenticatedContext("stranger_99", { email: "stranger@example.com", email_verified: true })
     .firestore();
   const ts = pastTime(3000);
 
@@ -725,21 +731,29 @@ test("Live Location Shares: owner CRUD + authorized email recipient read succeed
       accuracyMeters: 8.5,
       locationLabel: "Andheri East, Mumbai",
       sharedWithEmails: ["guardian@example.com"],
+      sharedWithUids: ["linked_uid_42"],
       expiresAtMs: Date.now() + 3600000,
       createdAt: ts,
       updatedAt: ts,
     })
   );
 
-  // Authorized recipient can read active share
+  // Authorized verified-email recipient can read active unexpired share
   await assertSucceeds(guardianDb.collection("location_shares").doc(ALICE_UID).get());
   await assertSucceeds(
     guardianDb
       .collection("location_shares")
       .where("active", "==", true)
       .where("sharedWithEmails", "array-contains", "guardian@example.com")
+      .where("expiresAtMs", ">", Date.now() - 1000)
       .get()
   );
+
+  // Authorized UID recipient can read active unexpired share even without matching email
+  await assertSucceeds(uidRecipientDb.collection("location_shares").doc(ALICE_UID).get());
+
+  // Unverified email claim must be denied even if email matches sharedWithEmails
+  await assertFails(unverifiedEmailDb.collection("location_shares").doc(ALICE_UID).get());
 
   // Recipient cannot mutate or delete owner's share
   await assertFails(
@@ -750,11 +764,22 @@ test("Live Location Shares: owner CRUD + authorized email recipient read succeed
   // Stranger cannot read share
   await assertFails(strangerDb.collection("location_shares").doc(ALICE_UID).get());
 
-  // Owner can stop/delete share
+  // Expired share must be denied to recipients even while active == true
+  await assertSucceeds(
+    shareRef.update({
+      expiresAtMs: Date.now() - 60000,
+      updatedAt: pastTime(500),
+    })
+  );
+  await assertFails(guardianDb.collection("location_shares").doc(ALICE_UID).get());
+  await assertFails(uidRecipientDb.collection("location_shares").doc(ALICE_UID).get());
+
+  // Owner can still read and stop/delete expired share
+  await assertSucceeds(shareRef.get());
   await assertSucceeds(shareRef.delete());
 });
 
-test("Assistance Requests & User Notifications: participant workflow enforced; self-request and third-party access denied", async () => {
+test("Assistance Requests & User Notifications: participant workflow enforced; client cannot forge provider delivery status", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const strangerDb = testEnv.authenticatedContext("stranger_77").firestore();
@@ -811,19 +836,184 @@ test("Assistance Requests & User Notifications: participant workflow enforced; s
     })
   );
 
-  // Owner-only notifications subcollection
+  // Owner-only notifications subcollection: CREATED succeeds, forged SENT_TO_PROVIDER fails
+  const notifRef = aliceDb.collection("users").doc(ALICE_UID).collection("notifications").doc("n_1");
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("notifications").doc("n_1").set({
+    notifRef.set({
       title: "Live Share Started",
       body: "Sharing live location for 60 minutes.",
       category: "LOCATION_SHARE",
+      status: "CREATED",
       read: false,
       createdAt: ts,
     })
   );
   await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("notifications").doc("n_forged").set({
+      title: "Fake Delivered",
+      body: "Client trying to forge provider status.",
+      category: "SOS",
+      status: "SENT_TO_PROVIDER",
+      read: false,
+      createdAt: ts,
+    })
+  );
+
+  // Owner cannot forge DELIVERED on update, but CAN acknowledge
+  await assertFails(
+    notifRef.update({
+      read: true,
+      status: "DELIVERED",
+    })
+  );
+  await assertSucceeds(
+    notifRef.update({
+      read: true,
+      status: "ACKNOWLEDGED",
+      acknowledgedAt: pastTime(500),
+    })
+  );
+
+  await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("notifications").doc("n_1").get()
   );
 });
+
+test("FCM Device Tokens: owner-only CRUD with strict platform & token length validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(2000);
+
+  const tokenRef = aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("pixel_9_device");
+  await assertSucceeds(
+    tokenRef.set({
+      token: "fcm_real_token_example_1234567890abcdef",
+      platform: "ANDROID",
+      deviceId: "pixel_9_device",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid platform or mismatched deviceId denied
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("bad_plat").set({
+      token: "fcm_real_token_example_1234567890abcdef",
+      platform: "WINDOWS",
+      deviceId: "bad_plat",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cross-user read/write denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("pixel_9_device").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("pixel_9_device").delete()
+  );
+
+  // Owner update & sign-out delete succeed
+  await assertSucceeds(
+    tokenRef.update({
+      token: "fcm_refreshed_token_9876543210fedcba",
+      platform: "ANDROID",
+      updatedAt: pastTime(500),
+    })
+  );
+  await assertSucceeds(tokenRef.delete());
+});
+
+test("Community Report Confirmations, Guardian Email & Cancelled Journey Terminal Lock", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(3000);
+
+  // 1. Report confirmations: one per user, non-spoofable UID
+  const bobConfirmRef = bobDb
+    .collection("community_reports")
+    .doc("rep_confirm_1")
+    .collection("confirmations")
+    .doc(BOB_UID);
+  await assertSucceeds(
+    bobConfirmRef.set({
+      uid: BOB_UID,
+      reportId: "rep_confirm_1",
+      createdAt: ts,
+    })
+  );
+  // Bob cannot spoof Alice's confirmation doc
+  await assertFails(
+    bobDb
+      .collection("community_reports")
+      .doc("rep_confirm_1")
+      .collection("confirmations")
+      .doc(ALICE_UID)
+      .set({
+        uid: ALICE_UID,
+        reportId: "rep_confirm_1",
+        createdAt: ts,
+      })
+  );
+  // Alice cannot delete Bob's confirmation
+  await assertFails(
+    aliceDb
+      .collection("community_reports")
+      .doc("rep_confirm_1")
+      .collection("confirmations")
+      .doc(BOB_UID)
+      .delete()
+  );
+
+  // 2. Guardian optional email & guardianUid
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("guardians").doc("g_email_1").set({
+      name: "Meera",
+      phone: "+919876543210",
+      relation: "Sister",
+      email: "meera@example.com",
+      guardianUid: BOB_UID,
+      priority: 1,
+      verified: false,
+      liveShareEnabled: true,
+      inviteStatus: "INVITED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 3. Journey CANCELLED terminal state lock
+  const journeyRef = aliceDb.collection("users").doc(ALICE_UID).collection("journeys").doc("j_cancel_1");
+  await assertSucceeds(
+    journeyRef.set({
+      originLabel: "Office",
+      destinationLabel: "Home",
+      routeType: "SAFEST_LIT",
+      etaMinutes: 25,
+      checkInMinutes: 10,
+      status: "ACTIVE",
+      sharedWithGuardians: true,
+      autoSosEnabled: true,
+      missedCheckIns: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    journeyRef.update({
+      status: "CANCELLED",
+      updatedAt: pastTime(1000),
+    })
+  );
+  // Once CANCELLED, further mutations must be rejected
+  await assertFails(
+    journeyRef.update({
+      status: "ACTIVE",
+      updatedAt: pastTime(500),
+    })
+  );
+});
+
 
 

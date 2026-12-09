@@ -35,7 +35,8 @@ data class GuardianBatchOp(
     val phone: String,
     val relation: String,
     val priority: Long,
-    val liveShareEnabled: Boolean = true
+    val liveShareEnabled: Boolean = true,
+    val email: String = ""
 )
 
 data class OfflineIncidentBatchItem(
@@ -360,20 +361,27 @@ class SafeHerCloudRepository(
             val userDoc = db.collection("users").document(uid)
             val refsToDelete = mutableListOf<DocumentReference>()
 
-            listOf("guardians", "incidents", "journeys", "evidence").forEach { sub ->
+            // Note: `usage` quota ledger is intentionally excluded because firestore.rules forbids client deletion to prevent AI quota resets.
+            listOf("guardians", "incidents", "journeys", "evidence", "notifications", "fcm_tokens").forEach { sub ->
                 val docs = executeGuarded { userDoc.collection(sub).get().await() }
                 docs.documents.forEach { refsToDelete.add(it.reference) }
             }
 
-            // Delete owner-scoped top-level emergency events, relay logs, and community reports
+            // Delete owner-scoped top-level emergency events, relay logs, community reports, and outgoing assistance requests
             val topLevelOwnerQueries = listOf(
                 db.collection("emergency_events").whereEqualTo("userId", uid),
                 db.collection("emergency_relay_logs").whereEqualTo("relayUserId", uid),
-                db.collection("community_reports").whereEqualTo("authorUid", uid)
+                db.collection("community_reports").whereEqualTo("authorUid", uid),
+                db.collection("assistance_requests").whereEqualTo("requesterUid", uid)
             )
             topLevelOwnerQueries.forEach { query ->
                 val snap = executeGuarded { query.get().await() }
                 snap.documents.forEach { refsToDelete.add(it.reference) }
+            }
+
+            val locationShareRef = db.collection("location_shares").document(uid)
+            if (executeGuarded { locationShareRef.get().await().exists() }) {
+                refsToDelete.add(locationShareRef)
             }
 
             val volunteerRef = db.collection("volunteers").document(uid)
@@ -421,7 +429,8 @@ class SafeHerCloudRepository(
         phone: String,
         relation: String,
         priority: Long,
-        liveShareEnabled: Boolean = true
+        liveShareEnabled: Boolean = true,
+        email: String = ""
     ): Result<String> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/guardians"
         return try {
@@ -429,10 +438,11 @@ class SafeHerCloudRepository(
             val cleanName = name.trim().take(80)
             val cleanPhone = phone.trim().take(24)
             val cleanRelation = relation.trim().ifBlank { "Family" }.take(40)
+            val cleanEmail = email.trim().lowercase().take(120)
             require(cleanName.isNotEmpty() && cleanPhone.length >= 3) { "Guardian name and valid phone are required." }
             val docRef = db.collection("users").document(uid).collection("guardians").document()
             path = docRef.path
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "name" to cleanName,
                 "phone" to cleanPhone,
                 "relation" to cleanRelation,
@@ -443,6 +453,9 @@ class SafeHerCloudRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanEmail.contains("@")) {
+                payload["email"] = cleanEmail
+            }
             rejectMarkupOrUnsafeStrings(payload, "add_guardian")
             executeGuarded { docRef.set(payload).await() }
             Result.success(docRef.id)
@@ -474,43 +487,51 @@ class SafeHerCloudRepository(
                         val cleanName = op.name.trim().take(80)
                         val cleanPhone = op.phone.trim().take(24)
                         val cleanRelation = op.relation.trim().ifBlank { "Family" }.take(40)
+                        val cleanEmail = op.email.trim().lowercase().take(120)
                         require(cleanName.isNotEmpty() && cleanPhone.length >= 3) {
                             "Guardian name and valid phone are required."
                         }
                         rejectMarkupOrUnsafeStrings(
-                            mapOf("name" to cleanName, "phone" to cleanPhone, "relation" to cleanRelation),
+                            mapOf(
+                                "name" to cleanName,
+                                "phone" to cleanPhone,
+                                "relation" to cleanRelation,
+                                "email" to cleanEmail
+                            ),
                             "save_guardians_batch"
                         )
                         if (op.existingId.isNullOrBlank()) {
                             val docRef = col.document()
                             committedIds.add(docRef.id)
-                            batch.set(
-                                docRef,
-                                mapOf(
-                                    "name" to cleanName,
-                                    "phone" to cleanPhone,
-                                    "relation" to cleanRelation,
-                                    "priority" to op.priority.coerceIn(1L, 10L),
-                                    "verified" to false,
-                                    "liveShareEnabled" to op.liveShareEnabled,
-                                    "inviteStatus" to "INVITED",
-                                    "createdAt" to FieldValue.serverTimestamp(),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
+                            val payload = mutableMapOf<String, Any>(
+                                "name" to cleanName,
+                                "phone" to cleanPhone,
+                                "relation" to cleanRelation,
+                                "priority" to op.priority.coerceIn(1L, 10L),
+                                "verified" to false,
+                                "liveShareEnabled" to op.liveShareEnabled,
+                                "inviteStatus" to "INVITED",
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
+                            if (cleanEmail.contains("@")) {
+                                payload["email"] = cleanEmail
+                            }
+                            batch.set(docRef, payload)
                         } else {
                             val docRef = col.document(op.existingId)
                             committedIds.add(op.existingId)
-                            batch.update(
-                                docRef,
-                                mapOf(
-                                    "name" to cleanName,
-                                    "phone" to cleanPhone,
-                                    "relation" to cleanRelation,
-                                    "priority" to op.priority.coerceIn(1L, 10L),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
+                            val updates = mutableMapOf<String, Any>(
+                                "name" to cleanName,
+                                "phone" to cleanPhone,
+                                "relation" to cleanRelation,
+                                "priority" to op.priority.coerceIn(1L, 10L),
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
+                            if (cleanEmail.isEmpty() || cleanEmail.contains("@")) {
+                                updates["email"] = cleanEmail
+                            }
+                            batch.update(docRef, updates)
                         }
                     }
                     batch.commit().await()
@@ -743,7 +764,6 @@ class SafeHerCloudRepository(
             path = docRef.path
             val updates = mutableMapOf<String, Any?>(
                 "status" to terminalStatus,
-                "deliveryStatus" to "DELIVERED",
                 "notes" to notes?.take(500),
                 "aiSummary" to aiSummary?.take(1500),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -942,7 +962,8 @@ class SafeHerCloudRepository(
         documentId: String? = null,
         latitude: Double = 0.0,
         longitude: Double = 0.0,
-        hasRealCoordinates: Boolean = false
+        hasRealCoordinates: Boolean = false,
+        mediaUrl: String = ""
     ): Result<String> {
         var path = "community_reports"
         return try {
@@ -971,6 +992,7 @@ class SafeHerCloudRepository(
                 !latitude.isNaN() && !longitude.isNaN() &&
                 latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
                 !(latitude == 0.0 && longitude == 0.0)
+            val safeMediaUrl = mediaUrl.trim().take(500)
             val payload = mutableMapOf<String, Any>(
                 "authorUid" to uid,
                 "visibility" to "COMMUNITY",
@@ -985,13 +1007,45 @@ class SafeHerCloudRepository(
                 "longitude" to if (validCoords) longitude else 0.0,
                 "hasRealCoordinates" to validCoords,
                 "description" to cleanDesc,
-                "hasEvidencePhoto" to hasEvidencePhoto,
+                "hasEvidencePhoto" to (hasEvidencePhoto || safeMediaUrl.isNotBlank()),
                 "status" to "OPEN",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (safeMediaUrl.startsWith("https://")) {
+                payload["mediaUrl"] = safeMediaUrl
+            }
             executeGuarded { docRef.set(payload).await() }
             Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun confirmCommunityReport(reportId: String): Result<Unit> {
+        val safeId = safeFirestoreDocId(reportId)
+            ?: return Result.failure(IllegalArgumentException("Invalid report ID"))
+        var path = "community_reports/$safeId/confirmations"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("community_reports")
+                .document(safeId)
+                .collection("confirmations")
+                .document(uid)
+            path = docRef.path
+            executeGuarded {
+                docRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "reportId" to safeId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1227,7 +1281,8 @@ class SafeHerCloudRepository(
         locationLabel: String,
         locationAvailable: Boolean,
         locationAccuracyMeters: Float,
-        relayStatus: String
+        relayStatus: String,
+        incidentToken: String = ""
     ): Result<String> {
         val safeIncidentId = incidentId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
             .ifBlank { "INC-${System.currentTimeMillis()}" }
@@ -1252,8 +1307,9 @@ class SafeHerCloudRepository(
             } else {
                 locationAccuracyMeters.toDouble().coerceIn(-1.0, 50000.0)
             }
+            val safeToken = incidentToken.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(64)
 
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "incidentId" to safeIncidentId,
                 "userId" to uid,
                 "emergencyType" to normalizedType,
@@ -1269,6 +1325,9 @@ class SafeHerCloudRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (safeToken.isNotBlank()) {
+                payload["incidentToken"] = safeToken
+            }
             executeGuarded { docRef.set(payload).await() }
             Result.success(safeIncidentId)
         } catch (e: CancellationException) {
@@ -1450,26 +1509,58 @@ class SafeHerCloudRepository(
     fun observeSharedWithMeLocations(): Flow<List<LiveLocationShare>> = flow {
         val uid = requireUserId()
         val myEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-        if (myEmail.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
+        val emailVerified = auth.currentUser?.isEmailVerified == true
         val path = "location_shares"
-        emitAll(
-            db.collection("location_shares")
+        val nowMs = System.currentTimeMillis()
+        if (myEmail.isNotBlank() && emailVerified) {
+            val uidFlow = db.collection("location_shares")
                 .whereEqualTo("active", true)
-                .whereArrayContains("sharedWithEmails", myEmail)
+                .whereArrayContains("sharedWithUids", uid)
+                .whereGreaterThan("expiresAtMs", nowMs)
                 .limit(20)
                 .snapshots()
                 .map { snap ->
-                    val now = System.currentTimeMillis()
-                    snap.toObjects(
-                        LiveLocationShare::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).filter { it.ownerUid != uid && (it.expiresAtMs == 0L || it.expiresAtMs > now) }
+                    snap.toObjects(LiveLocationShare::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
-                .logFirestoreErrors(uid, OperationType.LIST, path)
-        )
+                .catch { emit(emptyList()) }
+
+            val emailFlow = db.collection("location_shares")
+                .whereEqualTo("active", true)
+                .whereArrayContains("sharedWithEmails", myEmail)
+                .whereGreaterThan("expiresAtMs", nowMs)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(LiveLocationShare::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { emit(emptyList()) }
+
+            emitAll(
+                kotlinx.coroutines.flow.combine(uidFlow, emailFlow) { byUid, byEmail ->
+                    val currentNow = System.currentTimeMillis()
+                    (byUid + byEmail)
+                        .distinctBy { it.ownerUid }
+                        .filter { it.ownerUid != uid && it.expiresAtMs > currentNow }
+                }.logFirestoreErrors(uid, OperationType.LIST, path)
+            )
+        } else {
+            emitAll(
+                db.collection("location_shares")
+                    .whereEqualTo("active", true)
+                    .whereArrayContains("sharedWithUids", uid)
+                    .whereGreaterThan("expiresAtMs", nowMs)
+                    .limit(20)
+                    .snapshots()
+                    .map { snap ->
+                        val currentNow = System.currentTimeMillis()
+                        snap.toObjects(
+                            LiveLocationShare::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).filter { it.ownerUid != uid && it.expiresAtMs > currentNow }
+                    }
+                    .logFirestoreErrors(uid, OperationType.LIST, path)
+            )
+        }
     }
 
     suspend fun startOrUpdateLiveLocationShare(
@@ -1480,7 +1571,8 @@ class SafeHerCloudRepository(
         locationLabel: String,
         sharedWithEmails: List<String>,
         expiresAtMs: Long,
-        active: Boolean = true
+        active: Boolean = true,
+        sharedWithUids: List<String> = emptyList()
     ): Result<Unit> {
         var path = "location_shares"
         return try {
@@ -1494,10 +1586,16 @@ class SafeHerCloudRepository(
                 .filter { it.isNotBlank() && it.contains("@") && it.length <= 120 }
                 .distinct()
                 .take(10)
+            val cleanUids = sharedWithUids
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != uid && it.length <= 128 }
+                .distinct()
+                .take(10)
             rejectMarkupOrUnsafeStrings(mapOf("ownerName" to cleanName, "locationLabel" to cleanLabel), "live_share")
             val safeLat = if (latitude.isNaN() || latitude.isInfinite()) 0.0 else latitude.coerceIn(-90.0, 90.0)
             val safeLng = if (longitude.isNaN() || longitude.isInfinite()) 0.0 else longitude.coerceIn(-180.0, 180.0)
             val safeAcc = if (accuracyMeters.isNaN() || accuracyMeters.isInfinite()) -1.0 else accuracyMeters.toDouble().coerceIn(-1.0, 50000.0)
+            val safeExpiresAt = expiresAtMs.coerceAtLeast(System.currentTimeMillis() + 60_000L)
             val exists = executeGuarded { docRef.get().await().exists() }
             if (exists) {
                 executeGuarded {
@@ -1509,8 +1607,9 @@ class SafeHerCloudRepository(
                             "accuracyMeters" to safeAcc,
                             "locationLabel" to cleanLabel,
                             "sharedWithEmails" to cleanEmails,
+                            "sharedWithUids" to cleanUids,
                             "active" to active,
-                            "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                            "expiresAtMs" to safeExpiresAt,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
@@ -1526,8 +1625,9 @@ class SafeHerCloudRepository(
                             "accuracyMeters" to safeAcc,
                             "locationLabel" to cleanLabel,
                             "sharedWithEmails" to cleanEmails,
+                            "sharedWithUids" to cleanUids,
                             "active" to active,
-                            "expiresAtMs" to expiresAtMs.coerceAtLeast(0L),
+                            "expiresAtMs" to safeExpiresAt,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -1706,7 +1806,7 @@ class SafeHerCloudRepository(
             val cleanTitle = SecurityInputValidator.stripHtmlTags(title).trim().ifBlank { "SafeHer Alert" }.take(120)
             val cleanBody = SecurityInputValidator.stripHtmlTags(body).trim().ifBlank { "Safety event logged." }.take(500)
             val safeCat = when (category.uppercase()) {
-                "SOS", "LOCATION_SHARE", "COMMUNITY", "SYSTEM", "SAFETY" -> category.uppercase()
+                "SOS", "LOCATION_SHARE", "ASSISTANCE_REQUEST", "COMMUNITY", "SYSTEM", "SAFETY" -> category.uppercase()
                 else -> "SAFETY"
             }
             val docRef = db.collection("users").document(uid).collection("notifications").document()
@@ -1717,6 +1817,7 @@ class SafeHerCloudRepository(
                         "title" to cleanTitle,
                         "body" to cleanBody,
                         "category" to safeCat,
+                        "status" to "CREATED",
                         "read" to false,
                         "createdAt" to FieldValue.serverTimestamp()
                     )
@@ -1727,6 +1828,102 @@ class SafeHerCloudRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acknowledgeNotification(notificationId: String): Result<Unit> {
+        val safeId = safeFirestoreDocId(notificationId)
+            ?: return Result.failure(IllegalArgumentException("Invalid notification ID"))
+        var path = "users/notifications/$safeId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("notifications").document(safeId)
+            path = docRef.path
+            executeGuarded {
+                docRef.update(
+                    mapOf(
+                        "read" to true,
+                        "status" to "ACKNOWLEDGED",
+                        "acknowledgedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 13. FCM PUSH NOTIFICATION TOKEN LIFECYCLE ---
+    suspend fun registerFcmToken(
+        token: String,
+        deviceId: String,
+        platform: String = "ANDROID"
+    ): Result<Unit> {
+        val safeDeviceId = safeFirestoreDocId(deviceId)
+            ?: return Result.failure(IllegalArgumentException("Invalid device ID"))
+        val cleanToken = token.trim().take(400)
+        if (cleanToken.length < 20) {
+            return Result.failure(IllegalArgumentException("Invalid FCM token"))
+        }
+        var path = "users/fcm_tokens/$safeDeviceId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("fcm_tokens").document(safeDeviceId)
+            path = docRef.path
+            val safePlatform = if (platform.equals("IOS", ignoreCase = true)) "IOS" else "ANDROID"
+            val exists = executeGuarded { docRef.get().await().exists() }
+            executeGuarded {
+                if (exists) {
+                    docRef.update(
+                        mapOf(
+                            "token" to cleanToken,
+                            "platform" to safePlatform,
+                            "deviceId" to safeDeviceId,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    docRef.set(
+                        mapOf(
+                            "token" to cleanToken,
+                            "platform" to safePlatform,
+                            "deviceId" to safeDeviceId,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeFcmToken(deviceId: String): Result<Unit> {
+        val safeDeviceId = safeFirestoreDocId(deviceId) ?: return Result.success(Unit)
+        var path = "users/fcm_tokens/$safeDeviceId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("fcm_tokens").document(safeDeviceId)
+            path = docRef.path
+            val exists = executeGuarded { docRef.get().await().exists() }
+            if (exists) {
+                executeGuarded { docRef.delete().await() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

@@ -48,6 +48,7 @@ import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.BrandPrimaryDark
 import com.example.ui.theme.BrandSuccess
 import com.example.ui.theme.BrandWarning
+import com.safeher.shared.tracking.SharedOfflineMapMath
 
 @Composable
 fun SafetyScoreScreen(
@@ -72,10 +73,23 @@ fun SafetyScoreScreen(
         else -> "Elevated Caution"
     }
 
-    val openReports = communityReports.count { it.status == "OPEN" }
-    val lightingFactor = (92 - openReports * 4).coerceIn(45, 98)
-    val coverageFactor = if (hardwareStatus.online) 90 else 62
-    val readinessFactor = if (hardwareStatus.locationAvailable) 94 else 55
+    val openNearbyReports = communityReports.count { report ->
+        report.status == "OPEN" && (
+            if (hardwareStatus.locationAvailable && report.hasRealCoordinates) {
+                SharedOfflineMapMath.haversineMeters(
+                    hardwareStatus.latitude,
+                    hardwareStatus.longitude,
+                    report.latitude,
+                    report.longitude
+                ) <= 5_000.0
+            } else {
+                !hardwareStatus.locationAvailable
+            }
+        )
+    }
+    val reportProximityFactor = (100 - openNearbyReports * 8).coerceIn(30, 100)
+    val coverageFactor = if (hardwareStatus.online) 100 else 50
+    val readinessFactor = if (hardwareStatus.locationAvailable) 100 else 40
 
     LazyColumn(
         modifier = Modifier
@@ -221,9 +235,21 @@ fun SafetyScoreScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    ScoreFactorRow("Corridor Lighting & Reports", lightingFactor, "$openReports open community report(s)")
-                    ScoreFactorRow("Connectivity & Relay Coverage", coverageFactor, if (hardwareStatus.online) "Cloud + BLE ready" else "Offline BLE fallback")
-                    ScoreFactorRow("Device Location Readiness", readinessFactor, if (hardwareStatus.locationAvailable) "GPS lock active" else "Grant location access")
+                    ScoreFactorRow(
+                        label = if (hardwareStatus.locationAvailable) "Nearby Open Reports (within 5 km)" else "Open Community Reports",
+                        value = reportProximityFactor,
+                        caption = "$openNearbyReports open report(s) (community-submitted, unverified)"
+                    )
+                    ScoreFactorRow(
+                        label = "Connectivity & Relay Coverage",
+                        value = coverageFactor,
+                        caption = if (hardwareStatus.online) "Internet connected + BLE ready" else "Offline mode (BLE/SMS fallback)"
+                    )
+                    ScoreFactorRow(
+                        label = "Device GPS Readiness",
+                        value = readinessFactor,
+                        caption = if (hardwareStatus.locationAvailable) "Live GPS coordinates available" else "Location unavailable — grant GPS access"
+                    )
                 }
             }
         }

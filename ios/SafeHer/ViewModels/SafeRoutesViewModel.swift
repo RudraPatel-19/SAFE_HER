@@ -1,6 +1,14 @@
 import CoreLocation
+import FirebaseFirestore
 import Foundation
 import MapKit
+
+enum HeatmapSourceType: String, Equatable {
+    case communityUnverified = "COMMUNITY_UNVERIFIED"
+    case communityReviewed = "COMMUNITY_REVIEWED"
+    case activeEmergency = "ACTIVE_EMERGENCY"
+    case safeHaven = "SAFE_HAVEN"
+}
 
 struct CrimeHeatPointRecord: Identifiable {
     let id: String
@@ -8,6 +16,7 @@ struct CrimeHeatPointRecord: Identifiable {
     let weight: Double
     let severity: String
     let category: String
+    let sourceType: HeatmapSourceType
     let radiusMeters: CLLocationDistance
 }
 
@@ -28,6 +37,7 @@ final class SafeRoutesViewModel: ObservableObject {
     @Published private(set) var communityReports: [CommunityReportRecord] = []
     @Published var selectedPlaceFilter: String = "Police Station"
     @Published var showHeatmap: Bool = true
+    @Published var heatmapCategoryFilter: String = "ALL"
 
     @Published private(set) var isSearchingRoute: Bool = false
     @Published private(set) var isSearchingPlaces: Bool = false
@@ -38,6 +48,7 @@ final class SafeRoutesViewModel: ObservableObject {
     private let locationService: LocationService
     private let authRepository: AuthRepository
     private let firestoreRepository: FirestoreRepository
+    private var reportsListener: ListenerRegistration?
 
     init(
         mapRoutingService: MapRoutingService,
@@ -51,21 +62,42 @@ final class SafeRoutesViewModel: ObservableObject {
         self.firestoreRepository = firestoreRepository
     }
 
+    deinit {
+        reportsListener?.remove()
+    }
+
+    func startObservingCommunityReports() {
+        guard reportsListener == nil else { return }
+        reportsListener = firestoreRepository.observeCommunityReports(limit: 40) { [weak self] reports in
+            Task { @MainActor in
+                self?.communityReports = reports
+            }
+        }
+    }
+
     var selectedRoute: RouteOption? {
         routes.first { $0.id == selectedRouteId } ?? routes.first
     }
 
-    /// Real Firestore-backed Crime & Safety Density Heatmap points.
+    /// Real Firestore-backed Safety Heatmap points distinguishing unverified vs reviewed vs safe haven.
     /// Zero fake/static hotspots — returns empty array when 0 real geo-tagged reports exist.
     var crimeHeatmapPoints: [CrimeHeatPointRecord] {
         communityReports.compactMap { report in
             guard report.hasRealCoordinates,
                   report.status != .resolved,
-                  report.category != .safeHaven,
                   !(report.latitude == 0.0 && report.longitude == 0.0) else {
                 return nil
             }
+            if heatmapCategoryFilter != "ALL" && report.category.rawValue != heatmapCategoryFilter {
+                return nil
+            }
+            let sourceType: HeatmapSourceType = {
+                if report.category == .safeHaven { return .safeHaven }
+                if report.status == .reviewed { return .communityReviewed }
+                return .communityUnverified
+            }()
             let baseWeight: Double = {
+                if report.category == .safeHaven { return 0.30 }
                 switch report.severity {
                 case .high: return 0.90
                 case .medium: return 0.62
@@ -75,6 +107,7 @@ final class SafeRoutesViewModel: ObservableObject {
             let catBoost: Double = (report.category == .harassment || report.category == .unsafeLocation) ? 0.08 : 0.0
             let weight = min(1.0, baseWeight + catBoost)
             let radius: CLLocationDistance = {
+                if report.category == .safeHaven { return 220 }
                 switch report.severity {
                 case .high: return 380
                 case .medium: return 260
@@ -87,6 +120,7 @@ final class SafeRoutesViewModel: ObservableObject {
                 weight: weight,
                 severity: report.severity.rawValue,
                 category: report.category.rawValue,
+                sourceType: sourceType,
                 radiusMeters: radius
             )
         }
@@ -147,7 +181,7 @@ final class SafeRoutesViewModel: ObservableObject {
             authorUid: session.uid,
             visibility: "COMMUNITY",
             anonymous: anonymous,
-            reporterLabel: anonymous ? "Anonymous" : (session.email ?? "SafeHer Member"),
+            reporterLabel: anonymous ? "Anonymous" : (session.displayName.isEmpty ? "SafeHer Member" : session.displayName),
             category: category,
             severity: severity,
             locationLabel: locationLabel,

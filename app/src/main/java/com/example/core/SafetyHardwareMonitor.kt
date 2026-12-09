@@ -34,6 +34,9 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
+import com.safeher.shared.domain.LocationFixState
+import kotlinx.coroutines.withTimeoutOrNull
+
 private const val HW_TAG = "SafetyHardware"
 
 data class HardwareStatus(
@@ -45,6 +48,7 @@ data class HardwareStatus(
     val locationLabel: String = "Location unavailable",
     val reverseGeocodedAddress: String = "",
     val gpsSource: String = "UNAVAILABLE",
+    val locationFixState: LocationFixState = LocationFixState.UNAVAILABLE,
     val locationAccuracyMeters: Float = -1f,
     val locationAvailable: Boolean = false,
     val permissionGranted: Boolean = false,
@@ -240,6 +244,7 @@ class SafetyHardwareMonitor(private val context: Context) {
             _status.value = _status.value.copy(
                 locationAvailable = false,
                 gpsSource = "PERMISSION_DENIED",
+                locationFixState = LocationFixState.PERMISSION_DENIED,
                 locationLabel = "Location permission required"
             )
             return
@@ -248,6 +253,7 @@ class SafetyHardwareMonitor(private val context: Context) {
             _status.value = _status.value.copy(
                 gpsEnabled = false,
                 gpsSource = "GPS_DISABLED",
+                locationFixState = LocationFixState.GPS_DISABLED,
                 locationLabel = if (_status.value.locationAvailable) {
                     _status.value.locationLabel
                 } else {
@@ -280,6 +286,7 @@ class SafetyHardwareMonitor(private val context: Context) {
                         longitude = loc.longitude,
                         locationLabel = existingAddr.ifBlank { coordLabel },
                         gpsSource = "GPS",
+                        locationFixState = LocationFixState.CURRENT,
                         locationAccuracyMeters = accuracy,
                         locationAvailable = true,
                         permissionGranted = true,
@@ -319,28 +326,39 @@ class SafetyHardwareMonitor(private val context: Context) {
             gpsEnabled = gpsOn
         )
 
+        var timedOut = false
         if (permitted) {
             try {
                 val fused = LocationServices.getFusedLocationProviderClient(context)
-                val loc = fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).await()
-                    ?: fused.lastLocation.await()
-                if (loc != null &&
-                    LocationValidator.isValidCoordinate(loc.latitude, loc.longitude) &&
-                    !(loc.latitude == 0.0 && loc.longitude == 0.0)
+                val currentLoc = withTimeoutOrNull(8_000L) {
+                    fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).await()
+                }
+                if (currentLoc == null && gpsOn) {
+                    timedOut = true
+                }
+                val lastLoc = currentLoc ?: withTimeoutOrNull(2_000L) {
+                    fused.lastLocation.await()
+                } ?: fallbackLocationManagerLastKnown()
+
+                if (lastLoc != null &&
+                    LocationValidator.isValidCoordinate(lastLoc.latitude, lastLoc.longitude) &&
+                    !(lastLoc.latitude == 0.0 && lastLoc.longitude == 0.0)
                 ) {
-                    val accuracy = if (loc.hasAccuracy() && loc.accuracy >= 0f) loc.accuracy else -1f
-                    val coordLabel = "GPS ${String.format(Locale.US, "%.5f", loc.latitude)}, ${String.format(Locale.US, "%.5f", loc.longitude)}"
+                    val isFreshFix = currentLoc != null
+                    val accuracy = if (lastLoc.hasAccuracy() && lastLoc.accuracy >= 0f) lastLoc.accuracy else -1f
+                    val coordLabel = "GPS ${String.format(Locale.US, "%.5f", lastLoc.latitude)}, ${String.format(Locale.US, "%.5f", lastLoc.longitude)}"
                     val currentLabel = _status.value.reverseGeocodedAddress.ifBlank { coordLabel }
                     _status.value = _status.value.copy(
-                        latitude = loc.latitude,
-                        longitude = loc.longitude,
+                        latitude = lastLoc.latitude,
+                        longitude = lastLoc.longitude,
                         locationLabel = currentLabel,
-                        gpsSource = "GPS",
+                        gpsSource = if (isFreshFix) "GPS" else "LAST_KNOWN",
+                        locationFixState = if (isFreshFix) LocationFixState.CURRENT else LocationFixState.LAST_KNOWN,
                         locationAccuracyMeters = accuracy,
                         locationAvailable = true,
                         permissionGranted = true,
                         gpsEnabled = gpsOn,
-                        lastLocationUpdatedAtMs = System.currentTimeMillis()
+                        lastLocationUpdatedAtMs = if (isFreshFix) System.currentTimeMillis() else lastLoc.time.takeIf { it > 0L } ?: System.currentTimeMillis()
                     )
                     return
                 }
@@ -360,27 +378,45 @@ class SafetyHardwareMonitor(private val context: Context) {
                 longitude = fallbackLng!!,
                 locationLabel = fallbackLabel?.takeIf { it.isNotBlank() } ?: "Last Known GPS",
                 gpsSource = if (gpsOn) "LAST_KNOWN" else "GPS_DISABLED",
+                locationFixState = if (gpsOn) LocationFixState.LAST_KNOWN else LocationFixState.GPS_DISABLED,
                 locationAccuracyMeters = -1f,
                 locationAvailable = true
             )
         } else {
+            val state = when {
+                !permitted -> LocationFixState.PERMISSION_DENIED
+                !gpsOn -> LocationFixState.GPS_DISABLED
+                timedOut -> LocationFixState.TIMEOUT
+                else -> LocationFixState.UNAVAILABLE
+            }
             _status.value = _status.value.copy(
                 latitude = 0.0,
                 longitude = 0.0,
-                locationLabel = when {
-                    !permitted -> "Location permission required"
-                    !gpsOn -> "GPS disabled — enable device location"
-                    else -> "Acquiring GPS fix..."
+                locationLabel = when (state) {
+                    LocationFixState.PERMISSION_DENIED -> "Location permission required"
+                    LocationFixState.GPS_DISABLED -> "GPS disabled — enable device location"
+                    LocationFixState.TIMEOUT -> "GPS fix timed out — retry outdoors"
+                    else -> "Location unavailable — waiting for GPS fix"
                 },
-                gpsSource = when {
-                    !permitted -> "PERMISSION_DENIED"
-                    !gpsOn -> "GPS_DISABLED"
-                    else -> "UNAVAILABLE"
-                },
+                gpsSource = state.name,
+                locationFixState = state,
                 locationAccuracyMeters = -1f,
                 locationAvailable = false
             )
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun fallbackLocationManagerLastKnown(): android.location.Location? {
+        val lm = locationManager ?: return null
+        return runCatching {
+            listOf(
+                android.location.LocationManager.GPS_PROVIDER,
+                android.location.LocationManager.NETWORK_PROVIDER
+            ).mapNotNull { provider ->
+                if (lm.isProviderEnabled(provider)) lm.getLastKnownLocation(provider) else null
+            }.maxByOrNull { it.time }
+        }.getOrNull()
     }
 
     fun startAudioRecording(): Boolean {

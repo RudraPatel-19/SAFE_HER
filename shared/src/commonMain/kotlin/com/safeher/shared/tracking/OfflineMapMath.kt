@@ -196,6 +196,55 @@ object SharedOfflineMapMath {
         val lngCode = ((lng * 100).toInt()).toString().replace("-", "m")
         return "${clean}_${latCode}_${lngCode}"
     }
+
+    /**
+     * Real Haversine great-circle distance in meters between two WGS84 coordinates.
+     */
+    fun haversineMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        val earthRadiusMeters = 6_371_000.0
+        val dLat = degreesToRadians(lat2 - lat1)
+        val dLng = degreesToRadians(lng2 - lng1)
+        val a = kotlin.math.sin(dLat / 2.0) * kotlin.math.sin(dLat / 2.0) +
+            cos(degreesToRadians(lat1)) * cos(degreesToRadians(lat2)) *
+            kotlin.math.sin(dLng / 2.0) * kotlin.math.sin(dLng / 2.0)
+        val c = 2.0 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(max(0.0, 1.0 - a)))
+        return earthRadiusMeters * c
+    }
+
+    /**
+     * Computes minimum distance (in meters) from a GPS point to a polyline of (lat, lng) pairs,
+     * plus approximate route progress fraction (0.0..1.0) along the polyline.
+     */
+    fun routeProgressAndDeviation(
+        currentLat: Double,
+        currentLng: Double,
+        polyline: List<Pair<Double, Double>>
+    ): Pair<Double, Double> {
+        if (polyline.isEmpty()) return 0.0 to 0.0
+        if (polyline.size == 1) {
+            return 0.0 to haversineMeters(currentLat, currentLng, polyline[0].first, polyline[0].second)
+        }
+        var totalMeters = 0.0
+        val cumulative = DoubleArray(polyline.size)
+        for (i in 1 until polyline.size) {
+            totalMeters += haversineMeters(
+                polyline[i - 1].first, polyline[i - 1].second,
+                polyline[i].first, polyline[i].second
+            )
+            cumulative[i] = totalMeters
+        }
+        var minDist = Double.POSITIVE_INFINITY
+        var closestIndex = 0
+        for (i in polyline.indices) {
+            val d = haversineMeters(currentLat, currentLng, polyline[i].first, polyline[i].second)
+            if (d < minDist) {
+                minDist = d
+                closestIndex = i
+            }
+        }
+        val progress = if (totalMeters > 1.0) (cumulative[closestIndex] / totalMeters).coerceIn(0.0, 1.0) else 0.0
+        return progress to minDist
+    }
 }
 
 object SharedOfflineMapCatalog {

@@ -38,6 +38,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_EMIT_LOC_STRINGS: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: SafeHer/Resources/SafeHer.entitlements
     dependencies:
       - package: Firebase
         product: FirebaseAuth
@@ -45,6 +46,10 @@ targets:
         product: FirebaseFirestore
       - package: Firebase
         product: FirebaseAppCheck
+      - package: Firebase
+        product: FirebaseMessaging
+      - package: Firebase
+        product: FirebaseStorage
 
   SafeHerTests:
     type: bundle.unit-test

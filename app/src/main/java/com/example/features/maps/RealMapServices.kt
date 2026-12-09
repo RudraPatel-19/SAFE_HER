@@ -10,15 +10,21 @@ import android.util.LruCache
 import com.example.core.LocationValidator
 import com.example.data.cloud.CommunityReport
 import com.example.data.cloud.EmergencyEventRecord
+import com.safeher.shared.domain.HeatmapSourceType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -61,6 +67,16 @@ data class RealSearchResult(
     val category: String = ""
 )
 
+data class MapProviderConfig(
+    val nominatimBaseUrl: String = "https://nominatim.openstreetmap.org",
+    val overpassEndpoints: List<String> = listOf(
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter"
+    ),
+    val osrmFootBaseUrl: String = "https://routing.openstreetmap.de/routed-foot/route/v1/foot",
+    val osrmFallbackDrivingBaseUrl: String = "https://router.project-osrm.org/route/v1/driving"
+)
+
 data class CrimeHeatPoint(
     val id: String,
     val latitude: Double,
@@ -69,7 +85,8 @@ data class CrimeHeatPoint(
     val category: String,
     val severity: String,
     val isSafeHaven: Boolean,
-    val label: String
+    val label: String,
+    val sourceType: HeatmapSourceType = HeatmapSourceType.COMMUNITY_UNVERIFIED
 )
 
 data class RealRouteResult(
@@ -83,7 +100,9 @@ data class RealRouteResult(
     val heatmapWarnings: Int,
     val nearbySafePlacesCount: Int,
     val safetyScore: Int,
-    val explanation: String
+    val explanation: String,
+    val travelMode: String = "Walking",
+    val routeProvider: String = "OSRM Foot Routing"
 )
 
 /**
@@ -154,6 +173,11 @@ object RealMapEngine {
                 else -> 0.32f
             }
             val weight = if (isSafe) 0.55f else min(1.0f, severityBase + categoryBoost)
+            val sourceType = when {
+                isSafe -> HeatmapSourceType.SAFE_HAVEN
+                report.status.equals("REVIEWED", ignoreCase = true) -> HeatmapSourceType.COMMUNITY_REVIEWED
+                else -> HeatmapSourceType.COMMUNITY_UNVERIFIED
+            }
             points += CrimeHeatPoint(
                 id = "report_${report.id}",
                 latitude = report.latitude,
@@ -162,7 +186,8 @@ object RealMapEngine {
                 category = report.category,
                 severity = report.severity,
                 isSafeHaven = isSafe,
-                label = report.locationLabel.ifBlank { report.category.replace("_", " ") }
+                label = report.locationLabel.ifBlank { report.category.replace("_", " ") },
+                sourceType = sourceType
             )
         }
 
@@ -180,7 +205,8 @@ object RealMapEngine {
                     category = "ACTIVE_SOS",
                     severity = "HIGH",
                     isSafeHaven = false,
-                    label = loc.label.ifBlank { "Active SOS Alert" }
+                    label = loc.label.ifBlank { "Active SOS Alert" },
+                    sourceType = HeatmapSourceType.ACTIVE_EMERGENCY
                 )
             }
         }
@@ -429,10 +455,13 @@ object RealMapEngine {
             if (lat.isNaN() || lng.isNaN() || !isUsableRealCoordinate(lat, lng)) continue
 
             val amenity = tags.str("amenity").lowercase(Locale.US)
+            val healthcare = tags.str("healthcare").lowercase(Locale.US)
+            val emergency = tags.str("emergency").lowercase(Locale.US)
             val railway = tags.str("railway").lowercase(Locale.US)
             val type = when {
                 amenity == "police" -> "POLICE"
-                amenity == "hospital" || amenity == "clinic" -> "HOSPITAL"
+                amenity == "hospital" -> "HOSPITAL"
+                amenity == "clinic" || healthcare == "clinic" || emergency == "yes" -> "EMERGENCY_MEDICAL"
                 amenity == "pharmacy" -> "PHARMACY"
                 amenity == "fire_station" -> "FIRE_STATION"
                 amenity == "bus_station" || railway == "station" || railway == "subway_entrance" -> "TRANSIT"
@@ -441,7 +470,8 @@ object RealMapEngine {
 
             val fallbackName = when (type) {
                 "POLICE" -> "Police Station"
-                "HOSPITAL" -> "Hospital / Medical Center"
+                "HOSPITAL" -> "Hospital"
+                "EMERGENCY_MEDICAL" -> "Medical Clinic / Emergency Care"
                 "PHARMACY" -> "Pharmacy"
                 "FIRE_STATION" -> "Fire Station"
                 else -> "Transit Station"
@@ -450,16 +480,10 @@ object RealMapEngine {
             val dedupeKey = "${type}_${name.lowercase(Locale.US)}_${(lat * 1000).roundToInt()}_${(lng * 1000).roundToInt()}"
             if (!seenKeys.add(dedupeKey)) continue
 
-            val defaultEmergencyPhone = when (type) {
-                "POLICE" -> "112"
-                "HOSPITAL", "PHARMACY" -> "108"
-                "FIRE_STATION" -> "101"
-                else -> "112"
-            }
+            // Never invent region-specific fallback phone numbers when OpenStreetMap omits a phone tag.
             val phone = tags.str("phone")
                 .ifBlank { tags.str("contact:phone") }
                 .ifBlank { tags.str("emergency:phone") }
-                .ifBlank { defaultEmergencyPhone }
                 .trim()
 
             val addressParts = listOfNotNull(
@@ -613,13 +637,59 @@ object RealMapEngine {
     }
 }
 
-class RealMapDataService(private val context: Context) {
+private data class TimedCacheEntry<T>(
+    val value: T,
+    val expiresAtMs: Long
+)
+
+class RealMapDataService(
+    private val context: Context,
+    private val config: MapProviderConfig = MapProviderConfig()
+) {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(18, TimeUnit.SECONDS)
         .build()
+
+    // Strict Nominatim usage-policy rate limiter: <= 1 request per 1.1 seconds
+    private val nominatimMutex = Mutex()
+    private val lastNominatimCallMs = AtomicLong(0L)
+
+    // Bounded in-memory TTL caches to avoid repeated identical API calls
+    private val searchCache = ConcurrentHashMap<String, TimedCacheEntry<List<RealSearchResult>>>()
+    private val reverseGeocodeCache = ConcurrentHashMap<String, TimedCacheEntry<String>>()
+    private val nearbyPlacesCache = ConcurrentHashMap<String, TimedCacheEntry<List<RealPlaceItem>>>()
+    private val routeCache = ConcurrentHashMap<String, TimedCacheEntry<List<RealRouteResult>>>()
+
+    private suspend fun <T> executeWithRetry(
+        maxAttempts: Int = 2,
+        initialBackoffMs: Long = 450L,
+        block: suspend () -> T?
+    ): T? {
+        var backoff = initialBackoffMs
+        for (attempt in 1..maxAttempts) {
+            val result = runCatching { block() }.getOrNull()
+            if (result != null) return result
+            if (attempt < maxAttempts) {
+                delay(backoff)
+                backoff *= 2
+            }
+        }
+        return null
+    }
+
+    private suspend fun throttleNominatim() {
+        nominatimMutex.withLock {
+            val now = System.currentTimeMillis()
+            val elapsed = now - lastNominatimCallMs.get()
+            if (elapsed in 0..1099L) {
+                delay(1100L - elapsed)
+            }
+            lastNominatimCallMs.set(System.currentTimeMillis())
+        }
+    }
 
     suspend fun searchPlaces(
         query: String,
@@ -629,7 +699,14 @@ class RealMapDataService(private val context: Context) {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext Result.success(emptyList())
 
-        try {
+        val cacheKey = "${trimmed.lowercase(Locale.US)}|${biasLat?.let { (it * 10).roundToInt() }}|${biasLng?.let { (it * 10).roundToInt() }}"
+        val now = System.currentTimeMillis()
+        searchCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
+            return@withContext Result.success(it.value)
+        }
+
+        val nominatimParsed = executeWithRetry(maxAttempts = 2) {
+            throttleNominatim()
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
             val viewboxParam = if (biasLat != null && biasLng != null && RealMapEngine.isUsableRealCoordinate(biasLat, biasLng)) {
                 val delta = 0.25
@@ -637,7 +714,7 @@ class RealMapDataService(private val context: Context) {
             } else {
                 ""
             }
-            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&addressdetails=1&q=$encoded$viewboxParam"
+            val url = "${config.nominatimBaseUrl}/search?format=jsonv2&limit=8&addressdetails=1&q=$encoded$viewboxParam"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", SAFEHER_USER_AGENT)
@@ -646,19 +723,22 @@ class RealMapDataService(private val context: Context) {
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
-                    val parsed = RealMapEngine.parseNominatimSearchJson(body)
-                    if (parsed.isNotEmpty()) {
-                        return@withContext Result.success(parsed)
-                    }
+                    RealMapEngine.parseNominatimSearchJson(body).takeIf { it.isNotEmpty() }
+                } else {
+                    Log.w(MAP_SVC_TAG, "Nominatim search HTTP ${resp.code}")
+                    null
                 }
             }
-        } catch (e: Exception) {
-            Log.w(MAP_SVC_TAG, "Nominatim search failed; attempting Android Geocoder fallback", e)
+        }
+        if (!nominatimParsed.isNullOrEmpty()) {
+            searchCache[cacheKey] = TimedCacheEntry(nominatimParsed, now + 10 * 60_000L)
+            return@withContext Result.success(nominatimParsed)
         }
 
         // Android platform Geocoder fallback
         val geocoderResults = geocodeWithPlatform(trimmed)
         if (geocoderResults.isNotEmpty()) {
+            searchCache[cacheKey] = TimedCacheEntry(geocoderResults, now + 10 * 60_000L)
             Result.success(geocoderResults)
         } else {
             Result.failure(IllegalStateException("No matching places found. Check your internet connection or try a broader search."))
@@ -668,15 +748,25 @@ class RealMapDataService(private val context: Context) {
     suspend fun reverseGeocode(lat: Double, lng: Double): String? = withContext(Dispatchers.IO) {
         if (!RealMapEngine.isUsableRealCoordinate(lat, lng)) return@withContext null
 
+        val key = "${(lat * 1000).roundToInt()}_${(lng * 1000).roundToInt()}"
+        val now = System.currentTimeMillis()
+        reverseGeocodeCache[key]?.takeIf { it.expiresAtMs > now }?.let {
+            return@withContext it.value
+        }
+
         // 1. Try Android platform Geocoder first
         val platformAddress = reverseGeocodeWithPlatform(lat, lng)
-        if (!platformAddress.isNullOrBlank()) return@withContext platformAddress
+        if (!platformAddress.isNullOrBlank()) {
+            reverseGeocodeCache[key] = TimedCacheEntry(platformAddress, now + 5 * 60_000L)
+            return@withContext platformAddress
+        }
 
-        // 2. Fallback to OpenStreetMap Nominatim reverse geocoding
-        return@withContext try {
+        // 2. Fallback to OpenStreetMap Nominatim reverse geocoding (rate-limited)
+        val nomAddress = executeWithRetry(maxAttempts = 2) {
+            throttleNominatim()
             val url = String.format(
                 Locale.US,
-                "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=16",
+                "${config.nominatimBaseUrl}/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=16",
                 lat,
                 lng
             )
@@ -693,10 +783,11 @@ class RealMapDataService(private val context: Context) {
                     null
                 }
             }
-        } catch (e: Exception) {
-            Log.w(MAP_SVC_TAG, "Reverse geocode failed", e)
-            null
         }
+        if (!nomAddress.isNullOrBlank()) {
+            reverseGeocodeCache[key] = TimedCacheEntry(nomAddress, now + 5 * 60_000L)
+        }
+        nomAddress
     }
 
     suspend fun fetchNearbyEmergencyPlaces(
@@ -708,38 +799,51 @@ class RealMapDataService(private val context: Context) {
             return@withContext Result.failure(IllegalArgumentException("Real GPS coordinates required to search nearby places."))
         }
 
+        val cacheKey = "${(lat * 500).roundToInt()}_${(lng * 500).roundToInt()}_$radiusMeters"
+        val now = System.currentTimeMillis()
+        nearbyPlacesCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
+            return@withContext Result.success(it.value)
+        }
+
         val query = buildString {
             append("[out:json][timeout:12];(")
             append("nwr[\"amenity\"~\"^(police|hospital|clinic|pharmacy|fire_station|bus_station)$\"](around:$radiusMeters,$lat,$lng);")
+            append("nwr[\"healthcare\"=\"clinic\"](around:$radiusMeters,$lat,$lng);")
             append("nwr[\"railway\"~\"^(station|subway_entrance)$\"](around:$radiusMeters,$lat,$lng);")
-            append(");out center 50;")
+            append(");out center 60;")
         }
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
-        val endpoints = listOf(
-            "https://overpass-api.de/api/interpreter?data=$encodedQuery",
-            "https://overpass.kumi.systems/api/interpreter?data=$encodedQuery"
-        )
 
         var lastError: Throwable? = null
-        for (url in endpoints) {
-            try {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", SAFEHER_USER_AGENT)
-                    .header("Accept", "application/json")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        val places = RealMapEngine.parseOverpassPlacesJson(body, lat, lng)
-                        return@withContext Result.success(places)
-                    } else {
-                        lastError = IllegalStateException("Overpass HTTP ${resp.code}")
+        for (base in config.overpassEndpoints) {
+            val url = "$base?data=$encodedQuery"
+            for (attempt in 1..2) {
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", SAFEHER_USER_AGENT)
+                        .header("Accept", "application/json")
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body?.string().orEmpty()
+                            val places = RealMapEngine.parseOverpassPlacesJson(body, lat, lng)
+                            nearbyPlacesCache[cacheKey] = TimedCacheEntry(places, now + 5 * 60_000L)
+                            return@withContext Result.success(places)
+                        } else {
+                            lastError = IllegalStateException("Overpass HTTP ${resp.code}")
+                            if (resp.code == 429 || resp.code >= 500) {
+                                delay(400L * attempt)
+                            } else {
+                                break
+                            }
+                        }
                     }
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(MAP_SVC_TAG, "Overpass endpoint failed (attempt $attempt): ${e.message}")
+                    if (attempt < 2) delay(400L)
                 }
-            } catch (e: Exception) {
-                lastError = e
-                Log.w(MAP_SVC_TAG, "Overpass endpoint failed: ${e.message}")
             }
         }
         Result.failure(lastError ?: IllegalStateException("Unable to load nearby emergency places."))
@@ -762,39 +866,58 @@ class RealMapDataService(private val context: Context) {
         }
 
         val heatPoints = RealMapEngine.computeCrimeHeatmapPoints(reports, activeEvents)
-        val url = String.format(
-            Locale.US,
-            "https://router.project-osrm.org/route/v1/foot/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=true",
-            originLng, originLat, destLng, destLat
+        val cacheKey = "${(originLat * 1000).roundToInt()}_${(originLng * 1000).roundToInt()}_${(destLat * 1000).roundToInt()}_${(destLng * 1000).roundToInt()}_${heatPoints.size}"
+        val now = System.currentTimeMillis()
+        routeCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
+            return@withContext Result.success(it.value)
+        }
+
+        // Primary: dedicated OSRM Foot profile (real walking geometry & duration).
+        // Fallback: public OSRM road driving server — explicitly labelled as Driving so mode is never misrepresented.
+        val providers = listOf(
+            Triple(config.osrmFootBaseUrl, "Walking", "OSRM Foot Routing"),
+            Triple(config.osrmFallbackDrivingBaseUrl, "Driving (fallback)", "OSRM Road Routing")
         )
 
-        try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", SAFEHER_USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException("Routing service HTTP ${resp.code}"))
+        var lastError: Throwable? = null
+        for ((baseUrl, travelMode, providerLabel) in providers) {
+            val url = String.format(
+                Locale.US,
+                "%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=true",
+                baseUrl, originLng, originLat, destLng, destLat
+            )
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", SAFEHER_USER_AGENT)
+                    .header("Accept", "application/json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastError = IllegalStateException("$providerLabel HTTP ${resp.code}")
+                    } else {
+                        val body = resp.body?.string().orEmpty()
+                        val routes = RealMapEngine.parseOsrmRoutesJson(
+                            json = body,
+                            destinationName = destinationName,
+                            heatPoints = heatPoints,
+                            nearbyPlaces = nearbyPlaces
+                        ).map { it.copy(travelMode = travelMode, routeProvider = providerLabel) }
+                        if (routes.isNotEmpty()) {
+                            routeCache[cacheKey] = TimedCacheEntry(routes, now + 3 * 60_000L)
+                            return@withContext Result.success(routes)
+                        } else {
+                            lastError = IllegalStateException("No route returned between these coordinates.")
+                        }
+                    }
                 }
-                val body = resp.body?.string().orEmpty()
-                val routes = RealMapEngine.parseOsrmRoutesJson(
-                    json = body,
-                    destinationName = destinationName,
-                    heatPoints = heatPoints,
-                    nearbyPlaces = nearbyPlaces
-                )
-                if (routes.isEmpty()) {
-                    Result.failure(IllegalStateException("No walkable route returned between these coordinates."))
-                } else {
-                    Result.success(routes)
-                }
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(MAP_SVC_TAG, "$providerLabel failed: ${e.message}")
             }
-        } catch (e: Exception) {
-            Log.w(MAP_SVC_TAG, "OSRM routing failed", e)
-            Result.failure(IllegalStateException("Unable to calculate live route: ${e.message}"))
         }
+
+        Result.failure(lastError ?: IllegalStateException("Unable to calculate live route."))
     }
 
     private suspend fun geocodeWithPlatform(query: String): List<RealSearchResult> {
@@ -927,7 +1050,10 @@ class LiveMapTileRepository(private val context: Context) {
                             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                             if (bmp != null) {
                                 cachedFile.parentFile?.mkdirs()
-                                runCatching { cachedFile.writeBytes(bytes) }
+                                runCatching {
+                                    cachedFile.writeBytes(bytes)
+                                    enforceDiskCacheLimitIfNeeded()
+                                }
                                 memoryCache.put(key, bmp)
                                 return@withContext bmp
                             }
@@ -939,6 +1065,30 @@ class LiveMapTileRepository(private val context: Context) {
             }
         }
         null
+    }
+
+    private val writesSinceEviction = AtomicLong(0L)
+
+    companion object {
+        private const val MAX_DISK_CACHE_BYTES = 100L * 1024L * 1024L // 100 MB cap
+        private const val TARGET_AFTER_EVICTION_BYTES = 80L * 1024L * 1024L
+    }
+
+    private fun enforceDiskCacheLimitIfNeeded() {
+        if (writesSinceEviction.incrementAndGet() % 40L != 0L) return
+        runCatching {
+            val allFiles = diskCacheDir.walkTopDown().filter { it.isFile }.toList()
+            var totalBytes = allFiles.sumOf { it.length() }
+            if (totalBytes <= MAX_DISK_CACHE_BYTES) return
+            val oldestFirst = allFiles.sortedBy { it.lastModified() }
+            for (file in oldestFirst) {
+                if (totalBytes <= TARGET_AFTER_EVICTION_BYTES) break
+                val len = file.length()
+                if (file.delete()) {
+                    totalBytes -= len
+                }
+            }
+        }
     }
 
     private fun findOfflineTile(z: Int, x: Int, y: Int): File? {

@@ -125,13 +125,45 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
+    var currentSession: AuthSession? {
+        authRepository.currentSession
+    }
+
     func signOut() {
         errorMessage = nil
         infoMessage = nil
+        let uid = authRepository.currentSession?.uid
+        Task {
+            if let uid, !uid.isEmpty {
+                await PushMessagingService.shared.removeTokenBeforeSignOut(uid: uid)
+            }
+            do {
+                try authRepository.signOut()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func deleteAccountAndData() async -> Bool {
+        guard let session = authRepository.currentSession else {
+            errorMessage = "No signed-in account to delete."
+            return false
+        }
+        errorMessage = nil
+        infoMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+
         do {
-            try authRepository.signOut()
+            await PushMessagingService.shared.removeTokenBeforeSignOut(uid: session.uid)
+            try await firestoreRepository.deleteAccountData(uid: session.uid)
+            try await authRepository.deleteAccount()
+            infoMessage = "Account and cloud records permanently deleted."
+            return true
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
     }
 

@@ -76,6 +76,7 @@ fun SafePlacesScreen(
             "ALL" to "All Nearby",
             "POLICE" to "Police",
             "HOSPITAL" to "Hospitals",
+            "EMERGENCY_MEDICAL" to "Clinics",
             "PHARMACY" to "Pharmacies",
             "FIRE_STATION" to "Fire",
             "TRANSIT" to "Transit"
@@ -271,7 +272,7 @@ fun SafePlacesScreen(
             items(filtered, key = { it.id }) { place ->
                 val icon = when (place.type) {
                     "POLICE" -> Icons.Filled.LocalPolice
-                    "HOSPITAL" -> Icons.Filled.LocalHospital
+                    "HOSPITAL", "EMERGENCY_MEDICAL" -> Icons.Filled.LocalHospital
                     "PHARMACY" -> Icons.Filled.LocalPharmacy
                     "FIRE_STATION" -> Icons.Filled.LocalFireDepartment
                     else -> Icons.Filled.Place
@@ -349,7 +350,8 @@ fun SafePlacesScreen(
                                 Text("Safe Route")
                             }
                             OutlinedButton(
-                                onClick = { onCallNumber(place.phone) },
+                                onClick = { if (place.phone.isNotBlank()) onCallNumber(place.phone) },
+                                enabled = place.phone.isNotBlank(),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -357,11 +359,11 @@ fun SafePlacesScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Call,
-                                    contentDescription = "Call",
+                                    contentDescription = if (place.phone.isNotBlank()) "Call" else "No phone listed",
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Call")
+                                Text(if (place.phone.isNotBlank()) "Call" else "No phone")
                             }
                         }
                     }

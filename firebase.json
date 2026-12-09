@@ -2,7 +2,17 @@
   "firestore": [
     {
       "database": "ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firebase/firestore.indexes.json"
+    }
+  ],
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default"
     }
   ],
   "emulators": {

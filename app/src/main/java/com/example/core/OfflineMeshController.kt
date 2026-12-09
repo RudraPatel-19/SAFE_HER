@@ -227,18 +227,13 @@ class OfflineMeshController(
         }
     }
 
-    fun setFieldTestMode(enabled: Boolean) {
+    fun setFieldTestMode(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
+        // Production builds never inject simulated BLE relay peers.
         _state.update { current ->
-            val filteredPeers = if (enabled) current.discoveredPeers
-            else current.discoveredPeers.filterNot { it.simulated }
             current.copy(
-                fieldTestMode = enabled,
-                discoveredPeers = filteredPeers,
-                statusMessage = if (enabled) {
-                    "BLE Hardware + Field Test Simulation enabled"
-                } else {
-                    "Hardware-only BLE SafeHer Relay mode"
-                }
+                fieldTestMode = false,
+                discoveredPeers = current.discoveredPeers.filterNot { it.simulated },
+                statusMessage = "Hardware-only BLE SafeHer Relay mode"
             )
         }
     }
@@ -452,25 +447,24 @@ class OfflineMeshController(
         }
     }
 
+    /**
+     * SafeHer BLE emergency relays operate via connectionless 0xFE9A service-data broadcasts
+     * and filtered scans rather than persistent GATT pairing. Never fabricate a connected state.
+     */
     fun connectToPeer(peer: MeshPeerDevice): Boolean {
-        val alreadyConnected = _state.value.connectedPeerIds.contains(peer.id)
         _state.update { current ->
-            val nextSet = current.connectedPeerIds + peer.id
             current.copy(
-                connectedPeerIds = nextSet,
-                statusMessage = "Paired with ${nextSet.size} SafeHer peer(s)",
-                lastRelayLog = "Relay channel ready with ${peer.name} [${peer.transport}, ${peer.distanceEstimate}]."
+                lastRelayLog = "SafeHer BLE relay uses connectionless 0xFE9A beacons with ${peer.name}; no manual pairing required."
             )
         }
-        return !alreadyConnected
+        return false
     }
 
     fun disconnectFromPeer(peer: MeshPeerDevice) {
         _state.update { current ->
-            val nextSet = current.connectedPeerIds - peer.id
             current.copy(
-                connectedPeerIds = nextSet,
-                lastRelayLog = "Closed relay session with ${peer.name}."
+                connectedPeerIds = emptySet(),
+                lastRelayLog = "BLE scanner remains in connectionless relay mode (${peer.name})."
             )
         }
     }

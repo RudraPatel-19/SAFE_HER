@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -141,12 +142,12 @@ private data class IncidentCategoryOption(
 private val incidentCategories = listOf(
     IncidentCategoryOption("HARASSMENT", "Harassment", "High Risk", "HIGH", Icons.Filled.RecordVoiceOver, SosCrimson, SosCrimsonSoft, SosCrimson),
     IncidentCategoryOption("STALKING", "Stalking", "High Risk", "HIGH", Icons.Filled.PersonSearch, AmberWarn, SosCrimsonSoft, SosCrimson),
-    IncidentCategoryOption("EYE_TEASING", "Eve Teasing", "High Risk", "HIGH", Icons.Filled.Visibility, RoyalViolet, SosCrimsonSoft, SosCrimson),
+    IncidentCategoryOption("EVE_TEASING", "Eve Teasing", "High Risk", "HIGH", Icons.Filled.Visibility, RoyalViolet, SosCrimsonSoft, SosCrimson),
     IncidentCategoryOption("UNSAFE_TAXI", "Unsafe Auto", "Medium Risk", "MEDIUM", Icons.Filled.DirectionsCar, CommunityBlue, AmberWarnSoft, AmberWarn),
     IncidentCategoryOption("POOR_LIGHTING", "Poor Lighting", "Medium Risk", "MEDIUM", Icons.Filled.Lightbulb, AmberWarn, AmberWarnSoft, AmberWarn),
     IncidentCategoryOption("SUSPICIOUS_ACTIVITY", "Suspicious", "Medium Risk", "MEDIUM", Icons.Filled.ReportProblem, RoyalViolet, AmberWarnSoft, AmberWarn),
     IncidentCategoryOption("UNSAFE_LOCATION", "Unsafe Area", "High Risk", "HIGH", Icons.Filled.Warning, SosCrimson, SosCrimsonSoft, SosCrimson),
-    IncidentCategoryOption("MISSING_PERSON", "Safe Haven", "Community", "LOW", Icons.Filled.VerifiedUser, SafeEmerald, CommunityBlueSoft, CommunityBlue),
+    IncidentCategoryOption("SAFE_HAVEN", "Safe Haven", "Community", "LOW", Icons.Filled.VerifiedUser, SafeEmerald, CommunityBlueSoft, CommunityBlue),
     IncidentCategoryOption("OTHER", "Other", "Community", "LOW", Icons.Filled.MoreHoriz, SlateLavender, CommunityBlueSoft, CommunityBlue)
 )
 
@@ -183,7 +184,8 @@ fun AlertsCommunityScreen(
     onRespondAssistanceRequest: (String, String) -> Unit = { _, _ -> },
     onDeleteOwnReport: (String) -> Unit = {},
     onResolveOwnReport: (CommunityReport) -> Unit = {},
-    onRegisterVolunteerWithLocation: ((String, Long, String, Boolean, Boolean) -> Unit)? = null
+    onRegisterVolunteerWithLocation: ((String, Long, String, Boolean, Boolean) -> Unit)? = null,
+    onSubmitReportWithMedia: ((String, String, String, String, Boolean, Double, Double, Boolean, Uri?, Boolean) -> Unit)? = null
 ) {
     // 0 = Alerts, 1 = Mesh & Helpers, 2 = Reporting Hub (New Report / My Reports)
     var activeSection by remember(initialSection) { mutableIntStateOf(initialSection) }
@@ -202,17 +204,26 @@ fun AlertsCommunityScreen(
     }
     var reportDesc by remember { mutableStateOf("") }
     var reportAnonymous by remember { mutableStateOf(true) }
-    var reportPhotoSelected by remember { mutableStateOf(false) }
-    var reportVideoSelected by remember { mutableStateOf(false) }
-    var reportAudioSelected by remember { mutableStateOf(false) }
+    var selectedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
 
     val reportPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) reportPhotoSelected = true }
+    ) { uri ->
+        if (uri != null) {
+            selectedPhotoUri = uri
+            selectedVideoUri = null
+        }
+    }
 
     val reportVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) reportVideoSelected = true }
+    ) { uri ->
+        if (uri != null) {
+            selectedVideoUri = uri
+            selectedPhotoUri = null
+        }
+    }
 
     // Volunteer form state (never hardcoded to a fake city)
     var volArea by remember(currentLocationLabel) {
@@ -492,28 +503,24 @@ fun AlertsCommunityScreen(
                             Spacer(Modifier.height(12.dp))
 
                             Surface(
-                                color = if (prefs.fieldTestMode) AmberWarnSoft else MaterialTheme.colorScheme.surfaceVariant,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, if (prefs.fieldTestMode) AmberWarn.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Field Test / Relay Simulator Mode", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                                        Text(
-                                            text = "Enables virtual BLE/Wi-Fi relay peers alongside real Android radios for single-device testing.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = prefs.fieldTestMode,
-                                        onCheckedChange = onSetFieldTestMode,
-                                        modifier = Modifier.testTag("mesh_field_test_switch"),
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AmberWarn)
+                                    Text(
+                                        text = "Connectionless BLE 0xFE9A Emergency Beacon",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Scans real nearby SafeHer BLE beacons only. Simulated peers are disabled in production.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -1070,12 +1077,12 @@ fun AlertsCommunityScreen(
                                         )
                                     }
 
-                                    // 3 Compact Media Attachment Buttons matching Image 9
+                                    // Real Photo / Video Media Attachment Buttons (uploaded to Firebase Storage)
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         MediaAttachTile(
                                             icon = Icons.Filled.PhotoCamera,
-                                            label = if (reportPhotoSelected) "Photo Added" else "Add Photo",
-                                            attached = reportPhotoSelected,
+                                            label = if (selectedPhotoUri != null) "Photo Attached" else "Add Photo",
+                                            attached = selectedPhotoUri != null,
                                             modifier = Modifier.weight(1f),
                                             onClick = {
                                                 reportPhotoPicker.launch(
@@ -1085,8 +1092,8 @@ fun AlertsCommunityScreen(
                                         )
                                         MediaAttachTile(
                                             icon = Icons.Filled.Videocam,
-                                            label = if (reportVideoSelected) "Video Added" else "Add Video",
-                                            attached = reportVideoSelected,
+                                            label = if (selectedVideoUri != null) "Video Attached" else "Add Video",
+                                            attached = selectedVideoUri != null,
                                             modifier = Modifier.weight(1f),
                                             onClick = {
                                                 reportVideoPicker.launch(
@@ -1094,16 +1101,31 @@ fun AlertsCommunityScreen(
                                                 )
                                             }
                                         )
-                                        MediaAttachTile(
-                                            icon = Icons.Filled.Mic,
-                                            label = if (reportAudioSelected) "Audio Note" else "Add Audio",
-                                            attached = reportAudioSelected,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = { reportAudioSelected = !reportAudioSelected }
-                                        )
+                                    }
+                                    if (selectedPhotoUri != null || selectedVideoUri != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (selectedPhotoUri != null) "Photo ready for encrypted cloud upload" else "Video ready for encrypted cloud upload",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SafeEmerald
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    selectedPhotoUri = null
+                                                    selectedVideoUri = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Remove", color = SosCrimson, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
                                     }
 
-                                    // Report Anonymously row matching Image 9
+                                    // Report Anonymously row
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1133,22 +1155,39 @@ fun AlertsCommunityScreen(
                                         icon = Icons.AutoMirrored.Filled.Send,
                                         enabled = reportDesc.trim().length >= 3,
                                         onClick = {
-                                            val px = prefillPinCoords?.first?.toDouble() ?: (0.25 + (reportLocation.hashCode().and(0x3F) / 120.0))
-                                            val py = prefillPinCoords?.second?.toDouble() ?: (0.30 + (reportDesc.hashCode().and(0x3F) / 120.0))
-                                            onSubmitReport(
-                                                selectedCategory.code,
-                                                selectedCategory.defaultSeverity,
-                                                reportLocation.ifBlank { currentLocationLabel },
-                                                reportDesc,
-                                                reportAnonymous,
-                                                px.coerceIn(0.1, 0.9),
-                                                py.coerceIn(0.1, 0.9),
-                                                reportPhotoSelected
-                                            )
+                                            val px = prefillPinCoords?.first?.toDouble() ?: 0.5
+                                            val py = prefillPinCoords?.second?.toDouble() ?: 0.5
+                                            val attachedUri = selectedPhotoUri ?: selectedVideoUri
+                                            val isVideo = selectedVideoUri != null
+                                            val hasMedia = attachedUri != null
+                                            if (onSubmitReportWithMedia != null) {
+                                                onSubmitReportWithMedia(
+                                                    selectedCategory.code,
+                                                    selectedCategory.defaultSeverity,
+                                                    reportLocation.ifBlank { currentLocationLabel },
+                                                    reportDesc,
+                                                    reportAnonymous,
+                                                    px.coerceIn(0.05, 0.95),
+                                                    py.coerceIn(0.05, 0.95),
+                                                    hasMedia,
+                                                    attachedUri,
+                                                    isVideo
+                                                )
+                                            } else {
+                                                onSubmitReport(
+                                                    selectedCategory.code,
+                                                    selectedCategory.defaultSeverity,
+                                                    reportLocation.ifBlank { currentLocationLabel },
+                                                    reportDesc,
+                                                    reportAnonymous,
+                                                    px.coerceIn(0.05, 0.95),
+                                                    py.coerceIn(0.05, 0.95),
+                                                    hasMedia
+                                                )
+                                            }
                                             reportDesc = ""
-                                            reportPhotoSelected = false
-                                            reportVideoSelected = false
-                                            reportAudioSelected = false
+                                            selectedPhotoUri = null
+                                            selectedVideoUri = null
                                             onClearPrefillPin()
                                             reportSubTab = 1
                                         },
@@ -1162,9 +1201,14 @@ fun AlertsCommunityScreen(
                     }
                 } else {
                     // =========================================================================
-                    // MY REPORTS & COMPLAINT STATUS STEPPER TIMELINE (Image 9 Right!)
+                    // MY REPORTS & REAL FIRESTORE STATUS STEPPER TIMELINE
                     // =========================================================================
-                    val latestReport = communityReports.firstOrNull()
+                    val myOwnReports = if (currentUserId.isBlank()) {
+                        emptyList()
+                    } else {
+                        communityReports.filter { it.authorUid == currentUserId }
+                    }
+                    val latestReport = myOwnReports.firstOrNull()
                     item {
                         SafeHerCard(
                             modifier = Modifier
@@ -1178,33 +1222,53 @@ fun AlertsCommunityScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column {
-                                        Text("Complaint Status", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("My Report Status", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                         Text(
-                                            text = if (latestReport != null) "ID: SAFE-${latestReport.id.take(6).uppercase()}" else "Submit a report to track status live",
+                                            text = if (latestReport != null) "ID: SAFE-${latestReport.id.take(6).uppercase()}" else "No personal reports submitted yet",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    val isResolved = latestReport?.status?.equals("RESOLVED", ignoreCase = true) == true
+                                    val statusLabel = when (latestReport?.status?.uppercase()) {
+                                        "RESOLVED" -> "Resolved"
+                                        "REVIEWED" -> "Reviewed"
+                                        "OPEN" -> "Open (Unverified)"
+                                        else -> "No Reports"
+                                    }
+                                    val (stBg, stFg) = when (latestReport?.status?.uppercase()) {
+                                        "RESOLVED" -> SafeEmeraldSoft to SafeEmerald
+                                        "REVIEWED" -> CommunityBlueSoft to CommunityBlue
+                                        "OPEN" -> AmberWarnSoft to AmberWarn
+                                        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                     StatusPill(
-                                        text = if (isResolved) "Resolved" else "In Progress",
-                                        containerColor = SafeEmeraldSoft,
-                                        contentColor = SafeEmerald
+                                        text = statusLabel,
+                                        containerColor = stBg,
+                                        contentColor = stFg
                                     )
                                 }
 
                                 Spacer(Modifier.height(16.dp))
 
+                                val repStatus = latestReport?.status?.uppercase() ?: ""
+                                val isSubmitted = latestReport != null
+                                val isReviewed = repStatus == "REVIEWED" || repStatus == "RESOLVED"
+                                val isResolved = repStatus == "RESOLVED"
+                                val currentIdx = when {
+                                    !isSubmitted -> -1
+                                    isResolved -> 2
+                                    isReviewed -> 1
+                                    else -> 0
+                                }
+
                                 val phases = listOf(
-                                    Triple("Submitted", "Your report has been submitted securely.", true),
-                                    Triple("Under Review", "Safety moderators & route score engine reviewing.", latestReport != null),
-                                    Triple("Verified", "Area risk rating updated on offline map.", latestReport != null),
-                                    Triple("Action Taken", "Community alert broadcast to nearby SafeHer users.", latestReport?.status == "ACTION_TAKEN" || latestReport?.status == "RESOLVED"),
-                                    Triple("Resolved", "Pending final community confirmation.", latestReport?.status == "RESOLVED")
+                                    Triple("Submitted", "Saved to Firestore and visible as unverified on the safety map.", isSubmitted),
+                                    Triple("Reviewed", "Marked reviewed after community or moderator validation.", isReviewed),
+                                    Triple("Resolved", "Marked resolved when the reported condition is cleared.", isResolved)
                                 )
 
                                 phases.forEachIndexed { idx, (title, desc, done) ->
-                                    val isCurrent = idx == 2 && latestReport != null
+                                    val isCurrent = idx == currentIdx
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.Top
@@ -1231,18 +1295,18 @@ fun AlertsCommunityScreen(
                                                 Box(
                                                     modifier = Modifier
                                                         .width(2.dp)
-                                                        .height(38.dp)
+                                                        .height(34.dp)
                                                         .background(if (done) RoyalViolet.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline)
                                                 )
                                             }
                                         }
                                         Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.padding(bottom = 14.dp)) {
+                                        Column(modifier = Modifier.padding(bottom = 12.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                                 if (isCurrent) {
                                                     Spacer(Modifier.width(8.dp))
-                                                    StatusPill("Current Phase", MaterialTheme.colorScheme.primaryContainer, RoyalViolet)
+                                                    StatusPill("Current", MaterialTheme.colorScheme.primaryContainer, RoyalViolet)
                                                 }
                                             }
                                             Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1253,7 +1317,7 @@ fun AlertsCommunityScreen(
                                 Spacer(Modifier.height(6.dp))
                                 SafeHerCalloutBanner(
                                     icon = Icons.Filled.VerifiedUser,
-                                    text = "We are working to keep your community safer. You will be notified of any updates."
+                                    text = "Statuses reflect live Firestore document state (OPEN, REVIEWED, or RESOLVED)."
                                 )
                             }
                         }
@@ -1279,16 +1343,16 @@ fun AlertsCommunityScreen(
                             else -> SafeEmeraldSoft to SafeEmerald
                         }
                         val userConfirmed = confirmedReportIds.contains(rep.id)
-                        val baseVotes = (if (rep.hasEvidencePhoto) 2 else 1) + (if (rep.status != "OPEN") 1 else 0)
-                        val totalConfirmations = baseVotes + (if (userConfirmed) 1 else 0)
                         val credibilityLabel = when {
-                            totalConfirmations >= 3 -> "High Credibility ($totalConfirmations)"
-                            totalConfirmations == 2 -> "Community Verified ($totalConfirmations)"
-                            else -> "New Report ($totalConfirmations)"
+                            rep.status.equals("RESOLVED", ignoreCase = true) -> "Resolved"
+                            rep.status.equals("REVIEWED", ignoreCase = true) -> "Reviewed"
+                            userConfirmed -> "Confirmed by you"
+                            else -> "Community Reported (Unverified)"
                         }
                         val (credBg, credFg) = when {
-                            totalConfirmations >= 3 -> SafeEmeraldSoft to SafeEmerald
-                            totalConfirmations == 2 -> CommunityBlueSoft to CommunityBlue
+                            rep.status.equals("RESOLVED", ignoreCase = true) -> SafeEmeraldSoft to SafeEmerald
+                            rep.status.equals("REVIEWED", ignoreCase = true) -> CommunityBlueSoft to CommunityBlue
+                            userConfirmed -> SafeEmeraldSoft to SafeEmerald
                             else -> MaterialTheme.colorScheme.primaryContainer to RoyalViolet
                         }
                         SafeHerCard(
@@ -1381,7 +1445,6 @@ fun AlertsCommunityScreen(
     }
 
     selectedMeshPeer?.let { peer ->
-        val isConnected = meshState.connectedPeerIds.contains(peer.id)
         AlertDialog(
             onDismissRequest = { selectedMeshPeer = null },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -1389,7 +1452,7 @@ fun AlertsCommunityScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.BluetoothConnected, contentDescription = null, tint = RoyalViolet)
                     Spacer(Modifier.width(8.dp))
-                    Text("Nearby Device Connection", color = MaterialTheme.colorScheme.onSurface)
+                    Text("Nearby BLE Beacon Details", color = MaterialTheme.colorScheme.onSurface)
                 }
             },
             text = {
@@ -1397,50 +1460,27 @@ fun AlertsCommunityScreen(
                     Text(peer.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(
-                            text = if (isConnected) "CONNECTED" else "DISCOVERED",
-                            containerColor = if (isConnected) SafeEmeraldSoft else MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = if (isConnected) SafeEmerald else RoyalViolet
+                            text = "DETECTED",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = RoyalViolet
                         )
-                        if (peer.volunteerVerified) {
-                            StatusPill("VERIFIED HELPER", SafeEmeraldSoft, SafeEmerald)
-                        }
                     }
                     Text("Transport: ${peer.transport}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Estimated Distance: ${peer.distanceEstimate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Signal Strength: ${peer.rssiDbm} dBm", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        text = if (peer.simulated) {
-                            "Field Test relay peer for single-device verification."
-                        } else {
-                            "Nearby Android BLE / Wi-Fi Direct peer ready to forward signed offline SOS packets."
-                        },
+                        text = "SafeHer uses connectionless BLE 0xFE9A service-data broadcasts so nearby opted-in helpers can relay emergency alerts without GATT pairing.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (isConnected) {
-                            onDisconnectMeshPeer(peer)
-                        } else {
-                            onConnectMeshPeer(peer)
-                        }
-                        selectedMeshPeer = null
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isConnected) SosCrimson else RoyalViolet
-                    ),
+                TextButton(
+                    onClick = { selectedMeshPeer = null },
                     modifier = Modifier.testTag("mesh_peer_dialog_action_btn")
                 ) {
-                    Text(if (isConnected) "Disconnect Relay" else "Connect Relay")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { selectedMeshPeer = null }) {
-                    Text("Close", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Close", color = RoyalViolet)
                 }
             }
         )

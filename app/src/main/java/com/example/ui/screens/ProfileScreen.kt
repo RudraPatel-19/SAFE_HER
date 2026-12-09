@@ -165,6 +165,7 @@ fun ProfileScreen(
     var showHomeWorkDialog by remember { mutableStateOf(false) }
     var showSmartNotifDialog by remember { mutableStateOf(false) }
     var showPermissionsDialog by remember { mutableStateOf(false) }
+    var showTrustedDevicesDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
@@ -353,13 +354,15 @@ fun ProfileScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(Modifier.width(5.dp))
-                                Icon(
-                                    imageVector = Icons.Filled.Verified,
-                                    contentDescription = "Verified account",
-                                    tint = RoyalViolet,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                if (isEmailVerified) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Verified,
+                                        contentDescription = "Verified account",
+                                        tint = RoyalViolet,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                             Text(
                                 text = displayEmail,
@@ -654,8 +657,9 @@ fun ProfileScreen(
                         iconTint = Color.White,
                         iconBg = RoyalVioletLight,
                         title = "Trusted Devices",
-                        subtitle = "${profile?.trustedDevicesCount ?: 1} device trusted • AES-256 local encryption",
-                        onClick = { showPermissionsDialog = true }
+                        subtitle = "${profile?.trustedDevicesCount ?: 1} active device • Hardware Keystore & FCM sync",
+                        testTag = "profile_trusted_devices_row",
+                        onClick = { showTrustedDevicesDialog = true }
                     )
                 }
             }
@@ -849,6 +853,36 @@ fun ProfileScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showLanguageDialog = false }) { Text("Close", color = RoyalViolet) }
+            }
+        )
+    }
+
+    if (showTrustedDevicesDialog) {
+        AlertDialog(
+            onDismissRequest = { showTrustedDevicesDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Trusted Devices & Security", color = MaterialTheme.colorScheme.onSurface) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Active signed-in Android device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "• Local encryption: Android Keystore AES-256-GCM for Evidence Vault & Dual PINs.\n" +
+                            "• Push alerts: Firebase Cloud Messaging token registered per device and cleared on sign-out.\n" +
+                            "• Biometric lock: ${if (prefs.biometricEnabled) "Enabled (hardware BiometricPrompt)" else "Disabled"}.\n" +
+                            "• Email verification: ${if (isEmailVerified) "Verified" else "Unverified"}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTrustedDevicesDialog = false }) {
+                    Text("Done", color = RoyalViolet)
+                }
             }
         )
     }

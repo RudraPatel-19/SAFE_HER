@@ -5,13 +5,18 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.fragment.app.FragmentActivity
+import com.example.services.SafeHerFirebaseMessagingService
+import com.safeher.shared.tracking.SharedOfflineMapMath
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -134,8 +139,10 @@ private enum class SubOverlayScreen {
     INCIDENT_REPORTING
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val pendingDeepLink = mutableStateOf<SafeDeepLinkTarget?>(null)
+    private val pendingNotificationRoute = mutableStateOf<String?>(null)
+    private val pendingNotificationId = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -143,6 +150,7 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check and Email/Password Firebase Auth BEFORE Compose UI or ViewModels
         configureAppCheck(this, intent)
         initializeEmailPasswordAuth()
+        SafeHerFirebaseMessagingService.ensureChannels(applicationContext)
         handleIncomingIntent(intent)
 
         enableEdgeToEdge(
@@ -159,7 +167,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             SafeHerRootApp(
                 pendingDeepLink = pendingDeepLink.value,
-                onDeepLinkConsumed = { pendingDeepLink.value = null }
+                onDeepLinkConsumed = { pendingDeepLink.value = null },
+                pendingNotificationRoute = pendingNotificationRoute.value,
+                pendingNotificationId = pendingNotificationId.value,
+                onNotificationRouteConsumed = {
+                    pendingNotificationRoute.value = null
+                    pendingNotificationId.value = null
+                }
             )
         }
     }
@@ -171,6 +185,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val fcmNav = intent?.getStringExtra(SafeHerFirebaseMessagingService.EXTRA_NAV_TARGET)
+        if (!fcmNav.isNullOrBlank()) {
+            pendingNotificationRoute.value = fcmNav
+            pendingNotificationId.value = intent.getStringExtra(SafeHerFirebaseMessagingService.EXTRA_NOTIFICATION_ID)
+        }
         when (val result = DeepLinkValidator.parseAndValidate(intent)) {
             is DeepLinkValidationResult.Allowed -> {
                 pendingDeepLink.value = result.target
@@ -199,7 +218,10 @@ private fun safeFirebaseAuthOrNull(context: android.content.Context): FirebaseAu
 @Composable
 private fun SafeHerRootApp(
     pendingDeepLink: SafeDeepLinkTarget? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    pendingNotificationRoute: String? = null,
+    pendingNotificationId: String? = null,
+    onNotificationRouteConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val rootPrefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
@@ -256,7 +278,7 @@ private fun SafeHerRootApp(
     val isSignedIn = currentUser != null || rootPrefs.hasLocalSession
 
     DisposableEffect(rootPrefs.darkModeEnabled) {
-        val activity = context as? ComponentActivity
+        val activity = context as? androidx.activity.ComponentActivity
         if (activity != null) {
             val barStyle = if (rootPrefs.darkModeEnabled) {
                 SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -363,7 +385,10 @@ private fun SafeHerRootApp(
                         isLocalOfflineMode = isLocalOfflineMode,
                         isEmailVerified = isEmailVerified || isLocalOfflineMode,
                         pendingDeepLink = pendingDeepLink,
-                        onDeepLinkConsumed = onDeepLinkConsumed
+                        onDeepLinkConsumed = onDeepLinkConsumed,
+                        pendingNotificationRoute = pendingNotificationRoute,
+                        pendingNotificationId = pendingNotificationId,
+                        onNotificationRouteConsumed = onNotificationRouteConsumed
                     )
                 }
             }
@@ -454,7 +479,10 @@ private fun AuthenticatedSafeHerShell(
     isLocalOfflineMode: Boolean = false,
     isEmailVerified: Boolean = true,
     pendingDeepLink: SafeDeepLinkTarget? = null,
-    onDeepLinkConsumed: () -> Unit = {}
+    onDeepLinkConsumed: () -> Unit = {},
+    pendingNotificationRoute: String? = null,
+    pendingNotificationId: String? = null,
+    onNotificationRouteConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -592,6 +620,29 @@ private fun AuthenticatedSafeHerShell(
         onDeepLinkConsumed()
     }
 
+    LaunchedEffect(pendingNotificationRoute, pendingNotificationId, currentUserId) {
+        val route = pendingNotificationRoute ?: return@LaunchedEffect
+        pendingNotificationId?.let { viewModel.acknowledgeCloudNotification(it) }
+        when (route.uppercase()) {
+            "SOS" -> {
+                subScreen = SubOverlayScreen.NONE
+                selectedTab = SafeHerTab.SOS
+            }
+            "LIVE_TRACKING" -> {
+                subScreen = SubOverlayScreen.LIVE_TRACKING
+            }
+            "ALERTS" -> {
+                alertsInitialSection = 0
+                subScreen = SubOverlayScreen.INCIDENT_REPORTING
+            }
+            else -> {
+                subScreen = SubOverlayScreen.NONE
+                selectedTab = SafeHerTab.HOME
+            }
+        }
+        onNotificationRouteConsumed()
+    }
+
     LaunchedEffect(bannerMessage) {
         bannerMessage?.let {
             snackbarHostState.showSnackbar(it)
@@ -671,32 +722,57 @@ private fun AuthenticatedSafeHerShell(
             },
             onBiometricFallback = if (prefs.biometricEnabled && activePinMode != PinVerificationMode.CANCEL_SOS_VERIFICATION) {
                 {
-                    // Biometrics strictly control local device access (vault/app unlock);
-                    // all cloud operations still re-verify Firebase Auth tokens server-side in firestore.rules.
-                    scope.launch {
-                        val isLocalSession = currentUserId == "local_offline_user"
-                        val user = safeFirebaseAuthOrNull(context)?.currentUser
-                        val tokenValid = isLocalSession ||
-                            runCatching { user?.getIdToken(false)?.await()?.token != null }
-                                .getOrDefault(false)
-                        if (!tokenValid) {
-                            SafeHerSecurityLogger.logEvent(
-                                category = "AUTH",
-                                message = "Blocked local biometric unlock without active server auth session",
-                                severity = "WARN"
+                    val hostActivity = context as? FragmentActivity
+                    if (hostActivity == null) {
+                        pinErrorText = "Biometric prompt unavailable; enter your 6-digit PIN."
+                    } else {
+                        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        val canAuth = BiometricManager.from(hostActivity).canAuthenticate(authenticators)
+                        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+                            pinErrorText = "No enrolled device biometric or lock-screen credential. Enter your 6-digit PIN."
+                        } else {
+                            val executor = ContextCompat.getMainExecutor(hostActivity)
+                            val prompt = BiometricPrompt(
+                                hostActivity,
+                                executor,
+                                object : BiometricPrompt.AuthenticationCallback() {
+                                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                        scope.launch {
+                                            val isLocalSession = currentUserId == "local_offline_user"
+                                            val user = safeFirebaseAuthOrNull(context)?.currentUser
+                                            val tokenValid = isLocalSession ||
+                                                runCatching { user?.getIdToken(false)?.await()?.token != null }
+                                                    .getOrDefault(false)
+                                            if (!tokenValid) {
+                                                pinErrorText = "Please sign in again to verify your account."
+                                                return@launch
+                                            }
+                                            if (activePinMode == PinVerificationMode.VAULT_UNLOCK) {
+                                                vaultUnlockedSession = true
+                                                subScreen = SubOverlayScreen.VAULT
+                                            }
+                                            pinErrorText = null
+                                            pinModalMode = null
+                                        }
+                                    }
+
+                                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                        pinErrorText = "Biometric verification cancelled or failed. Enter your PIN."
+                                    }
+
+                                    override fun onAuthenticationFailed() {
+                                        pinErrorText = "Biometric did not match. Try again or enter your PIN."
+                                    }
+                                }
                             )
-                            pinErrorText = "Please sign in again to verify your account."
-                            return@launch
+                            val info = BiometricPrompt.PromptInfo.Builder()
+                                .setTitle("Unlock SafeHer Vault")
+                                .setSubtitle("Verify your identity to access encrypted evidence")
+                                .setAllowedAuthenticators(authenticators)
+                                .build()
+                            prompt.authenticate(info)
                         }
-                        when (activePinMode) {
-                            PinVerificationMode.VAULT_UNLOCK -> {
-                                vaultUnlockedSession = true
-                                subScreen = SubOverlayScreen.VAULT
-                            }
-                            else -> Unit
-                        }
-                        pinErrorText = null
-                        pinModalMode = null
                     }
                 }
             } else null,
@@ -835,9 +911,14 @@ private fun AuthenticatedSafeHerShell(
 
         SubOverlayScreen.SAFETY_SCORE -> {
             val computedScore = remember(hardware, communityReports) {
-                val openCount = communityReports.count { it.status == "OPEN" }
-                val base = 92 - openCount * 3 - (if (!hardware.online) 6 else 0) - (if (!hardware.locationAvailable) 8 else 0)
-                base.coerceIn(40, 99)
+                val nearbyOpenCount = communityReports.count { rep ->
+                    rep.status == "OPEN" && rep.hasRealCoordinates && hardware.locationAvailable &&
+                        SharedOfflineMapMath.haversineMeters(
+                            hardware.latitude, hardware.longitude, rep.latitude, rep.longitude
+                        ) <= 5000.0
+                }
+                val base = 95 - (nearbyOpenCount * 6) - (if (!hardware.online) 8 else 0) - (if (!hardware.locationAvailable) 10 else 0)
+                base.coerceIn(35, 98)
             }
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -978,7 +1059,12 @@ private fun AuthenticatedSafeHerShell(
                         onRegisterVolunteer = { area, radius, skills, avail ->
                             viewModel.registerAsVolunteer(area, radius, skills, avail, shareRealGps = false)
                         },
-                        onSubmitReport = viewModel::submitCommunityReport,
+                        onSubmitReport = { cat, sev, loc, desc, anon, px, py, hasPhoto ->
+                            viewModel.submitCommunityReport(cat, sev, loc, desc, anon, px, py, hasPhoto)
+                        },
+                        onSubmitReportWithMedia = { cat, sev, loc, desc, anon, px, py, hasPhoto, uri, isVid ->
+                            viewModel.submitCommunityReport(cat, sev, loc, desc, anon, px, py, hasPhoto, uri, isVid)
+                        },
                         onOpenMapForLocation = {
                             subScreen = SubOverlayScreen.NONE
                             selectedTab = SafeHerTab.SAFE_ROUTES
@@ -1020,9 +1106,14 @@ private fun AuthenticatedSafeHerShell(
     // Never visually expose a Discreet Duress SOS in the navigation bar/rail
     val showVisibleSosIndicator = activeSos.active && !activeSos.discreetMode
     val homeSafetyScore = remember(hardware, communityReports) {
-        val openCount = communityReports.count { it.status == "OPEN" }
-        (92 - openCount * 3 - (if (!hardware.online) 6 else 0) - (if (!hardware.locationAvailable) 8 else 0))
-            .coerceIn(40, 99)
+        val nearbyOpenCount = communityReports.count { rep ->
+            rep.status == "OPEN" && rep.hasRealCoordinates && hardware.locationAvailable &&
+                SharedOfflineMapMath.haversineMeters(
+                    hardware.latitude, hardware.longitude, rep.latitude, rep.longitude
+                ) <= 5000.0
+        }
+        (95 - (nearbyOpenCount * 6) - (if (!hardware.online) 8 else 0) - (if (!hardware.locationAvailable) 10 else 0))
+            .coerceIn(35, 98)
     }
 
     // 4-Digit Normal / Duress PIN Verification Dialog
@@ -1354,7 +1445,10 @@ private fun AuthenticatedSafeHerShell(
                                 onSignOut = {
                                     performSafeSignOut(
                                         scope = scope,
-                                        beforeSignOut = { localPrefsStore.setLocalSessionPhone("") }
+                                        beforeSignOut = {
+                                            viewModel.clearFcmTokenBeforeSignOut()
+                                            localPrefsStore.setLocalSessionPhone("")
+                                        }
                                     )
                                 },
                                 onDeleteAccount = {

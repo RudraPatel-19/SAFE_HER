@@ -14,6 +14,8 @@ final class AppEnvironment: ObservableObject {
     let locationService: LocationService
     let mapRoutingService: MapRoutingService
     let notificationService: NotificationService
+    let pushMessagingService: PushMessagingService
+    let storageRepository: StorageRepository
     let bluetoothRelayService: CoreBluetoothRelayService
 
     init() {
@@ -36,6 +38,8 @@ final class AppEnvironment: ObservableObject {
         let location = LocationService()
         let mapRouting = MapRoutingService()
         let notifications = NotificationService()
+        let pushMessaging = PushMessagingService.shared
+        let storageRepo = StorageRepository()
         let bluetooth = CoreBluetoothRelayService()
 
         self.networkMonitor = network
@@ -47,7 +51,11 @@ final class AppEnvironment: ObservableObject {
         self.locationService = location
         self.mapRoutingService = mapRouting
         self.notificationService = notifications
+        self.pushMessagingService = pushMessaging
+        self.storageRepository = storageRepo
         self.bluetoothRelayService = bluetooth
+
+        pushMessaging.attach(firestoreRepository: firestoreRepo)
 
         bluetooth.onAcceptedRelayFrame = { [weak authRepo, weak syncCoordinator, weak notifications] frame in
             Task { @MainActor in

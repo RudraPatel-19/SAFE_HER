@@ -176,6 +176,9 @@ class SafeHerOfflineSyncWorker(
         // 3. Sync unsynced offline community incident reports (idempotent by reportId)
         val pendingReports = dao.getUnsyncedCommunityReports()
         for (report in pendingReports) {
+            val hasValidCoords = !report.latitude.isNaN() && !report.longitude.isNaN() &&
+                report.latitude in -90.0..90.0 && report.longitude in -180.0..180.0 &&
+                !(report.latitude == 0.0 && report.longitude == 0.0)
             cloudRepo.submitCommunityReport(
                 anonymous = report.anonymous,
                 reporterLabel = report.reporterLabel,
@@ -184,6 +187,9 @@ class SafeHerOfflineSyncWorker(
                 locationLabel = report.locationLabel,
                 mapX = report.mapX,
                 mapY = report.mapY,
+                latitude = if (hasValidCoords) report.latitude else 0.0,
+                longitude = if (hasValidCoords) report.longitude else 0.0,
+                hasRealCoordinates = hasValidCoords,
                 description = report.description,
                 hasEvidencePhoto = report.hasEvidencePhoto,
                 documentId = report.reportId

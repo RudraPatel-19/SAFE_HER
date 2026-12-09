@@ -38,10 +38,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Phone
@@ -116,10 +116,11 @@ private data class GuardianCardDraft(
     val existingId: String? = null,
     val fullName: String = "",
     val phoneNumber: String = "",
+    val email: String = "",
     val relationship: String = "",
-    val photoUri: Uri? = null,
     val originalName: String = "",
     val originalPhone: String = "",
+    val originalEmail: String = "",
     val originalRelation: String = ""
 )
 
@@ -152,9 +153,11 @@ fun TrustedGuardiansScreen(
                             existingId = g.id,
                             fullName = g.name,
                             phoneNumber = g.phone,
+                            email = g.email,
                             relationship = g.relation,
                             originalName = g.name,
                             originalPhone = g.phone,
+                            originalEmail = g.email,
                             originalRelation = g.relation
                         )
                     )
@@ -181,9 +184,11 @@ fun TrustedGuardiansScreen(
                             existingId = g.id,
                             fullName = g.name,
                             phoneNumber = g.phone,
+                            email = g.email,
                             relationship = g.relation,
                             originalName = g.name,
                             originalPhone = g.phone,
+                            originalEmail = g.email,
                             originalRelation = g.relation
                         )
                     )
@@ -196,30 +201,22 @@ fun TrustedGuardiansScreen(
         }
     }
 
-    var activePhotoIndex by remember { mutableIntStateOf(-1) }
     var selectedGuardianDetail by remember { mutableStateOf<TrustedGuardian?>(null) }
     var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null && activePhotoIndex in drafts.indices) {
-            val current = drafts[activePhotoIndex]
-            drafts[activePhotoIndex] = current.copy(photoUri = uri)
-        }
-        activePhotoIndex = -1
-    }
 
     fun persistDraftsAndContinue() {
         val batchOps = buildList {
             drafts.forEachIndexed { idx, draft ->
                 val cleanName = draft.fullName.trim()
                 val cleanPhone = draft.phoneNumber.trim()
+                val cleanEmail = draft.email.trim().lowercase()
                 val cleanRelation = draft.relationship.trim().ifBlank { "Family" }
                 val priority = (idx + 1).toLong()
                 if (cleanName.isNotEmpty() && cleanPhone.filter { it.isDigit() }.length >= 3) {
                     val isNew = draft.existingId == null
                     val isChanged = cleanName != draft.originalName ||
                         cleanPhone != draft.originalPhone ||
+                        cleanEmail != draft.originalEmail ||
                         cleanRelation != draft.originalRelation
                     if (isNew || isChanged) {
                         add(
@@ -228,7 +225,8 @@ fun TrustedGuardiansScreen(
                                 name = cleanName,
                                 phone = cleanPhone,
                                 relation = cleanRelation,
-                                priority = priority
+                                priority = priority,
+                                email = cleanEmail
                             )
                         )
                     }
@@ -293,39 +291,11 @@ fun TrustedGuardiansScreen(
                     )
 
                     Text(
-                        text = "Step 1 of 3",
+                        text = "${guardians.size}/5 Saved",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.align(Alignment.CenterEnd)
-                    )
-                }
-
-                // 3-Segment Horizontal Progress Indicator (Step 1 active purple, rest light gray)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.primary)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.outline)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.outline)
                     )
                 }
 
@@ -366,14 +336,11 @@ fun TrustedGuardiansScreen(
                                 onPhoneChange = { updated ->
                                     drafts[index] = draft.copy(phoneNumber = updated)
                                 },
+                                onEmailChange = { updated ->
+                                    drafts[index] = draft.copy(email = updated)
+                                },
                                 onRelationshipChange = { updated ->
                                     drafts[index] = draft.copy(relationship = updated)
-                                },
-                                onPickPhoto = {
-                                    activePhotoIndex = index
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
                                 },
                                 onDelete = {
                                     if (draft.existingId != null) {
@@ -624,8 +591,8 @@ private fun GuardianSetupCard(
     savedGuardian: TrustedGuardian?,
     onNameChange: (String) -> Unit,
     onPhoneChange: (String) -> Unit,
+    onEmailChange: (String) -> Unit,
     onRelationshipChange: (String) -> Unit,
-    onPickPhoto: () -> Unit,
     onDelete: () -> Unit,
     onCall: () -> Unit,
     onToggleVerify: () -> Unit,
@@ -681,68 +648,34 @@ private fun GuardianSetupCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top
             ) {
+                val initials = draft.fullName.trim().split(" ").filter { it.isNotBlank() }
+                    .take(2).joinToString("") { it.first().uppercase() }
                 Box(
                     modifier = Modifier
                         .padding(top = 4.dp)
-                        .size(72.dp)
-                        .clickable(onClick = onPickPhoto)
-                        .testTag("guardian_avatar_picker_$index"),
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .background(colors.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(70.dp)
-                            .clip(CircleShape)
-                            .background(colors.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (draft.photoUri != null) {
-                            val guardianContext = LocalContext.current
-                            val guardianAvatarRequest = remember(draft.photoUri) {
-                                ImageRequest.Builder(guardianContext)
-                                    .data(draft.photoUri)
-                                    .size(256)
-                                    .crossfade(true)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = guardianAvatarRequest,
-                                contentDescription = "Trusted Guardian ${index + 1} Photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Person,
-                                contentDescription = "Profile Placeholder",
-                                tint = colors.primary.copy(alpha = 0.65f),
-                                modifier = Modifier.size(38.dp)
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .offset(x = 1.dp, y = 1.dp)
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface)
-                            .padding(2.dp)
-                            .clip(CircleShape)
-                            .background(colors.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    if (initials.isNotBlank()) {
+                        Text(
+                            text = initials,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primary
+                        )
+                    } else {
                         Icon(
-                            imageVector = Icons.Filled.PhotoCamera,
-                            contentDescription = "Select Guardian Photo",
-                            tint = Color.White,
-                            modifier = Modifier.size(13.dp)
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = "Guardian badge",
+                            tint = colors.primary.copy(alpha = 0.65f),
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
 
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(12.dp))
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -764,6 +697,15 @@ private fun GuardianSetupCard(
                         icon = Icons.Outlined.Phone,
                         keyboardType = KeyboardType.Phone,
                         testTag = "guardian_phone_input_$index"
+                    )
+
+                    GuardianCompactField(
+                        value = draft.email,
+                        onValueChange = onEmailChange,
+                        placeholder = "SafeHer Email (optional, for push & live GPS)",
+                        icon = Icons.Outlined.Email,
+                        keyboardType = KeyboardType.Email,
+                        testTag = "guardian_email_input_$index"
                     )
 
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -838,10 +780,11 @@ private fun GuardianSetupCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val hasLinkedEmail = savedGuardian.email.isNotBlank()
                     Surface(
                         onClick = onToggleVerify,
                         shape = RoundedCornerShape(50),
-                        color = if (savedGuardian.verified) {
+                        color = if (hasLinkedEmail || savedGuardian.verified) {
                             BrandSuccess.copy(alpha = 0.14f)
                         } else {
                             colors.primaryContainer
@@ -853,17 +796,21 @@ private fun GuardianSetupCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (savedGuardian.verified) Icons.Filled.CheckCircle else Icons.Filled.VerifiedUser,
-                                contentDescription = "Verify guardian",
-                                tint = if (savedGuardian.verified) BrandSuccess else colors.primary,
+                                imageVector = if (hasLinkedEmail) Icons.Filled.CheckCircle else Icons.Filled.VerifiedUser,
+                                contentDescription = "Guardian contact status",
+                                tint = if (hasLinkedEmail || savedGuardian.verified) BrandSuccess else colors.primary,
                                 modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = if (savedGuardian.verified) "Verified" else "Verify",
+                                text = when {
+                                    hasLinkedEmail -> "Linked Email"
+                                    savedGuardian.verified -> "Primary Saved"
+                                    else -> "Saved Contact"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (savedGuardian.verified) BrandSuccess else colors.primary
+                                color = if (hasLinkedEmail || savedGuardian.verified) BrandSuccess else colors.primary
                             )
                         }
                     }

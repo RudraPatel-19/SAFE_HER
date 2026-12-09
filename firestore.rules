@@ -82,6 +82,8 @@ service cloud.firestore {
       return hasNoMarkup(data.name) && data.name.size() >= 1 && data.name.size() <= 80 &&
         hasNoMarkup(data.phone) && data.phone.size() >= 3 && data.phone.size() <= 24 &&
         hasNoMarkup(data.relation) && data.relation.size() >= 1 && data.relation.size() <= 40 &&
+        (!('email' in data) || isValidEmailOrEmpty(data.email)) &&
+        (!('guardianUid' in data) || (data.guardianUid is string && (data.guardianUid == '' || isValidId(data.guardianUid)))) &&
         data.priority is int && data.priority >= 1 && data.priority <= 10 &&
         data.verified is bool &&
         data.liveShareEnabled is bool &&
@@ -112,7 +114,7 @@ service cloud.firestore {
         data.routeType is string && data.routeType in ['SAFEST_LIT', 'BALANCED', 'MAIN_ROAD', 'SHORTEST', 'FASTEST'] &&
         data.etaMinutes is int && data.etaMinutes >= 1 && data.etaMinutes <= 600 &&
         data.checkInMinutes is int && data.checkInMinutes >= 1 && data.checkInMinutes <= 120 &&
-        data.status is string && data.status in ['ACTIVE', 'COMPLETED', 'DELAYED', 'DEVIATED', 'ESCALATED'] &&
+        data.status is string && data.status in ['ACTIVE', 'COMPLETED', 'CANCELLED', 'DELAYED', 'DEVIATED', 'ESCALATED'] &&
         data.sharedWithGuardians is bool &&
         data.autoSosEnabled is bool &&
         data.missedCheckIns is int && data.missedCheckIns >= 0 && data.missedCheckIns <= 50 &&
@@ -130,6 +132,7 @@ service cloud.firestore {
         hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160 &&
         data.localFileName is string && data.localFileName.size() >= 1 && data.localFileName.size() <= 160 &&
         data.localFileName.matches('^[a-zA-Z0-9._\\-]+$') &&
+        (!('storageUrl' in data) || isValidPhotoUri(data.storageUrl)) &&
         (!('incidentId' in data) || (data.incidentId is string && data.incidentId.size() <= 128)) &&
         (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400)) &&
         isValidTimestamp(data.createdAt) &&
@@ -149,6 +152,7 @@ service cloud.firestore {
         (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
         (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
         (!('hasRealCoordinates' in data) || data.hasRealCoordinates is bool) &&
+        (!('mediaUrl' in data) || isValidPhotoUri(data.mediaUrl)) &&
         hasNoMarkup(data.description) && data.description.size() >= 3 && data.description.size() <= 600 &&
         data.hasEvidencePhoto is bool &&
         data.status is string && data.status in ['OPEN', 'REVIEWED', 'RESOLVED'] &&
@@ -180,10 +184,21 @@ service cloud.firestore {
         data.accuracyMeters is number && data.accuracyMeters >= -1 && data.accuracyMeters <= 50000 &&
         hasNoMarkup(data.locationLabel) && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160 &&
         data.sharedWithEmails is list && data.sharedWithEmails.size() <= 10 &&
+        (!('sharedWithUids' in data) || (data.sharedWithUids is list && data.sharedWithUids.size() <= 10)) &&
         data.active is bool &&
         data.expiresAtMs is int && data.expiresAtMs >= 0 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function isAuthorizedLocationShareRecipient() {
+      return existing().active == true &&
+        existing().expiresAtMs > request.time.toMillis() && (
+          (('sharedWithUids' in existing()) && request.auth.uid in existing().sharedWithUids) ||
+          (request.auth.token.email != null &&
+           request.auth.token.email_verified == true &&
+           request.auth.token.email in existing().sharedWithEmails)
+        );
     }
 
     function isValidAssistanceRequest(data, expectedRequesterUid) {
@@ -204,9 +219,25 @@ service cloud.firestore {
     function isValidUserNotification(data) {
       return hasNoMarkup(data.title) && data.title.size() >= 1 && data.title.size() <= 120 &&
         hasNoMarkup(data.body) && data.body.size() >= 1 && data.body.size() <= 500 &&
-        data.category is string && data.category in ['SOS', 'LOCATION_SHARE', 'COMMUNITY', 'SYSTEM', 'SAFETY'] &&
+        data.category is string && data.category in ['SOS', 'LOCATION_SHARE', 'ASSISTANCE_REQUEST', 'COMMUNITY', 'SYSTEM', 'SAFETY'] &&
         data.read is bool &&
+        (!('severity' in data) || (data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])) &&
+        (!('status' in data) || (data.status is string && data.status in ['CREATED', 'QUEUED', 'SENT_TO_PROVIDER', 'DELIVERED', 'ACKNOWLEDGED', 'FAILED', 'UNAVAILABLE'])) &&
+        (!('incidentId' in data) || (data.incidentId is string && data.incidentId.size() <= 128)) &&
+        (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 128)) &&
+        (!('failureReason' in data) || (hasNoMarkup(data.failureReason) && data.failureReason.size() <= 240)) &&
+        (!('acknowledgedAt' in data) || isValidTimestamp(data.acknowledgedAt)) &&
         isValidTimestamp(data.createdAt);
+    }
+
+    function isValidFcmToken(data, expectedDeviceId) {
+      return data.token is string && data.token.size() >= 20 && data.token.size() <= 400 &&
+        hasNoMarkup(data.token) &&
+        data.platform is string && data.platform in ['ANDROID', 'IOS'] &&
+        data.deviceId == expectedDeviceId &&
+        isValidId(data.deviceId) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
     }
 
     function isValidEmergencyEvent(data, expectedUid, expectedIncidentId) {
@@ -223,6 +254,7 @@ service cloud.firestore {
         data.location.available is bool &&
         data.locationAccuracy is number && data.locationAccuracy >= -1 && data.locationAccuracy <= 50000 &&
         data.relayStatus is string && data.relayStatus in ['NONE', 'QUEUED_OFFLINE', 'ADVERTISING_BLE', 'RELAYED', 'SYNCED'] &&
+        (!('incidentToken' in data) || (data.incidentToken is string && data.incidentToken.size() <= 64 && hasNoMarkup(data.incidentToken))) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -279,8 +311,8 @@ service cloud.firestore {
             'inviteStatus', 'createdAt', 'updatedAt'
           ]) &&
           incoming().keys().hasOnly([
-            'name', 'phone', 'relation', 'priority', 'verified', 'liveShareEnabled',
-            'inviteStatus', 'createdAt', 'updatedAt'
+            'name', 'phone', 'relation', 'email', 'guardianUid', 'priority', 'verified',
+            'liveShareEnabled', 'inviteStatus', 'createdAt', 'updatedAt'
           ]) &&
           isValidGuardian(incoming());
 
@@ -289,8 +321,8 @@ service cloud.firestore {
           isValidGuardian(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'phone', 'relation', 'priority', 'verified', 'liveShareEnabled',
-            'inviteStatus', 'updatedAt'
+            'name', 'phone', 'relation', 'email', 'guardianUid', 'priority', 'verified',
+            'liveShareEnabled', 'inviteStatus', 'updatedAt'
           ]);
 
         allow delete: if isOwner(userId) && isValidId(guardianId);
@@ -332,7 +364,7 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(incidentId);
       }
 
-      // 1c. Safe Journeys (Terminal State Locked once COMPLETED)
+      // 1c. Safe Journeys (Terminal State Locked once COMPLETED or CANCELLED)
       match /journeys/{journeyId} {
         allow get: if isOwner(userId) && isValidId(journeyId);
         allow list: if isOwner(userId);
@@ -354,7 +386,7 @@ service cloud.firestore {
         allow update: if isOwner(userId) &&
           isValidId(journeyId) &&
           isValidJourney(incoming()) &&
-          existing().status != 'COMPLETED' &&
+          !(existing().status in ['COMPLETED', 'CANCELLED']) &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'etaMinutes', 'missedCheckIns', 'sharedWithGuardians', 'autoSosEnabled', 'updatedAt'
@@ -376,7 +408,7 @@ service cloud.firestore {
           ]) &&
           incoming().keys().hasOnly([
             'mediaType', 'title', 'encrypted', 'checksum', 'latitude', 'longitude',
-            'locationLabel', 'localFileName', 'incidentId', 'durationSec',
+            'locationLabel', 'localFileName', 'storageUrl', 'incidentId', 'durationSec',
             'createdAt', 'updatedAt'
           ]) &&
           isValidEvidence(incoming());
@@ -386,7 +418,7 @@ service cloud.firestore {
           isValidEvidence(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().checksum == existing().checksum &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'incidentId', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'storageUrl', 'incidentId', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(evidenceId);
       }
@@ -420,7 +452,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // 1f. Owner-Private Safety Notification History
+      // 1f. Owner-Private Safety Notification History (Clients cannot forge provider delivery states)
       match /notifications/{notificationId} {
         allow get: if isOwner(userId) && isValidId(notificationId);
         allow list: if isOwner(userId);
@@ -428,16 +460,42 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
           isValidId(notificationId) &&
           incoming().keys().hasAll(['title', 'body', 'category', 'read', 'createdAt']) &&
-          incoming().keys().hasOnly(['title', 'body', 'category', 'read', 'createdAt']) &&
+          incoming().keys().hasOnly([
+            'title', 'body', 'category', 'read', 'severity', 'status',
+            'incidentId', 'requestId', 'failureReason', 'createdAt'
+          ]) &&
+          (!('status' in incoming()) || incoming().status == 'CREATED') &&
           isValidUserNotification(incoming());
 
         allow update: if isOwner(userId) &&
           isValidId(notificationId) &&
           isValidUserNotification(incoming()) &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'status', 'acknowledgedAt']) &&
+          (!('status' in incoming()) || incoming().status == 'ACKNOWLEDGED');
 
         allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
+
+      // 1g. Owner-Private FCM Push Device Tokens (Admin SDK reads server-side to fan out alerts)
+      match /fcm_tokens/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(deviceId) &&
+          incoming().keys().hasAll(['token', 'platform', 'deviceId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['token', 'platform', 'deviceId', 'createdAt', 'updatedAt']) &&
+          isValidFcmToken(incoming(), deviceId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(deviceId) &&
+          isValidFcmToken(incoming(), deviceId) &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['token', 'platform', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
       }
     }
 
@@ -458,7 +516,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'authorUid', 'visibility', 'anonymous', 'reporterLabel', 'category',
           'severity', 'locationLabel', 'mapX', 'mapY', 'latitude', 'longitude',
-          'hasRealCoordinates', 'description', 'hasEvidencePhoto', 'status',
+          'hasRealCoordinates', 'mediaUrl', 'description', 'hasEvidencePhoto', 'status',
           'createdAt', 'updatedAt'
         ]) &&
         incoming().status == 'OPEN' &&
@@ -474,6 +532,25 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['description', 'severity', 'status', 'updatedAt']);
 
       allow delete: if hasVerifiedIdentity() && isValidId(reportId) && existing().authorUid == request.auth.uid;
+
+      // 2a. One-Per-User Community Report Confirmations (Non-forgable UID doc ID)
+      match /confirmations/{confirmUid} {
+        allow get: if isSignedIn() && isValidId(reportId) && isValidId(confirmUid);
+        allow list: if isSignedIn() && isValidId(reportId);
+
+        allow create: if hasVerifiedIdentity() &&
+          isValidId(reportId) &&
+          confirmUid == request.auth.uid &&
+          incoming().keys().hasAll(['uid', 'createdAt']) &&
+          incoming().keys().hasOnly(['uid', 'reportId', 'createdAt']) &&
+          incoming().uid == request.auth.uid &&
+          (!('reportId' in incoming()) || incoming().reportId == reportId) &&
+          isValidTimestamp(incoming().createdAt);
+
+        allow update: if false;
+
+        allow delete: if hasVerifiedIdentity() && confirmUid == request.auth.uid;
+      }
     }
 
     // --- 3. COMMUNITY VOLUNTEERS (Non-PII, Opt-In Helper Profile) ---
@@ -524,7 +601,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'incidentId', 'userId', 'createdAt', 'updatedAt', 'emergencyType',
-          'status', 'location', 'locationAccuracy', 'relayStatus'
+          'status', 'location', 'locationAccuracy', 'relayStatus', 'incidentToken'
         ]) &&
         isValidEmergencyEvent(incoming(), request.auth.uid, incidentId);
 
@@ -571,19 +648,20 @@ service cloud.firestore {
       allow delete: if hasVerifiedIdentity() && isValidId(relayLogId) && existing().relayUserId == request.auth.uid;
     }
 
-    // --- 6. LIVE LOCATION SHARES (Owner + Explicitly Authorized Recipient Emails Only) ---
+    // --- 6. LIVE LOCATION SHARES (Owner + Authorized UID or Verified Email Recipients While Active & Unexpired) ---
     match /location_shares/{shareId} {
       allow get: if isSignedIn() && isValidId(shareId) && (
         existing().ownerUid == request.auth.uid ||
-        (request.auth.token.email != null &&
-         existing().active == true &&
-         request.auth.token.email in existing().sharedWithEmails)
+        isAuthorizedLocationShareRecipient()
       );
 
       allow list: if isSignedIn() && (
         existing().ownerUid == request.auth.uid ||
-        (request.auth.token.email != null &&
-         existing().active == true &&
+        (existing().active == true &&
+         request.auth.uid in existing().sharedWithUids) ||
+        (existing().active == true &&
+         request.auth.token.email != null &&
+         request.auth.token.email_verified == true &&
          request.auth.token.email in existing().sharedWithEmails)
       );
 
@@ -595,7 +673,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'ownerUid', 'ownerName', 'latitude', 'longitude', 'accuracyMeters',
-          'locationLabel', 'sharedWithEmails', 'active', 'expiresAtMs', 'createdAt', 'updatedAt'
+          'locationLabel', 'sharedWithEmails', 'sharedWithUids', 'active', 'expiresAtMs', 'createdAt', 'updatedAt'
         ]) &&
         isValidLiveLocationShare(incoming(), shareId);
 
@@ -606,7 +684,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'ownerName', 'latitude', 'longitude', 'accuracyMeters',
-          'locationLabel', 'sharedWithEmails', 'active', 'expiresAtMs', 'updatedAt'
+          'locationLabel', 'sharedWithEmails', 'sharedWithUids', 'active', 'expiresAtMs', 'updatedAt'
         ]);
 
       allow delete: if isOwner(shareId) && isValidId(shareId);

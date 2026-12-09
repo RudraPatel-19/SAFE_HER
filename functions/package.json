@@ -1,0 +1,22 @@
+{
+  "name": "safeher-functions",
+  "description": "SafeHer Firebase Cloud Functions v2 backend for SOS push fan-out, live share notifications, assistance alerts, BLE relay correlation, and share expiry cleanup.",
+  "engines": {
+    "node": "20"
+  },
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc",
+    "build:watch": "tsc --watch",
+    "serve": "npm run build && firebase emulators:start --only functions,firestore",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  },
+  "private": true
+}
