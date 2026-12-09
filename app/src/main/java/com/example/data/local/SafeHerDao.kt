@@ -116,6 +116,12 @@ interface SafeHerDao {
     @Query("UPDATE offline_map_regions SET isActive = CASE WHEN regionId = :regionId THEN 1 ELSE 0 END")
     suspend fun setActiveOfflineMapRegion(regionId: String)
 
+    @Query("UPDATE offline_map_regions SET status = 'PAUSED', updatedAtMs = :updatedAtMs WHERE status = 'DOWNLOADING'")
+    suspend fun markStaleDownloadsPaused(updatedAtMs: Long = System.currentTimeMillis())
+
+    @Query("SELECT * FROM offline_map_regions WHERE status = 'READY' ORDER BY updatedAtMs DESC LIMIT 1")
+    suspend fun getLatestReadyOfflineMapRegion(): OfflineMapRegionEntity?
+
     @Query("DELETE FROM offline_map_regions WHERE regionId = :regionId")
     suspend fun deleteOfflineMapRegion(regionId: String)
 

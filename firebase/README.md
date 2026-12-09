@@ -1,32 +1,25 @@
 # SafeHer Shared Firebase Backend
 
-Both the **Android** (Kotlin + Jetpack Compose) and **iOS** (Swift + SwiftUI) apps connect to the same Firebase project and the same named Cloud Firestore database.
-
-## Shared Backend Identifiers
+Both the **Android** (`app/`) and **iOS** (`ios/`) applications connect to the same Firebase project and named Cloud Firestore database:
 
 - **Named Cloud Firestore Database ID:** `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`
-- **Authentication Provider:** Firebase Authentication (Email/Password with email verification enforced in `firestore.rules`)
+- **Authentication:** Firebase Authentication (Email/Password — must be enabled in Firebase Console → Authentication → Sign-in method)
 - **App Attestation:** Firebase App Check (Play Integrity / Debug on Android; App Attest / Debug on iOS)
+- **Storage:** Firebase Storage is not used; evidence files stay encrypted on device (`AES-256-GCM`).
 
-## Configuration Files
+## Configuration Paths
 
-- **Security Rules:** `firestore.rules` (at repository root in the AI Studio workspace; moved into `firebase/firestore.rules` when running `scripts/reorganize-for-github.sh` on your local GitHub clone)
-- **Firebase CLI Config:** `firebase.json` (at repository root in AI Studio; moved into `firebase/firebase.json` locally)
-- **Schema Blueprint:** `firebase-blueprint.json`
-- **Composite Indexes:** `firebase/firestore.indexes.json`
-- **Rules Emulator Tests:** `scripts/firestore.test.js`
+- `firestore.rules` (repository root — zero-trust rules allowing newly registered authenticated users to manage their own `users/{uid}` while blocking all cross-user private access)
+- `firebase.json` (repository root — database target & local emulator config)
+- `firebase-blueprint.json` (repository root — schema blueprint)
+- `firebase/firestore.indexes.json` (composite Firestore indexes)
+- `scripts/firestore.test.js` (10-test Firestore Emulator security rules suite)
 
-## Deploying Rules & Indexes
+## Commands
 
 ```bash
-# Deploy Firestore rules and indexes to your existing Firebase project
+firebase emulators:exec --only firestore "node --test scripts/firestore.test.js"
 firebase deploy --only firestore:rules,firestore:indexes
-
-# Run local Firestore security rules test suite against the emulator
-FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test scripts/firestore.test.js
 ```
 
-## Credential Safety
-
-- Never commit real `google-services.json`, `GoogleService-Info.plist`, service account JSONs, or `.env` files.
-- Use `app/google-services.json.example` (Android) and `ios/GoogleService-Info.plist.example` (iOS) as templates.
+See [`docs/security/security-and-firebase.md`](../docs/security/security-and-firebase.md) for full security details.

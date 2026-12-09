@@ -111,7 +111,9 @@ fun SafeHerAuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
-    val cloudRepo = remember(context) { SafeHerCloudRepository(context.applicationContext) }
+    val cloudRepo = remember(context) {
+        runCatching { SafeHerCloudRepository(context.applicationContext) }.getOrNull()
+    }
 
     var selectedTab by remember { mutableStateOf(AuthTab.EMAIL_SIGN_IN) }
 
@@ -187,11 +189,11 @@ fun SafeHerAuthScreen(
                         prefsStore.setCachedPhone(e164Phone)
                     },
                     onCreateProfile = { _, name, mail, phone ->
-                        cloudRepo.ensureUserProfile(
+                        cloudRepo?.ensureUserProfile(
                             fullName = name,
                             email = mail,
                             phone = phone
-                        )
+                        ) ?: Result.failure(IllegalStateException("Cloud profile service unavailable."))
                     }
                 )
                 when (result) {
@@ -691,6 +693,28 @@ fun SafeHerAuthScreen(
                         AuthOperationState.Idle, is AuthOperationState.Loading -> Unit
                     }
 
+                    if (showOfflineModeOption && !isLoading) {
+                        Spacer(Modifier.height(10.dp))
+                        SafeHerOutlinedButton(
+                            text = if (selectedTab == AuthTab.EMAIL_SIGN_IN) {
+                                "Retry Online Sign-In"
+                            } else {
+                                "Retry Creating Account"
+                            },
+                            icon = Icons.Outlined.Email,
+                            onClick = {
+                                if (selectedTab == AuthTab.EMAIL_SIGN_IN) {
+                                    submitEmailSignIn()
+                                } else {
+                                    submitEmailRegistration()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("retry_online_auth_button")
+                        )
+                    }
+
                     Spacer(Modifier.height(12.dp))
                     SafeHerOutlinedButton(
                         text = if (showOfflineModeOption) {
@@ -707,6 +731,16 @@ fun SafeHerAuthScreen(
                             .fillMaxWidth()
                             .testTag("offline_safety_mode_button")
                     )
+                    if (showOfflineModeOption) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Offline Safety Mode works on-device without a Firebase account. Cloud sync and remote contact delivery stay paused until you sign in online.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

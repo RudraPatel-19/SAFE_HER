@@ -193,11 +193,11 @@ fun ProfileScreen(
         }
     }
 
-    val displayName = profile?.fullName?.ifBlank { "Riya Sharma" } ?: "Riya Sharma"
+    val displayName = profile?.fullName?.ifBlank { "SafeHer Member" } ?: "SafeHer Member"
     val displayEmail = profile?.email?.ifBlank { "Local Offline Safety Mode" } ?: "Local Offline Safety Mode"
-    val displayPhone = profile?.phone?.ifBlank { prefs.cachedPhone } ?: prefs.cachedPhone
+    val displayPhone = profile?.phone?.ifBlank { prefs.cachedPhone }?.ifBlank { "Not set" } ?: prefs.cachedPhone.ifBlank { "Not set" }
     val displayDob = profile?.dob?.ifBlank { "Not set" } ?: "Not set"
-    val displayAddress = profile?.address?.ifBlank { "Gandhinagar, Gujarat, India" } ?: "Gandhinagar, Gujarat, India"
+    val displayAddress = profile?.address?.ifBlank { "Not set" } ?: "Not set"
     val displayBlood = profile?.bloodGroup?.ifBlank { "Not set" } ?: "Not set"
 
     Box(
@@ -673,7 +673,7 @@ fun ProfileScreen(
                             iconTint = Color.White,
                             iconBg = RoyalViolet,
                             title = "Verify Email Address (Optional)",
-                            subtitle = "Tap to resend verification link to ${profile?.email.orEmpty()}",
+                            subtitle = "Tap to resend verification link to ${profile.email}",
                             trailingBadgeText = "Unverified",
                             trailingBadgeColor = RoyalViolet,
                             testTag = "profile_verify_email_row",

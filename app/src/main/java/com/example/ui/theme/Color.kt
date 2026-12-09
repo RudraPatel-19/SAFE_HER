@@ -20,9 +20,9 @@ val BrandSecondaryDark = Color(0xFF70419E)    // High-contrast Pressed Accent
 val BrandSecondarySoft = Color(0xFFF8F6FA)    // Soft Lavender Surface (#F8F6FA)
 
 // Semantic Safety Status Colors
-val BrandSuccess = Color(0xFF22C55E)          // Emerald Green (#22C55E)
-val BrandSuccessDark = Color(0xFF15803D)      // Accessible Emerald text
-val BrandSuccessSoft = Color(0xFFECFDF5)      // Soft Emerald Tint
+val BrandSuccess = Color(0xFF4CAF50)          // SafeHer Success Green (#4CAF50)
+val BrandSuccessDark = Color(0xFF2E7D32)      // Accessible Success text
+val BrandSuccessSoft = Color(0xFFE8F5E9)      // Soft Success Tint
 
 val BrandWarning = Color(0xFFF59E0B)          // Amber (#F59E0B)
 val BrandWarningDark = Color(0xFFB45309)      // Accessible Amber text

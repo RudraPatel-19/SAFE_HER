@@ -11,6 +11,7 @@ struct AuthSession: Equatable {
 
 enum AuthRepositoryError: LocalizedError, Equatable {
     case firebaseNotConfigured(String)
+    case providerDisabled
     case validation(String)
     case invalidCredentials
     case emailAlreadyInUse
@@ -20,20 +21,31 @@ enum AuthRepositoryError: LocalizedError, Equatable {
     case emailVerificationRequired
     case operationFailed(String)
 
+    var isProviderOrNetworkUnavailable: Bool {
+        switch self {
+        case .providerDisabled, .networkUnavailable, .firebaseNotConfigured:
+            return true
+        default:
+            return false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .firebaseNotConfigured(let message):
             return message
+        case .providerDisabled:
+            return "Email/Password sign-in is not enabled yet in Firebase Console (Authentication -> Sign-in method). Enable it there or continue in Local Offline Safety Mode."
         case .validation(let message):
             return message
         case .invalidCredentials:
             return "Invalid email or password."
         case .emailAlreadyInUse:
-            return "Unable to complete sign up with this email. Try signing in or resetting your password."
+            return "This email is already registered. Try signing in or resetting your password."
         case .weakPassword:
             return "Password does not meet security requirements."
         case .networkUnavailable:
-            return "Network unavailable. Check your internet connection and try again."
+            return "Network unavailable. Check your internet connection or continue in Local Offline Safety Mode."
         case .rateLimited:
             return "Too many attempts. Please wait a few minutes before trying again."
         case .emailVerificationRequired:
@@ -77,6 +89,18 @@ final class AuthRepository: ObservableObject {
                 self.hasResolvedInitialState = true
             }
         }
+    }
+
+    /// Prevents cold start from stalling indefinitely on SplashView if Firebase Auth's
+    /// initial state callback is delayed on poor or offline networks.
+    func resolveInitialStateFallback() {
+        guard !hasResolvedInitialState else { return }
+        if firebaseConfig.state.isConfigured {
+            currentSession = Auth.auth().currentUser.map(Self.mapUser)
+        } else {
+            currentSession = nil
+        }
+        hasResolvedInitialState = true
     }
 
     func signUp(fullName: String, email: String, password: String) async throws -> AuthSession {
@@ -190,6 +214,26 @@ final class AuthRepository: ObservableObject {
         currentSession = nil
     }
 
+    func deleteAccount() async throws {
+        try ensureConfigured()
+        guard let user = Auth.auth().currentUser else {
+            currentSession = nil
+            return
+        }
+        do {
+            try await user.delete()
+            currentSession = nil
+        } catch {
+            let nsError = error as NSError
+            if let code = AuthErrorCode(rawValue: nsError.code), code == .requiresRecentLogin {
+                throw AuthRepositoryError.operationFailed(
+                    "For security, please sign in again before permanently deleting your account."
+                )
+            }
+            throw Self.mapGenericAuthError(error)
+        }
+    }
+
     private func ensureConfigured() throws {
         if case .misconfigured(let message) = firebaseConfig.state {
             throw AuthRepositoryError.firebaseNotConfigured(message)
@@ -205,13 +249,27 @@ final class AuthRepository: ObservableObject {
         )
     }
 
+    private static func isProviderDisabledRaw(_ error: Error) -> Bool {
+        let message = error.localizedDescription.uppercased()
+        return message.contains("OPERATION_NOT_ALLOWED")
+            || message.contains("CONFIGURATION_NOT_FOUND")
+            || message.contains("PASSWORD_LOGIN_DISABLED")
+            || message.contains("ADMIN_RESTRICTED_OPERATION")
+            || message.contains("17006")
+    }
+
     /// Non-enumerating sign-in error mapper.
     static func mapSignInError(_ error: Error) -> AuthRepositoryError {
+        if isProviderDisabledRaw(error) {
+            return .providerDisabled
+        }
         let nsError = error as NSError
         guard let code = AuthErrorCode(rawValue: nsError.code) else {
             return .operationFailed("Authentication failed. Please try again.")
         }
         switch code {
+        case .operationNotAllowed:
+            return .providerDisabled
         case .userNotFound, .wrongPassword, .invalidCredential, .invalidEmail, .userDisabled:
             return .invalidCredentials
         case .networkError:
@@ -224,11 +282,16 @@ final class AuthRepository: ObservableObject {
     }
 
     static func mapSignUpError(_ error: Error) -> AuthRepositoryError {
+        if isProviderDisabledRaw(error) {
+            return .providerDisabled
+        }
         let nsError = error as NSError
         guard let code = AuthErrorCode(rawValue: nsError.code) else {
             return .operationFailed("Unable to create account. Please try again.")
         }
         switch code {
+        case .operationNotAllowed:
+            return .providerDisabled
         case .emailAlreadyInUse:
             return .emailAlreadyInUse
         case .weakPassword:
@@ -245,11 +308,16 @@ final class AuthRepository: ObservableObject {
     }
 
     private static func mapGenericAuthError(_ error: Error) -> AuthRepositoryError {
+        if isProviderDisabledRaw(error) {
+            return .providerDisabled
+        }
         let nsError = error as NSError
         guard let code = AuthErrorCode(rawValue: nsError.code) else {
             return .operationFailed("Request failed. Please try again.")
         }
         switch code {
+        case .operationNotAllowed:
+            return .providerDisabled
         case .networkError:
             return .networkUnavailable
         case .tooManyRequests:

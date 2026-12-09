@@ -48,10 +48,11 @@ fun handleFirestoreError(
     }
 
     val safeErrorMsg = SafeHerSecurityLogger.redactSecrets(rootError.message ?: rootError::class.java.simpleName)
+    val safePath = redactUserIdInPath(SafeHerSecurityLogger.redactSecrets(path.orEmpty()))
     val errorInfoJson = JSONObject().apply {
         put("error", safeErrorMsg)
         put("operationType", operationType.value)
-        put("path", SafeHerSecurityLogger.redactSecrets(path.orEmpty()))
+        put("path", safePath)
         put("authInfo", authInfoJson)
     }
 
@@ -63,4 +64,9 @@ fun handleFirestoreError(
     )
     Log.e("FirestoreError", "Firestore Error: $jsonString")
     return jsonString
+}
+
+internal fun redactUserIdInPath(path: String): String {
+    if (path.isBlank()) return ""
+    return path.replace(Regex("(users|volunteers)/[^/\\s]+"), "$1/[redacted]")
 }

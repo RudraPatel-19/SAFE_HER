@@ -593,7 +593,10 @@ fun performSafeSignOut(
             } catch (e: Exception) {
                 Log.w(EMAIL_AUTH_TAG, "Sign-out pre-cleanup warning: ${e::class.java.simpleName}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
+                    .onFailure { err ->
+                        Log.w(EMAIL_AUTH_TAG, "Firebase sign-out skipped: ${err::class.java.simpleName}")
+                    }
                 onSignOutComplete()
             }
         }

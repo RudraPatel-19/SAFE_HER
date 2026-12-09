@@ -3,6 +3,11 @@ package com.example
 import com.example.features.maps.MapBounds
 import com.example.features.maps.OfflineMapCatalog
 import com.example.features.maps.OfflineMapTileMath
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -78,5 +83,31 @@ class OfflineMapAndSyncTest {
         assertEquals("512 B", OfflineMapTileMath.formatBytes(512L))
         assertEquals("48 KB", OfflineMapTileMath.formatBytes(48L * 1024L))
         assertEquals("2.5 MB", OfflineMapTileMath.formatBytes((2.5 * 1_048_576).toLong()))
+    }
+
+    @Test
+    fun syncCoordinator_serializesConcurrentSyncAttemptsWithoutOverlap() {
+        val overlapDetected = java.util.concurrent.atomic.AtomicBoolean(false)
+        val inCriticalSection = java.util.concurrent.atomic.AtomicBoolean(false)
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+
+        runBlocking {
+            val jobs = (1..4).map {
+                launch(Dispatchers.Default) {
+                    com.example.workers.OfflineSyncCoordinator.syncMutex.withLock {
+                        if (!inCriticalSection.compareAndSet(false, true)) {
+                            overlapDetected.set(true)
+                        }
+                        delay(15L)
+                        completed.incrementAndGet()
+                        inCriticalSection.set(false)
+                    }
+                }
+            }
+            jobs.forEach { it.join() }
+        }
+
+        assertFalse(overlapDetected.get())
+        assertEquals(4, completed.get())
     }
 }

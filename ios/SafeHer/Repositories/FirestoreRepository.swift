@@ -122,7 +122,9 @@ final class FirestoreRepository {
     }
 
     func createIncident(uid: String, incident: IncidentRecord, isEmailVerified: Bool) async throws {
-        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        // Emergency SOS writes are permitted for any authenticated account (matching firestore.rules)
+        // so newly registered users are never blocked during an active emergency.
+        _ = isEmailVerified
         let db = try firebaseConfig.firestore()
         try await db
             .collection(SafeHerCollection.users)
@@ -140,7 +142,7 @@ final class FirestoreRepository {
         deliveryStatus: IncidentDeliveryStatus,
         isEmailVerified: Bool
     ) async throws {
-        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        _ = isEmailVerified
         guard !currentStatus.isTerminal else {
             throw FirestoreRepositoryError.terminalRecordImmutable
         }
@@ -253,7 +255,7 @@ final class FirestoreRepository {
     // Rule 4 Enforcement: No read methods exist for `emergency_events` anywhere in the iOS client.
 
     func createEmergencyEvent(_ payload: EmergencyEventWritePayload, isEmailVerified: Bool) async throws {
-        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        _ = isEmailVerified
         let db = try firebaseConfig.firestore()
         try await db
             .collection(SafeHerCollection.emergencyEvents)
@@ -262,7 +264,7 @@ final class FirestoreRepository {
     }
 
     func updateEmergencyEvent(_ payload: EmergencyEventWritePayload, isEmailVerified: Bool) async throws {
-        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        _ = isEmailVerified
         let db = try firebaseConfig.firestore()
         try await db
             .collection(SafeHerCollection.emergencyEvents)
@@ -273,11 +275,56 @@ final class FirestoreRepository {
     // MARK: - 10. Emergency Relay Logs (emergency_relay_logs/{relayLogId})
 
     func createRelayLog(_ record: EmergencyRelayLogRecord, isEmailVerified: Bool) async throws {
-        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
+        _ = isEmailVerified
         let db = try firebaseConfig.firestore()
         try await db
             .collection(SafeHerCollection.emergencyRelayLogs)
             .document(record.id)
             .setData(record.toFirestoreCreateData(), merge: false)
+    }
+
+    // MARK: - 11. Complete Owner Account Data Deletion
+
+    /// Deletes all user-owned Firestore documents across subcollections and top-level owner collections.
+    func deleteAccountData(uid: String) async throws {
+        let db = try firebaseConfig.firestore()
+        let userDoc = db.collection(SafeHerCollection.users).document(uid)
+        var refs: [DocumentReference] = []
+
+        for sub in [
+            SafeHerCollection.guardians,
+            SafeHerCollection.incidents,
+            SafeHerCollection.journeys,
+            "evidence"
+        ] {
+            let snap = try await userDoc.collection(sub).getDocuments()
+            refs.append(contentsOf: snap.documents.map(\.reference))
+        }
+
+        let ownerQueries: [Query] = [
+            db.collection(SafeHerCollection.emergencyEvents).whereField("userId", isEqualTo: uid),
+            db.collection(SafeHerCollection.emergencyRelayLogs).whereField("relayUserId", isEqualTo: uid),
+            db.collection(SafeHerCollection.communityReports).whereField("authorUid", isEqualTo: uid)
+        ]
+        for query in ownerQueries {
+            let snap = try await query.getDocuments()
+            refs.append(contentsOf: snap.documents.map(\.reference))
+        }
+
+        let volunteerRef = db.collection(SafeHerCollection.volunteers).document(uid)
+        if let volunteerSnap = try? await volunteerRef.getDocument(), volunteerSnap.exists {
+            refs.append(volunteerRef)
+        }
+        refs.append(userDoc)
+
+        let chunkSize = 450
+        for start in stride(from: 0, to: refs.count, by: chunkSize) {
+            let end = min(start + chunkSize, refs.count)
+            let batch = db.batch()
+            for ref in refs[start..<end] {
+                batch.deleteDocument(ref)
+            }
+            try await batch.commit()
+        }
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AuthView: View {
     @ObservedObject var viewModel: AuthViewModel
+    var onContinueOffline: () -> Void = {}
 
     var body: some View {
         NavigationStack {
@@ -88,6 +89,46 @@ struct AuthView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(SafeHerTheme.darkLavender)
                         .disabled(viewModel.isLoading)
+                    }
+
+                    if viewModel.isProviderOrNetworkUnavailable && !viewModel.isLoading {
+                        Button {
+                            Task { await viewModel.submit() }
+                        } label: {
+                            Label(
+                                viewModel.isSignUpMode ? "Retry Creating Account" : "Retry Online Sign-In",
+                                systemImage: "arrow.clockwise"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(SafeHerTheme.darkLavender)
+                    }
+
+                    Button {
+                        onContinueOffline()
+                    } label: {
+                        Label(
+                            viewModel.isProviderOrNetworkUnavailable
+                                ? "Continue in Local Offline Safety Mode"
+                                : "Use Offline Safety Mode (No Internet)",
+                            systemImage: "lock.shield"
+                        )
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(SafeHerTheme.darkLavender)
+                    .disabled(viewModel.isLoading)
+
+                    if viewModel.isProviderOrNetworkUnavailable {
+                        Text("Offline Safety Mode stays on-device without a Firebase session. Cloud sync and remote contact delivery remain paused until online sign-in succeeds.")
+                            .font(.caption)
+                            .foregroundStyle(SafeHerTheme.secondaryText)
+                            .multilineTextAlignment(.center)
                     }
                 }
                 .padding(20)

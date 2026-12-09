@@ -381,7 +381,7 @@ service cloud.firestore {
     // --- 2. COMMUNITY SAFETY REPORTS (Non-PII, Query-Enforced Visibility) ---
     match /community_reports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) &&
-        (existing().visibility == 'COMMUNITY' || existing().authorUid == request.auth.uid);
+        (resource == null || existing().visibility == 'COMMUNITY' || existing().authorUid == request.auth.uid);
       allow list: if isSignedIn() &&
         (existing().visibility == 'COMMUNITY' || existing().authorUid == request.auth.uid);
 

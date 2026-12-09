@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -82,6 +83,9 @@ class OfflineMapManager(
     val regionsFlow: Flow<List<OfflineMapRegionEntity>> = dao.observeOfflineMapRegions()
 
     init {
+        scope.launch {
+            runCatching { dao.markStaleDownloadsPaused() }
+        }
         refreshStorageStats()
     }
 
@@ -321,6 +325,17 @@ class OfflineMapManager(
                         "Could not download tiles for ${candidate.name}. Check your internet connection and retry."
                 }
             } catch (e: CancellationException) {
+                if (cancelRequested.get()) {
+                    withContext(NonCancellable) {
+                        dao.updateOfflineMapProgress(
+                            regionId = safeRegionId,
+                            downloaded = completedTiles,
+                            sizeBytes = totalBytes,
+                            status = STATUS_CANCELLED
+                        )
+                        _statusBanner.value = "Download cancelled for ${candidate.name}."
+                    }
+                }
                 throw e
             } catch (e: Exception) {
                 Log.w(OFFLINE_MAP_TAG, "Offline map download error: ${e::class.java.simpleName}")
@@ -379,6 +394,12 @@ class OfflineMapManager(
             val dir = File(mapsRootDir, safeId)
             runCatching { dir.deleteRecursively() }
             dao.deleteOfflineMapRegion(safeId)
+            if (dao.getActiveOfflineMapRegion() == null) {
+                val fallbackReady = dao.getLatestReadyOfflineMapRegion()
+                if (fallbackReady != null) {
+                    dao.setActiveOfflineMapRegion(fallbackReady.regionId)
+                }
+            }
             refreshStorageStats()
             _statusBanner.value = "Deleted offline map and freed device storage."
         }

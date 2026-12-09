@@ -31,14 +31,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -51,32 +52,53 @@ import com.example.ui.components.SafeHerSoftBackdrop
 import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.BrandSecondary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun SafeHerSplashScreen(
+    isStartupReady: Boolean = true,
     onFinished: () -> Unit
 ) {
-    val scale = remember { Animatable(0.88f) }
-    val alpha = remember { Animatable(0f) }
-    val progress = remember { Animatable(0f) }
+    val scale = remember { Animatable(0.94f) }
+    val progress = remember { Animatable(0.15f) }
+    var animationCompleted by remember { mutableStateOf(false) }
+    var finishedDispatched by remember { mutableStateOf(false) }
+
+    fun finishOnce() {
+        if (!finishedDispatched) {
+            finishedDispatched = true
+            onFinished()
+        }
+    }
 
     LaunchedEffect(Unit) {
-        scale.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+        withTimeoutOrNull(600L) {
+            scale.animateTo(1f, animationSpec = tween(320, easing = FastOutSlowInEasing))
+        }
     }
     LaunchedEffect(Unit) {
-        alpha.animateTo(1f, animationSpec = tween(360))
+        withTimeoutOrNull(1100L) {
+            progress.animateTo(1f, animationSpec = tween(750, easing = FastOutSlowInEasing))
+            delay(80L)
+        }
+        animationCompleted = true
     }
+    // Hard safety cap so splash can never hang even if startup readiness or animations stall.
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, animationSpec = tween(900, easing = FastOutSlowInEasing))
-        delay(100L)
-        onFinished()
+        delay(1800L)
+        finishOnce()
+    }
+    LaunchedEffect(animationCompleted, isStartupReady) {
+        if (animationCompleted && isStartupReady) {
+            finishOnce()
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .clickable { onFinished() }
+            .clickable { finishOnce() }
             .testTag("safeher_splash_screen")
     ) {
         SafeHerSoftBackdrop()
@@ -86,8 +108,7 @@ fun SafeHerSplashScreen(
                 .align(Alignment.Center)
                 .padding(horizontal = 28.dp)
                 .widthIn(max = 420.dp)
-                .scale(scale.value)
-                .alpha(alpha.value),
+                .scale(scale.value),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(

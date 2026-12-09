@@ -20,6 +20,7 @@ struct AppCoordinatorView: View {
     @StateObject private var communityViewModel: CommunityReportsViewModel
 
     @State private var selectedTab: MainTab = .dashboard
+    @State private var isLocalOfflineSafetyMode: Bool = false
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -66,22 +67,36 @@ struct AppCoordinatorView: View {
 
     var body: some View {
         Group {
-            if case .misconfigured(let reason) = environment.firebaseState {
-                FirebaseMisconfiguredView(reason: reason)
+            if isLocalOfflineSafetyMode {
+                mainTabShell
+            } else if case .misconfigured(let reason) = environment.firebaseState {
+                FirebaseMisconfiguredView(
+                    reason: reason,
+                    onContinueOffline: {
+                        hasCompletedOnboarding = true
+                        isLocalOfflineSafetyMode = true
+                    }
+                )
             } else if !authRepository.hasResolvedInitialState {
                 SplashView()
-            } else if !hasCompletedOnboarding {
+                    .task {
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        authRepository.resolveInitialStateFallback()
+                    }
+            } else if !hasCompletedOnboarding && authRepository.currentSession == nil {
                 OnboardingView {
                     hasCompletedOnboarding = true
                 }
-            } else if let session = authRepository.currentSession {
-                if !session.isEmailVerified {
-                    EmailVerificationView(email: session.email, viewModel: authViewModel)
-                } else {
-                    mainTabShell
-                }
+            } else if authRepository.currentSession != nil {
+                mainTabShell
             } else {
-                AuthView(viewModel: authViewModel)
+                AuthView(
+                    viewModel: authViewModel,
+                    onContinueOffline: {
+                        hasCompletedOnboarding = true
+                        isLocalOfflineSafetyMode = true
+                    }
+                )
             }
         }
         .tint(SafeHerTheme.darkLavender)
@@ -94,6 +109,11 @@ struct AppCoordinatorView: View {
                 sosViewModel: sosViewModel,
                 networkMonitor: environment.networkMonitor,
                 offlineSyncCoordinator: environment.offlineSyncCoordinator,
+                isLocalOfflineSafetyMode: isLocalOfflineSafetyMode,
+                isEmailUnverified: authRepository.currentSession?.isEmailVerified == false,
+                onSignInOnline: {
+                    isLocalOfflineSafetyMode = false
+                },
                 onSelectTab: { tab in selectedTab = tab }
             )
             .tabItem {

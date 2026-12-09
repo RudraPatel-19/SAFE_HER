@@ -37,6 +37,7 @@ enum BleEmergencyPacketCodec {
     static let frameBytes = 18
     static let maxHops = 5
     static let defaultTtlMinutes = 60
+    static let maxFutureSkewSec: UInt64 = 600 // 10 minutes max future clock skew
 
     private static let magic0: UInt8 = 0x53 // 'S'
     private static let magic1: UInt8 = 0x48 // 'H'
@@ -101,6 +102,7 @@ enum BleEmergencyPacketCodec {
             | UInt32(data[12])
         let ttlMinutes = max(5, Int(data[13]) * 5)
 
+        guard UInt64(ts) <= nowEpochSec + maxFutureSkewSec else { return nil }
         let frame = BleEmergencyFrame(
             incidentToken: tokenHex,
             isDuress: isDuress,
@@ -137,9 +139,12 @@ enum BleEmergencyPacketCodec {
     }
 }
 
-/// Pure, unit-testable BLE relay decision engine (deduplication, expiry, max-hop enforcement).
+/// Pure, unit-testable BLE relay decision engine (bounded replay deduplication, expiry, max-hop enforcement).
 final class BleRelayEngine {
-    private var seenTokens: Set<String> = []
+    static let maxTrackedTokens = 256
+
+    private var seenExpiriesSec: [String: UInt64] = [:]
+    private var insertionOrder: [String] = []
 
     enum ReceiveDecision: Equatable {
         case acceptedForRelay(BleEmergencyFrame, forwardedFrame: BleEmergencyFrame?)
@@ -148,18 +153,35 @@ final class BleRelayEngine {
     }
 
     func processIncomingData(_ raw: Data, nowEpochSec: UInt64 = UInt64(Date().timeIntervalSince1970)) -> ReceiveDecision {
+        pruneExpired(nowEpochSec: nowEpochSec)
         guard let frame = BleEmergencyPacketCodec.decode(raw, nowEpochSec: nowEpochSec) else {
             return .rejectedInvalidOrExpired
         }
-        guard !seenTokens.contains(frame.incidentToken) else {
+        if let expiry = seenExpiriesSec[frame.incidentToken], expiry >= nowEpochSec {
             return .ignoredDuplicate
         }
-        seenTokens.insert(frame.incidentToken)
+        if seenExpiriesSec.count >= Self.maxTrackedTokens, let oldest = insertionOrder.first {
+            insertionOrder.removeFirst()
+            seenExpiriesSec.removeValue(forKey: oldest)
+        }
+        seenExpiriesSec[frame.incidentToken] = frame.expiresAtEpochSec
+        insertionOrder.append(frame.incidentToken)
         return .acceptedForRelay(frame, forwardedFrame: frame.nextHopFrame())
     }
 
+    private func pruneExpired(nowEpochSec: UInt64) {
+        let expiredKeys = seenExpiriesSec.compactMap { (key, exp) in exp < nowEpochSec ? key : nil }
+        guard !expiredKeys.isEmpty else { return }
+        let expiredSet = Set(expiredKeys)
+        for key in expiredKeys {
+            seenExpiriesSec.removeValue(forKey: key)
+        }
+        insertionOrder.removeAll { expiredSet.contains($0) }
+    }
+
     func reset() {
-        seenTokens.removeAll()
+        seenExpiriesSec.removeAll()
+        insertionOrder.removeAll()
     }
 }
 
@@ -309,6 +331,9 @@ extension CoreBluetoothRelayService: CBCentralManagerDelegate {
         case .acceptedForRelay(let frame, _):
             DispatchQueue.main.async {
                 self.detectedFrames.insert(frame, at: 0)
+                if self.detectedFrames.count > 50 {
+                    self.detectedFrames.removeLast(self.detectedFrames.count - 50)
+                }
                 self.onAcceptedRelayFrame?(frame)
             }
         case .ignoredDuplicate, .rejectedInvalidOrExpired:

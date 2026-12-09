@@ -158,6 +158,8 @@ fun OfflineMapsScreen(
     var viewerCenterLat by remember { mutableDoubleStateOf(selectedCandidate.bounds.centerLat) }
     var viewerCenterLng by remember { mutableDoubleStateOf(selectedCandidate.bounds.centerLng) }
     var viewedRegionId by remember { mutableStateOf(activeRegion?.regionId ?: selectedCandidate.regionId) }
+    var userManuallySelected by remember { mutableStateOf(false) }
+    var tileCacheResetNonce by remember { mutableIntStateOf(0) }
 
     var regionPendingDelete by remember { mutableStateOf<OfflineMapRegionEntity?>(null) }
 
@@ -169,13 +171,32 @@ fun OfflineMapsScreen(
         )
     }
 
-    LaunchedEffect(activeRegion?.regionId) {
-        if (activeRegion != null && viewedRegionId.isBlank()) {
-            viewedRegionId = activeRegion.regionId
+    fun applyRegionToViewer(region: OfflineMapRegionEntity) {
+        val restored = OfflineMapCandidate(
+            regionId = region.regionId,
+            name = region.name,
+            stateOrDistrict = region.stateOrDistrict,
+            bounds = MapBounds(region.minLat, region.maxLat, region.minLng, region.maxLng),
+            minZoom = region.minZoom,
+            maxZoom = region.maxZoom,
+            sourceLabel = "Downloaded"
+        )
+        selectedCandidate = restored
+        viewedRegionId = restored.regionId
+        viewerCenterLat = restored.bounds.centerLat
+        viewerCenterLng = restored.bounds.centerLng
+        viewerZoom = restored.minZoom.coerceIn(11, 13)
+    }
+
+    // Automatically restore persisted Active downloaded map when Room finishes loading after restart
+    LaunchedEffect(activeRegion?.regionId, activeRegion?.isActive) {
+        if (activeRegion != null && !userManuallySelected) {
+            applyRegionToViewer(activeRegion)
         }
     }
 
-    fun selectCandidate(candidate: OfflineMapCandidate) {
+    fun selectCandidate(candidate: OfflineMapCandidate, manual: Boolean = true) {
+        if (manual) userManuallySelected = true
         selectedCandidate = candidate
         viewedRegionId = candidate.regionId
         viewerCenterLat = candidate.bounds.centerLat
@@ -284,6 +305,7 @@ fun OfflineMapsScreen(
                                 gpsLat = hardwareStatus.latitude,
                                 gpsLng = hardwareStatus.longitude,
                                 downloadedTileTrigger = activeDownload?.downloadedTiles ?: downloadedRegions.sumOf { it.downloadedTiles },
+                                cacheResetNonce = tileCacheResetNonce,
                                 onResolveTileFile = onResolveTileFile,
                                 onPanDelta = { dLat, dLng ->
                                     viewerCenterLat = OfflineMapTileMath.clampLat(viewerCenterLat + dLat)
@@ -473,7 +495,16 @@ fun OfflineMapsScreen(
                             ) {
                                 if (activeDownload.isPaused) {
                                     Button(
-                                        onClick = { onStartDownload(selectedCandidate) },
+                                        onClick = {
+                                            val pausedEntity = downloadedRegions.firstOrNull {
+                                                it.regionId == activeDownload.regionId
+                                            }
+                                            if (pausedEntity != null) {
+                                                onResumeRegion(pausedEntity)
+                                            } else {
+                                                onStartDownload(selectedCandidate)
+                                            }
+                                        },
                                         colors = ButtonDefaults.buttonColors(containerColor = BrandPrimary),
                                         modifier = Modifier
                                             .weight(1f)
@@ -787,7 +818,10 @@ fun OfflineMapsScreen(
                                 )
                             )
                         },
-                        onSetActive = { onSetActiveRegion(region.regionId) },
+                        onSetActive = {
+                            userManuallySelected = false
+                            onSetActiveRegion(region.regionId)
+                        },
                         onResume = { onResumeRegion(region) },
                         onDelete = { regionPendingDelete = region }
                     )
@@ -812,6 +846,10 @@ fun OfflineMapsScreen(
                 TextButton(
                     onClick = {
                         onDeleteRegion(pendingDelete.regionId)
+                        tileCacheResetNonce++
+                        if (viewedRegionId == pendingDelete.regionId) {
+                            userManuallySelected = false
+                        }
                         regionPendingDelete = null
                     }
                 ) {
@@ -1002,12 +1040,20 @@ private fun OfflineTileMapCanvas(
     gpsLat: Double,
     gpsLng: Double,
     downloadedTileTrigger: Int,
+    cacheResetNonce: Int = 0,
     onResolveTileFile: (regionId: String, z: Int, x: Int, y: Int) -> File?,
     onPanDelta: (dLat: Double, dLng: Double) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tileCache = remember { LruCache<String, ImageBitmap>(48) }
     var tileReloadTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(cacheResetNonce) {
+        if (cacheResetNonce > 0) {
+            tileCache.evictAll()
+            tileReloadTick++
+        }
+    }
 
     val centerXFrac = OfflineMapTileMath.latLngToTileXFraction(centerLng, zoom)
     val centerYFrac = OfflineMapTileMath.latLngToTileYFraction(centerLat, zoom)

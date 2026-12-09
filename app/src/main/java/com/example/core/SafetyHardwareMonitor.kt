@@ -72,15 +72,30 @@ class SafetyHardwareMonitor(private val context: Context) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            updateConnectivityFromSystem()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val wasOffline = !_status.value.online
-            _status.value = _status.value.copy(online = true)
-            if (wasOffline) {
+            _status.value = _status.value.copy(online = validated)
+            if (wasOffline && validated) {
                 onOnlineRestoredCallback?.invoke()
             }
         }
 
         override fun onLost(network: Network) {
             _status.value = _status.value.copy(online = checkCurrentlyOnline())
+        }
+    }
+
+    private fun updateConnectivityFromSystem() {
+        val nowOnline = checkCurrentlyOnline()
+        val wasOffline = !_status.value.online
+        _status.value = _status.value.copy(online = nowOnline)
+        if (wasOffline && nowOnline) {
+            onOnlineRestoredCallback?.invoke()
         }
     }
 

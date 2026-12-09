@@ -53,10 +53,6 @@ final class OfflineSyncCoordinator: ObservableObject {
             queuedItems = []
             return
         }
-        guard session.isEmailVerified else {
-            lastSyncSummary = "Verify your email to sync \(snapshot.count) pending item(s)."
-            return
-        }
 
         isSyncing = true
         defer { isSyncing = false }

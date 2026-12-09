@@ -465,12 +465,17 @@ fun SosCommandScreen(
                                     HorizontalDivider(color = colors.outlineVariant)
                                     Spacer(Modifier.height(8.dp))
                                     Text(
-                                        text = "Emergency Delivery Checklist",
+                                        text = "Emergency Delivery Lifecycle • ${activeSos.deliveryLifecycleState.displayLabel}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onSurface,
+                                        color = if (activeSos.deliveryLifecycleState.name == "DELIVERY_FAILED") BrandEmergency else colors.onSurface,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = activeSos.deliveryFailureReason ?: activeSos.deliveryLifecycleState.detailText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (activeSos.deliveryFailureReason != null) BrandEmergency else colors.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(6.dp))
                                     SosStatusStepRow(
                                         if (hardware.locationAvailable) {
                                             val acc = if (hardware.locationAccuracyMeters >= 0f) " (±${hardware.locationAccuracyMeters.toInt()}m)" else ""
@@ -480,10 +485,26 @@ fun SosCommandScreen(
                                         },
                                         completed = hardware.locationAvailable
                                     )
-                                    SosStatusStepRow("1. Saved Locally in Offline Queue (${activeSos.packetId})", completed = true)
-                                    SosStatusStepRow("2. Relayed via Bluetooth / Mesh (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0 || meshState.broadcastingSos)
-                                    SosStatusStepRow("3. Transmitted to SafeHer Cloud Backup", completed = activeSos.deliveryStatus == "SYNCED_CLOUD")
-                                    SosStatusStepRow("4. Emergency Contact Receipt (Manual — tap SOS SMS or Call 112)", completed = false)
+                                    SosStatusStepRow("1. Stored Locally in Offline Queue (${activeSos.packetId})", completed = true)
+                                    SosStatusStepRow("2. Best-Effort BLE / Mesh Broadcast (${activeSos.meshHops} hop(s))", completed = activeSos.meshHops > 0 || meshState.broadcastingSos)
+                                    SosStatusStepRow(
+                                        if (activeSos.deliveryLifecycleState.isBackendAccepted) {
+                                            "3. Submitted to SafeHer Cloud Backup (not SMS/112 receipt)"
+                                        } else if (activeSos.deliveryFailureReason != null) {
+                                            "3. Cloud Sync Failed — Queued Locally for Retry"
+                                        } else {
+                                            "3. Pending Cloud Sync (waiting for connectivity)"
+                                        },
+                                        completed = activeSos.deliveryLifecycleState.isBackendAccepted
+                                    )
+                                    SosStatusStepRow(
+                                        if (activeSos.manualAlertHandoffCompleted) {
+                                            "4. Emergency SMS / 112 Dialer Handoff Opened"
+                                        } else {
+                                            "4. External Alert Handoff Pending (tap SOS SMS or Call 112)"
+                                        },
+                                        completed = activeSos.manualAlertHandoffCompleted
+                                    )
                                 }
                             }
 

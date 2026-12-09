@@ -7,7 +7,8 @@ enum SafeHerTheme {
     static let darkLavender = Color(hex: 0x8E5BBE)
     static let emergencyRed = Color(hex: 0xE53935)
     static let emergencyRedDark = Color(hex: 0xB71C1C)
-    static let safeGreen = Color(hex: 0x2E7D32)
+    static let safeGreen = Color(hex: 0x4CAF50)
+    static let safeGreenDark = Color(hex: 0x2E7D32)
     static let warningAmber = Color(hex: 0xED6C02)
 
     // Adaptive surfaces supporting Light and Dark Mode

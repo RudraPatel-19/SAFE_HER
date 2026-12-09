@@ -25,12 +25,12 @@ data class SecurityPreferences(
     val lowBatteryWarningEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val voiceGuardEnabled: Boolean = false,
-    val cachedPhone: String = "+91 98765 43210",
+    val cachedPhone: String = "",
     val darkModeEnabled: Boolean = false,
     val highContrastEnabled: Boolean = false,
-    val homeLocation: String = "Sector 7, Gandhinagar",
-    val workLocation: String = "Infocity Metro & IT Park",
-    val favoriteRoutes: Set<String> = setOf("Infocity Metro Station"),
+    val homeLocation: String = "",
+    val workLocation: String = "",
+    val favoriteRoutes: Set<String> = emptySet(),
     val confirmedReportIds: Set<String> = emptySet(),
     val offlineMapCached: Boolean = true,
     val nightTravelWarnings: Boolean = true,
@@ -100,19 +100,19 @@ class SecurityPrefsStore(private val context: Context) {
             voiceGuardEnabled = p[Keys.VOICE_GUARD_ENABLED] ?: false,
             cachedPhone = KeystoreFieldEncryptor.decryptOrLegacy(
                 p[Keys.CACHED_PHONE].orEmpty(),
-                fallback = "+91 98765 43210"
+                fallback = ""
             ),
             darkModeEnabled = p[Keys.DARK_MODE_ENABLED] ?: false,
             highContrastEnabled = p[Keys.HIGH_CONTRAST_ENABLED] ?: false,
             homeLocation = KeystoreFieldEncryptor.decryptOrLegacy(
                 p[Keys.HOME_LOCATION].orEmpty(),
-                fallback = "Sector 7, Gandhinagar"
+                fallback = ""
             ),
             workLocation = KeystoreFieldEncryptor.decryptOrLegacy(
                 p[Keys.WORK_LOCATION].orEmpty(),
-                fallback = "Infocity Metro & IT Park"
+                fallback = ""
             ),
-            favoriteRoutes = p[Keys.FAVORITE_ROUTES] ?: setOf("Infocity Metro Station"),
+            favoriteRoutes = p[Keys.FAVORITE_ROUTES] ?: emptySet(),
             confirmedReportIds = p[Keys.CONFIRMED_REPORTS] ?: emptySet(),
             offlineMapCached = p[Keys.OFFLINE_MAP_CACHED] ?: true,
             nightTravelWarnings = p[Keys.NIGHT_TRAVEL_WARNINGS] ?: true,
@@ -226,11 +226,11 @@ class SecurityPrefsStore(private val context: Context) {
     }
 
     suspend fun setSavedPlaces(home: String, work: String) {
-        val safeHome = home.trim().ifBlank { "Sector 7, Gandhinagar" }
-        val safeWork = work.trim().ifBlank { "Infocity Metro & IT Park" }
+        val safeHome = home.trim()
+        val safeWork = work.trim()
         context.securityDataStore.edit {
-            it[Keys.HOME_LOCATION] = KeystoreFieldEncryptor.encrypt(safeHome)
-            it[Keys.WORK_LOCATION] = KeystoreFieldEncryptor.encrypt(safeWork)
+            it[Keys.HOME_LOCATION] = if (safeHome.isEmpty()) "" else KeystoreFieldEncryptor.encrypt(safeHome)
+            it[Keys.WORK_LOCATION] = if (safeWork.isEmpty()) "" else KeystoreFieldEncryptor.encrypt(safeWork)
         }
     }
 

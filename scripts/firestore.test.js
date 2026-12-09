@@ -495,3 +495,143 @@ test("Emergency Relay Logs: authenticated relay audit succeeds; cross-user spoof
     })
   );
 });
+
+test("Idempotent Offline Sync: deterministic reportId & packetId existence checks succeed without duplicates; cross-user still denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(5000);
+
+  // 1. Offline community report deterministic ID check before create (resource == null)
+  const reportRef = aliceDb.collection("community_reports").doc("OFFREP-ABC12345");
+  const beforeSnap = await assertSucceeds(reportRef.get());
+  if (beforeSnap.exists) {
+    throw new Error("Expected deterministic offline report doc not to exist yet");
+  }
+  await assertSucceeds(
+    reportRef.set({
+      authorUid: ALICE_UID,
+      visibility: "COMMUNITY",
+      anonymous: false,
+      reporterLabel: "Riya",
+      category: "POOR_LIGHTING",
+      severity: "MEDIUM",
+      locationLabel: "Sector 11 Bus Stop",
+      mapX: 0.42,
+      mapY: 0.61,
+      description: "Streetlights offline near Sector 11 exit.",
+      hasEvidencePhoto: false,
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  const afterSnap = await assertSucceeds(reportRef.get());
+  if (!afterSnap.exists) {
+    throw new Error("Expected deterministic offline report doc to exist after first sync");
+  }
+
+  // 2. Offline SOS incident deterministic packetId check + cross-user denial
+  const incidentRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("incidents")
+    .doc("PKT-99887766");
+  const incBefore = await assertSucceeds(incidentRef.get());
+  if (incBefore.exists) {
+    throw new Error("Expected deterministic SOS packet doc not to exist yet");
+  }
+  await assertSucceeds(
+    incidentRef.set({
+      triggerType: "BUTTON",
+      status: "ACTIVE",
+      silentMode: false,
+      latitude: 23.2156,
+      longitude: 72.6369,
+      locationLabel: "Sector 7",
+      deliveryStatus: "SYNCED_CLOUD",
+      meshHops: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("incidents")
+      .doc("PKT-99887766")
+      .get()
+  );
+});
+
+test("Account Deletion: owner can delete own emergency_events, relay_logs, and community_reports; cross-user delete denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(5000);
+
+  const eventRef = aliceDb.collection("emergency_events").doc("INC-DEL-01");
+  await assertSucceeds(
+    eventRef.set({
+      incidentId: "INC-DEL-01",
+      userId: ALICE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+      emergencyType: "NORMAL",
+      status: "ACTIVE",
+      location: {
+        latitude: 23.2156,
+        longitude: 72.6369,
+        label: "Main Avenue",
+        available: true,
+      },
+      locationAccuracy: 12,
+      relayStatus: "SYNCED",
+    })
+  );
+
+  const relayRef = aliceDb.collection("emergency_relay_logs").doc("RLY-DEL-01");
+  await assertSucceeds(
+    relayRef.set({
+      incidentId: "TOK999",
+      relayUserId: ALICE_UID,
+      relayDeviceReference: "BLE-1122",
+      receivedAt: ts,
+      relayStatus: "SYNCED_CLOUD",
+      hopCount: 1,
+    })
+  );
+
+  const reportRef = aliceDb.collection("community_reports").doc("REP-DEL-01");
+  await assertSucceeds(
+    reportRef.set({
+      authorUid: ALICE_UID,
+      visibility: "COMMUNITY",
+      anonymous: true,
+      reporterLabel: "Anonymous",
+      category: "POOR_LIGHTING",
+      severity: "LOW",
+      locationLabel: "Station Gate",
+      mapX: 0.5,
+      mapY: 0.5,
+      description: "Dim streetlight near north exit.",
+      hasEvidencePhoto: false,
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cross-user deletion must be denied
+  await assertFails(bobDb.collection("emergency_events").doc("INC-DEL-01").delete());
+  await assertFails(bobDb.collection("emergency_relay_logs").doc("RLY-DEL-01").delete());
+  await assertFails(bobDb.collection("community_reports").doc("REP-DEL-01").delete());
+
+  // Owner queries & deletions must succeed
+  await assertSucceeds(aliceDb.collection("emergency_events").where("userId", "==", ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("emergency_relay_logs").where("relayUserId", "==", ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("community_reports").where("authorUid", "==", ALICE_UID).get());
+  await assertSucceeds(eventRef.delete());
+  await assertSucceeds(relayRef.delete());
+  await assertSucceeds(reportRef.delete());
+});
+

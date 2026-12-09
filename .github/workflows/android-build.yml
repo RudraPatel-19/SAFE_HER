@@ -1,38 +1,22 @@
-name: Android CI Build & Unit Tests
+name: Android Build & Debug APK
 
 on:
   push:
-    branches: [ main, develop ]
-    paths:
-      - 'android/**'
-      - 'app/**'
-      - 'gradle/**'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - '.github/workflows/android-build.yml'
+    branches: [ main ]
   pull_request:
-    branches: [ main, develop ]
-    paths:
-      - 'android/**'
-      - 'app/**'
-      - 'gradle/**'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - '.github/workflows/android-build.yml'
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.ref }}
+  group: android-debug-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: Android Unit Tests & Debug APK
+  build-debug-apk:
+    name: Validate, Test & Build Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -49,7 +33,10 @@ jobs:
             echo "root=." >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set up JDK 21
+      - name: Validate Gradle wrapper integrity
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -58,16 +45,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle
+      - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
         with:
           build-root-directory: ${{ steps.paths.outputs.root }}
 
-      - name: Prepare ephemeral debug keystore for CI
+      - name: Prepare ephemeral debug keystore for Debug APK only
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
+            keytool -genkeypair \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -78,7 +65,7 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Ensure google-services.json exists for compilation
+      - name: Prepare Firebase Android config (never printed in logs)
         working-directory: ${{ steps.paths.outputs.root }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
@@ -87,36 +74,55 @@ jobs:
             if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
               printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
             else
+              echo "Using template app/google-services.json.example for CI compilation."
               cp app/google-services.json.example app/google-services.json
             fi
           fi
 
       - name: Ensure Gradle wrapper is executable
         working-directory: ${{ steps.paths.outputs.root }}
-        run: chmod +x ./gradlew
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --version
 
-      - name: Run JVM unit test suites
+      - name: Run shared KMP & Android JVM unit tests
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
-          ./gradlew :app:testDebugUnitTest \
+          set -o pipefail
+          mkdir -p build/ci-logs
+          ./gradlew :shared:jvmTest :app:testDebugUnitTest \
             --tests "com.example.ExampleUnitTest" \
             --tests "com.example.AuthRepositoryTest" \
             --tests "com.example.EmailPasswordAuthTest" \
             --tests "com.example.SecurityHardeningTest" \
             --tests "com.example.PerformanceAndResilienceTest" \
             --tests "com.example.SafeHerQaSuiteTest" \
+            --tests "com.example.SafeHerSecurityAuditTest" \
             --tests "com.example.DuressPinAndBleRelayTest" \
-            --stacktrace
+            --tests "com.example.OfflineMapAndSyncTest" \
+            --stacktrace 2>&1 | tee build/ci-logs/unit-tests.log
 
-      - name: Build Debug APK
+      - name: Build Android Debug APK
         working-directory: ${{ steps.paths.outputs.root }}
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          mkdir -p build/ci-logs
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee build/ci-logs/assemble-debug.log
 
-      - name: Verify generated Debug APK
+      - name: Verify generated Debug APK integrity and signature
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
+          if [ ! -s "$APK" ]; then
+            echo "::error::Expected Debug APK not found or empty at $APK"
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK" | grep -E "package:|application-label:|launchable-activity:"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK"
+
+          echo "Verified Debug APK:"
           ls -lh "$APK"
           sha256sum "$APK"
 
@@ -128,11 +134,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Unit Test report on failure
+      - name: Upload test reports and build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: android-unit-test-reports
-          path: ${{ steps.paths.outputs.root }}/app/build/reports/tests/testDebugUnitTest/
+          name: android-debug-failure-logs
+          path: |
+            ${{ steps.paths.outputs.root }}/build/ci-logs/
+            ${{ steps.paths.outputs.root }}/shared/build/reports/tests/
+            ${{ steps.paths.outputs.root }}/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14

@@ -16,36 +16,95 @@ import com.example.data.cloud.SafeHerCloudRepository
 import com.example.data.local.SafeHerDatabase
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
 import java.util.concurrent.TimeUnit
 
 private const val WORKER_TAG = "SafeHerOfflineSyncWorker"
 
 /**
- * Reliable Android WorkManager background worker that drains locally queued offline
+ * Shared process-wide synchronization lock preventing foreground [SafeHerViewModel]
+ * reconnect sync and background [SafeHerOfflineSyncWorker] from racing on the same
+ * unsynced Room rows.
+ */
+object OfflineSyncCoordinator {
+    val syncMutex: Mutex = Mutex()
+
+    fun isPermanentAuthOrPermissionCode(codeName: String): Boolean {
+        val upper = codeName.trim().uppercase()
+        return upper == "UNAUTHENTICATED" || upper == "PERMISSION_DENIED"
+    }
+
+    /**
+     * Classifies whether a cloud sync error represents an expired/revoked session or
+     * permission error that should stop background retries immediately rather than
+     * looping under exponential backoff.
+     */
+    fun isPermanentAuthOrPermissionFailure(error: Throwable): Boolean {
+        val root = generateSequence(error) { it.cause }.firstOrNull {
+            it is FirebaseFirestoreException
+        } as? FirebaseFirestoreException
+        if (root != null) {
+            return isPermanentAuthOrPermissionCode(root.code.name)
+        }
+        val msg = error.message.orEmpty().lowercase()
+        return msg.contains("unauthenticated") ||
+            msg.contains("permission_denied") ||
+            msg.contains("permission denied") ||
+            msg.contains("token expired") ||
+            msg.contains("user-token-expired") ||
+            msg.contains("user-disabled")
+    }
+}
+
+/**
+ * Best-effort Android WorkManager background worker that drains locally queued offline
  * SOS packets, encrypted evidence metadata, and community incident reports to Cloud
  * Firestore once network connectivity is restored.
  *
- * Marks items synced ONLY after Firestore confirms write success; retries with
- * exponential backoff on transient failures.
+ * Uses deterministic document IDs and [OfflineSyncCoordinator.syncMutex] so retries
+ * never create duplicate Firestore documents, verifies the Firebase Auth token before
+ * writing, stops retrying immediately on expired/revoked sessions, and marks items synced
+ * ONLY after Firestore confirms write success.
  */
 class SafeHerOfflineSyncWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = OfflineSyncCoordinator.syncMutex.withLock {
         val currentUser = Firebase.auth.currentUser
         if (currentUser == null || currentUser.uid.isBlank()) {
             // No authenticated Firebase session (e.g., Local Offline Mode); wait until user signs in
-            return Result.success()
+            return@withLock Result.success()
+        }
+
+        // Verify the cached Firebase Auth session token is still valid before attempting writes
+        val tokenValid = runCatching {
+            val tokenResult = currentUser.getIdToken(false).await()
+            !tokenResult.token.isNullOrBlank()
+        }.getOrElse { err ->
+            if (OfflineSyncCoordinator.isPermanentAuthOrPermissionFailure(err)) {
+                Log.w(WORKER_TAG, "Background sync halted: session expired or revoked.")
+                return@withLock Result.failure()
+            }
+            // Transient network error while validating token; retry with backoff
+            Log.w(WORKER_TAG, "Token check deferred: ${err::class.java.simpleName}")
+            return@withLock if (runAttemptCount < 4) Result.retry() else Result.failure()
+        }
+        if (!tokenValid) {
+            return@withLock Result.failure()
         }
 
         val dao = SafeHerDatabase.getInstance(applicationContext).safeHerDao()
         val cloudRepo = SafeHerCloudRepository(applicationContext)
 
-        var anyFailure = false
+        var anyTransientFailure = false
+        var anyPermanentAuthFailure = false
 
-        // 1. Sync unsynced offline SOS packets
+        // 1. Sync unsynced offline SOS packets (idempotent by packetId)
         val pendingPackets = dao.getUnsyncedSosPackets()
         if (pendingPackets.isNotEmpty()) {
             val batchItems = pendingPackets.map { pkt ->
@@ -67,11 +126,19 @@ class SafeHerOfflineSyncWorker(
                 }
                 .onFailure { err ->
                     Log.w(WORKER_TAG, "Offline SOS sync deferred: ${err::class.java.simpleName}")
-                    anyFailure = true
+                    if (OfflineSyncCoordinator.isPermanentAuthOrPermissionFailure(err)) {
+                        anyPermanentAuthFailure = true
+                    } else {
+                        anyTransientFailure = true
+                    }
                 }
         }
 
-        // 2. Sync unsynced local encrypted evidence metadata
+        if (anyPermanentAuthFailure) {
+            return@withLock Result.failure()
+        }
+
+        // 2. Sync unsynced local encrypted evidence metadata (idempotent by evidenceId)
         val pendingEvidence = dao.getUnsyncedEvidence()
         if (pendingEvidence.isNotEmpty()) {
             val evBatch = pendingEvidence.map { ev ->
@@ -94,13 +161,21 @@ class SafeHerOfflineSyncWorker(
                 }
                 .onFailure { err ->
                     Log.w(WORKER_TAG, "Offline evidence sync deferred: ${err::class.java.simpleName}")
-                    anyFailure = true
+                    if (OfflineSyncCoordinator.isPermanentAuthOrPermissionFailure(err)) {
+                        anyPermanentAuthFailure = true
+                    } else {
+                        anyTransientFailure = true
+                    }
                 }
         }
 
-        // 3. Sync unsynced offline community incident reports
+        if (anyPermanentAuthFailure) {
+            return@withLock Result.failure()
+        }
+
+        // 3. Sync unsynced offline community incident reports (idempotent by reportId)
         val pendingReports = dao.getUnsyncedCommunityReports()
-        pendingReports.forEach { report ->
+        for (report in pendingReports) {
             cloudRepo.submitCommunityReport(
                 anonymous = report.anonymous,
                 reporterLabel = report.reporterLabel,
@@ -110,23 +185,31 @@ class SafeHerOfflineSyncWorker(
                 mapX = report.mapX,
                 mapY = report.mapY,
                 description = report.description,
-                hasEvidencePhoto = report.hasEvidencePhoto
+                hasEvidencePhoto = report.hasEvidencePhoto,
+                documentId = report.reportId
             ).onSuccess {
                 dao.markCommunityReportSynced(report.reportId)
             }.onFailure { err ->
                 Log.w(WORKER_TAG, "Offline report sync deferred: ${err::class.java.simpleName}")
+                val isAuthErr = OfflineSyncCoordinator.isPermanentAuthOrPermissionFailure(err)
                 dao.markCommunityReportSyncError(
                     reportId = report.reportId,
-                    error = err.message?.take(120) ?: "Pending network retry"
+                    error = if (isAuthErr) "Sign in again to sync" else "Pending network retry"
                 )
-                anyFailure = true
+                if (isAuthErr) {
+                    anyPermanentAuthFailure = true
+                } else {
+                    anyTransientFailure = true
+                }
             }
+            if (anyPermanentAuthFailure) break
         }
 
-        return if (anyFailure && runAttemptCount < 4) {
-            Result.retry()
-        } else {
-            Result.success()
+        when {
+            anyPermanentAuthFailure -> Result.failure()
+            anyTransientFailure && runAttemptCount < 4 -> Result.retry()
+            anyTransientFailure -> Result.failure()
+            else -> Result.success()
         }
     }
 }
@@ -136,7 +219,7 @@ object OfflineSyncScheduler {
 
     /**
      * Enqueues a network-constrained WorkManager job so queued offline SOS alerts
-     * and incident reports automatically synchronize when connectivity returns.
+     * and incident reports synchronize on a best-effort basis when connectivity returns.
      */
     fun enqueueWhenConnected(context: Context) {
         runCatching {
@@ -148,9 +231,21 @@ object OfflineSyncScheduler {
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+                .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request)
         }.onFailure { err ->
             Log.w(WORKER_TAG, "WorkManager schedule warning: ${err::class.java.simpleName}")
+        }
+    }
+
+    /**
+     * Cancels any pending offline sync work (called during sign-out or account deletion).
+     */
+    fun cancelAll(context: Context) {
+        runCatching {
+            WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(UNIQUE_WORK_NAME)
+        }.onFailure { err ->
+            Log.w(WORKER_TAG, "WorkManager cancel warning: ${err::class.java.simpleName}")
         }
     }
 }

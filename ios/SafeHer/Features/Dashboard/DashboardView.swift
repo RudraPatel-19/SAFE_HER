@@ -5,12 +5,42 @@ struct DashboardView: View {
     @ObservedObject var sosViewModel: SosViewModel
     @ObservedObject var networkMonitor: NetworkMonitorService
     @ObservedObject var offlineSyncCoordinator: OfflineSyncCoordinator
+    var isLocalOfflineSafetyMode: Bool = false
+    var isEmailUnverified: Bool = false
+    var onSignInOnline: () -> Void = {}
     let onSelectTab: (MainTab) -> Void
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: SafeHerTheme.sectionSpacing) {
+                    if isLocalOfflineSafetyMode {
+                        SafeHerCard {
+                            HStack(spacing: 12) {
+                                Image(systemName: "icloud.slash")
+                                    .foregroundStyle(SafeHerTheme.warningAmber)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Local Offline Safety Mode")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("Cloud sync is paused and SOS records stay on this device until you sign in online.")
+                                        .font(.caption)
+                                        .foregroundStyle(SafeHerTheme.secondaryText)
+                                }
+                                Spacer()
+                                Button("Sign In") {
+                                    onSignInOnline()
+                                }
+                                .font(.caption.weight(.bold))
+                                .buttonStyle(.borderedProminent)
+                                .tint(SafeHerTheme.darkLavender)
+                            }
+                        }
+                    } else if isEmailUnverified {
+                        SafeHerStatusBanner(
+                            message: "Email verification pending — check your inbox or resend from Profile.",
+                            tone: .info
+                        )
+                    }
                     headerCard
                     sosShortcutCard
                     quickActionsGrid

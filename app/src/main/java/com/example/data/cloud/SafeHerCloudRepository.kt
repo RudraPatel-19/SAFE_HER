@@ -201,6 +201,14 @@ class SafeHerCloudRepository(
         return uid
     }
 
+    private fun safeFirestoreDocId(rawId: String?): String? {
+        if (rawId.isNullOrBlank()) return null
+        val cleaned = rawId.trim()
+            .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            .take(128)
+        return cleaned.ifBlank { null }
+    }
+
     private fun rejectMarkupOrUnsafeStrings(fields: Map<String, Any>, context: String) {
         fields.forEach { (key, value) ->
             if (value is String) {
@@ -340,8 +348,9 @@ class SafeHerCloudRepository(
     }
 
     /**
-     * Deletes all user-owned subcollection documents, volunteer profile, and root user document
-     * using chunked Firestore WriteBatch commits (450 ops per batch) instead of N individual deletes.
+     * Deletes all user-owned subcollection documents (`guardians`, `incidents`, `journeys`, `evidence`),
+     * top-level user-owned collections (`emergency_events`, `emergency_relay_logs`, `community_reports`),
+     * volunteer profile, and root user document using chunked Firestore WriteBatch commits (450 ops/batch).
      */
     suspend fun deleteAccountData(): Result<Unit> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
@@ -355,6 +364,18 @@ class SafeHerCloudRepository(
                 val docs = executeGuarded { userDoc.collection(sub).get().await() }
                 docs.documents.forEach { refsToDelete.add(it.reference) }
             }
+
+            // Delete owner-scoped top-level emergency events, relay logs, and community reports
+            val topLevelOwnerQueries = listOf(
+                db.collection("emergency_events").whereEqualTo("userId", uid),
+                db.collection("emergency_relay_logs").whereEqualTo("relayUserId", uid),
+                db.collection("community_reports").whereEqualTo("authorUid", uid)
+            )
+            topLevelOwnerQueries.forEach { query ->
+                val snap = executeGuarded { query.get().await() }
+                snap.documents.forEach { refsToDelete.add(it.reference) }
+            }
+
             val volunteerRef = db.collection("volunteers").document(uid)
             if (executeGuarded { volunteerRef.get().await().exists() }) {
                 refsToDelete.add(volunteerRef)
@@ -571,13 +592,22 @@ class SafeHerCloudRepository(
         deliveryStatus: String,
         meshHops: Long,
         aiSummary: String? = null,
-        notes: String? = null
+        notes: String? = null,
+        documentId: String? = null
     ): Result<String> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/incidents"
         return try {
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("incidents").document()
+            val col = db.collection("users").document(uid).collection("incidents")
+            val deterministicId = safeFirestoreDocId(documentId)
+            val docRef = if (deterministicId != null) col.document(deterministicId) else col.document()
             path = docRef.path
+            if (deterministicId != null) {
+                val alreadyExists = executeGuarded { docRef.get().await().exists() }
+                if (alreadyExists) {
+                    return Result.success(docRef.id)
+                }
+            }
             val safeTrigger = SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore(triggerType)
             val safeDelivery = SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore(deliveryStatus)
             val payload = mutableMapOf<String, Any?>(
@@ -607,7 +637,8 @@ class SafeHerCloudRepository(
     }
 
     /**
-     * Batches offline-queued SOS incidents into chunked Firestore WriteBatch commits (450 ops/chunk).
+     * Batches offline-queued SOS incidents into chunked Firestore WriteBatch commits (450 ops/chunk)
+     * using deterministic packetId document IDs with existence checks so retries never create duplicates.
      * Returns the list of [OfflineIncidentBatchItem.packetId]s successfully synced.
      */
     suspend fun batchCreateIncidents(items: List<OfflineIncidentBatchItem>): Result<List<String>> {
@@ -618,30 +649,43 @@ class SafeHerCloudRepository(
             val col = db.collection("users").document(uid).collection("incidents")
             path = col.path
             val syncedPacketIds = mutableListOf<String>()
+            val dedupedItems = items.distinctBy { it.packetId }
 
-            items.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
-                executeGuarded {
-                    val batch = db.batch()
-                    chunk.forEach { item ->
-                        val docRef = col.document()
-                        val safeTrigger = SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore(item.triggerType)
-                        val safeDelivery = SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore(item.deliveryStatus)
-                        val payload = mutableMapOf<String, Any?>(
-                            "triggerType" to safeTrigger,
-                            "status" to "ACTIVE",
-                            "silentMode" to item.silentMode,
-                            "latitude" to item.latitude.coerceIn(-90.0, 90.0),
-                            "longitude" to item.longitude.coerceIn(-180.0, 180.0),
-                            "locationLabel" to item.locationLabel.trim().ifBlank { "Unknown Location" }.take(160),
-                            "deliveryStatus" to safeDelivery,
-                            "meshHops" to item.meshHops.coerceIn(0L, 50L),
-                            "notes" to item.notes?.take(500),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ).filterValues { it != null }
-                        batch.set(docRef, payload)
+            dedupedItems.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
+                val toWrite = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
+                for (item in chunk) {
+                    val docId = safeFirestoreDocId(item.packetId)
+                    val docRef = if (docId != null) col.document(docId) else col.document()
+                    if (docId != null) {
+                        val alreadyExists = executeGuarded { docRef.get().await().exists() }
+                        if (alreadyExists) {
+                            continue
+                        }
                     }
-                    batch.commit().await()
+                    val safeTrigger = SafeHerDomainRules.normalizeIncidentTriggerTypeForFirestore(item.triggerType)
+                    val safeDelivery = SafeHerDomainRules.normalizeIncidentDeliveryStatusForFirestore(item.deliveryStatus)
+                    val payload = mutableMapOf<String, Any?>(
+                        "triggerType" to safeTrigger,
+                        "status" to "ACTIVE",
+                        "silentMode" to item.silentMode,
+                        "latitude" to item.latitude.coerceIn(-90.0, 90.0),
+                        "longitude" to item.longitude.coerceIn(-180.0, 180.0),
+                        "locationLabel" to item.locationLabel.trim().ifBlank { "Unknown Location" }.take(160),
+                        "deliveryStatus" to safeDelivery,
+                        "meshHops" to item.meshHops.coerceIn(0L, 50L),
+                        "notes" to item.notes?.take(500),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }.mapValues { it.value!! }
+                    rejectMarkupOrUnsafeStrings(payload, "batch_create_incidents")
+                    toWrite.add(docRef to payload)
+                }
+                if (toWrite.isNotEmpty()) {
+                    executeGuarded {
+                        val batch = db.batch()
+                        toWrite.forEach { (docRef, payload) -> batch.set(docRef, payload) }
+                        batch.commit().await()
+                    }
                 }
                 syncedPacketIds.addAll(chunk.map { it.packetId })
             }
@@ -826,13 +870,22 @@ class SafeHerCloudRepository(
         locationLabel: String,
         localFileName: String,
         durationSec: Long = 0L,
-        incidentId: String? = null
+        incidentId: String? = null,
+        documentId: String? = null
     ): Result<String> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/evidence"
         return try {
             val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("evidence").document()
+            val col = db.collection("users").document(uid).collection("evidence")
+            val deterministicId = safeFirestoreDocId(documentId)
+            val docRef = if (deterministicId != null) col.document(deterministicId) else col.document()
             path = docRef.path
+            if (deterministicId != null) {
+                val alreadyExists = executeGuarded { docRef.get().await().exists() }
+                if (alreadyExists) {
+                    return Result.success(docRef.id)
+                }
+            }
             val payload = mutableMapOf<String, Any?>(
                 "mediaType" to mediaType,
                 "title" to title.trim().ifBlank { "Captured Evidence" }.take(120),
@@ -847,7 +900,7 @@ class SafeHerCloudRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
-            docRef.set(payload).await()
+            executeGuarded { docRef.set(payload).await() }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -885,7 +938,8 @@ class SafeHerCloudRepository(
         mapX: Double,
         mapY: Double,
         description: String,
-        hasEvidencePhoto: Boolean
+        hasEvidencePhoto: Boolean,
+        documentId: String? = null
     ): Result<String> {
         var path = "community_reports"
         return try {
@@ -900,8 +954,16 @@ class SafeHerCloudRepository(
             }
             val safeCategory = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category)
             val safeSeverity = SafeHerDomainRules.normalizeSeverity(severity)
-            val docRef = db.collection("community_reports").document()
+            val col = db.collection("community_reports")
+            val deterministicId = safeFirestoreDocId(documentId)
+            val docRef = if (deterministicId != null) col.document(deterministicId) else col.document()
             path = docRef.path
+            if (deterministicId != null) {
+                val alreadyExists = executeGuarded { docRef.get().await().exists() }
+                if (alreadyExists) {
+                    return Result.success(docRef.id)
+                }
+            }
             val payload = mapOf(
                 "authorUid" to uid,
                 "visibility" to "COMMUNITY",
@@ -929,7 +991,8 @@ class SafeHerCloudRepository(
     }
 
     /**
-     * Batches offline-queued evidence metadata uploads into chunked Firestore WriteBatch commits.
+     * Batches offline-queued evidence metadata uploads into chunked Firestore WriteBatch commits
+     * using deterministic evidenceId document IDs with existence checks so retries never duplicate.
      * Returns the list of [OfflineEvidenceBatchItem.evidenceId]s successfully synced.
      */
     suspend fun batchSyncEvidenceMetadata(items: List<OfflineEvidenceBatchItem>): Result<List<String>> {
@@ -940,29 +1003,41 @@ class SafeHerCloudRepository(
             val col = db.collection("users").document(uid).collection("evidence")
             path = col.path
             val syncedIds = mutableListOf<String>()
+            val dedupedItems = items.distinctBy { it.evidenceId }
 
-            items.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
-                executeGuarded {
-                    val batch = db.batch()
-                    chunk.forEach { ev ->
-                        val docRef = col.document()
-                        val payload = mutableMapOf<String, Any?>(
-                            "mediaType" to ev.mediaType,
-                            "title" to ev.title.trim().ifBlank { "Encrypted Evidence" }.take(120),
-                            "encrypted" to true,
-                            "checksum" to ev.checksum.take(128),
-                            "latitude" to ev.latitude.coerceIn(-90.0, 90.0),
-                            "longitude" to ev.longitude.coerceIn(-180.0, 180.0),
-                            "locationLabel" to ev.locationLabel.trim().ifBlank { "Captured Location" }.take(160),
-                            "localFileName" to ev.localFileName.take(160),
-                            "durationSec" to ev.durationSec.coerceIn(0L, 86400L),
-                            "incidentId" to ev.incidentId?.take(128),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ).filterValues { it != null }
-                        batch.set(docRef, payload)
+            dedupedItems.chunked(FIRESTORE_BATCH_CHUNK_SIZE).forEach { chunk ->
+                val toWrite = mutableListOf<Pair<DocumentReference, Map<String, Any>>>()
+                for (ev in chunk) {
+                    val docId = safeFirestoreDocId(ev.evidenceId)
+                    val docRef = if (docId != null) col.document(docId) else col.document()
+                    if (docId != null) {
+                        val alreadyExists = executeGuarded { docRef.get().await().exists() }
+                        if (alreadyExists) {
+                            continue
+                        }
                     }
-                    batch.commit().await()
+                    val payload = mutableMapOf<String, Any?>(
+                        "mediaType" to ev.mediaType,
+                        "title" to ev.title.trim().ifBlank { "Encrypted Evidence" }.take(120),
+                        "encrypted" to true,
+                        "checksum" to ev.checksum.take(128),
+                        "latitude" to ev.latitude.coerceIn(-90.0, 90.0),
+                        "longitude" to ev.longitude.coerceIn(-180.0, 180.0),
+                        "locationLabel" to ev.locationLabel.trim().ifBlank { "Captured Location" }.take(160),
+                        "localFileName" to ev.localFileName.take(160),
+                        "durationSec" to ev.durationSec.coerceIn(0L, 86400L),
+                        "incidentId" to ev.incidentId?.take(128),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }.mapValues { it.value!! }
+                    toWrite.add(docRef to payload)
+                }
+                if (toWrite.isNotEmpty()) {
+                    executeGuarded {
+                        val batch = db.batch()
+                        toWrite.forEach { (docRef, payload) -> batch.set(docRef, payload) }
+                        batch.commit().await()
+                    }
                 }
                 syncedIds.addAll(chunk.map { it.evidenceId })
             }

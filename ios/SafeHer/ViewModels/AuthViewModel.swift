@@ -9,6 +9,7 @@ final class AuthViewModel: ObservableObject {
     @Published var isSignUpMode: Bool = false
 
     @Published private(set) var isLoading: Bool = false
+    @Published private(set) var isProviderOrNetworkUnavailable: Bool = false
     @Published var errorMessage: String?
     @Published var infoMessage: String?
 
@@ -23,6 +24,7 @@ final class AuthViewModel: ObservableObject {
     func submit() async {
         errorMessage = nil
         infoMessage = nil
+        isProviderOrNetworkUnavailable = false
 
         if isSignUpMode {
             await performSignUp()
@@ -47,7 +49,12 @@ final class AuthViewModel: ObservableObject {
             )
             password = ""
             confirmPassword = ""
-            infoMessage = "Account created for \(session.email). Check your inbox and verify your email to enable cloud sync."
+            isProviderOrNetworkUnavailable = false
+            await ensureUserProfileExists(session: session)
+            infoMessage = "Account created for \(session.email). A verification email was sent — you can continue using SafeHer now."
+        } catch let authError as AuthRepositoryError {
+            isProviderOrNetworkUnavailable = authError.isProviderOrNetworkUnavailable
+            errorMessage = authError.localizedDescription
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -60,9 +67,11 @@ final class AuthViewModel: ObservableObject {
         do {
             let session = try await authRepository.signIn(email: email, password: password)
             password = ""
-            if session.isEmailVerified {
-                await ensureUserProfileExists(session: session)
-            }
+            isProviderOrNetworkUnavailable = false
+            await ensureUserProfileExists(session: session)
+        } catch let authError as AuthRepositoryError {
+            isProviderOrNetworkUnavailable = authError.isProviderOrNetworkUnavailable
+            errorMessage = authError.localizedDescription
         } catch {
             errorMessage = error.localizedDescription
         }

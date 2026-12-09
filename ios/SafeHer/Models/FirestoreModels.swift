@@ -67,6 +67,45 @@ enum IncidentDeliveryStatus: String, Codable, CaseIterable {
     case delivered = "DELIVERED"
 }
 
+/// Explicit 7-state client emergency delivery lifecycle matching KMP `:shared` `EmergencyDeliveryState`.
+/// Strictly distinguishes backend cloud acceptance (`submittedToBackend`) from external SMS/responder confirmation (`deliveryConfirmed`).
+enum EmergencyDeliveryState: String, Codable, CaseIterable {
+    case created = "CREATED"
+    case storedLocally = "STORED_LOCALLY"
+    case pendingSync = "PENDING_SYNC"
+    case submittedToBackend = "SUBMITTED_TO_BACKEND"
+    case deliveryConfirmed = "DELIVERY_CONFIRMED"
+    case deliveryFailed = "DELIVERY_FAILED"
+    case cancelled = "CANCELLED"
+
+    var displayLabel: String {
+        switch self {
+        case .created: return "Created"
+        case .storedLocally: return "Stored Locally"
+        case .pendingSync: return "Pending Cloud Sync"
+        case .submittedToBackend: return "Submitted to Cloud Backup"
+        case .deliveryConfirmed: return "Alert Handoff Confirmed"
+        case .deliveryFailed: return "Sync / Delivery Failed"
+        case .cancelled: return "Cancelled / Resolved"
+        }
+    }
+
+    var isBackendAccepted: Bool {
+        self == .submittedToBackend || self == .deliveryConfirmed
+    }
+
+    func toFirestoreDeliveryStatus(meshRelayed: Bool = false) -> IncidentDeliveryStatus {
+        switch self {
+        case .created, .storedLocally, .pendingSync, .deliveryFailed:
+            return meshRelayed ? .relayedMesh : .queuedOffline
+        case .submittedToBackend, .cancelled:
+            return .syncedCloud
+        case .deliveryConfirmed:
+            return .delivered
+        }
+    }
+}
+
 enum JourneyRouteType: String, Codable, CaseIterable, Identifiable {
     case safestLit = "SAFEST_LIT"
     case balanced = "BALANCED"

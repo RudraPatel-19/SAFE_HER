@@ -111,6 +111,7 @@ struct OnboardingView: View {
 
 struct FirebaseMisconfiguredView: View {
     let reason: String
+    var onContinueOffline: (() -> Void)? = nil
 
     var body: some View {
         NavigationStack {
@@ -135,6 +136,18 @@ struct FirebaseMisconfiguredView: View {
                                 .font(.footnote)
                                 .foregroundStyle(SafeHerTheme.secondaryText)
                         }
+                    }
+
+                    if let onContinueOffline {
+                        SafeHerPrimaryButton(
+                            title: "Continue in Local Offline Safety Mode",
+                            systemImage: "lock.shield"
+                        ) {
+                            onContinueOffline()
+                        }
+                        Text("Offline Safety Mode stays on-device without a Firebase account. Cloud sync and remote contact delivery stay paused until Firebase is configured.")
+                            .font(.caption)
+                            .foregroundStyle(SafeHerTheme.secondaryText)
                     }
                 }
                 .padding()

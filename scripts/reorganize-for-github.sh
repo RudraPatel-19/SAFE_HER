@@ -6,8 +6,9 @@ set -euo pipefail
 
 mkdir -p android firebase
 
-# 1. Move Android Gradle project together into android/
+# 1. Move Android + KMP Gradle project together into android/
 [ -d app ] && git mv app android/app
+[ -d shared ] && git mv shared android/shared
 [ -d gradle ] && git mv gradle android/gradle
 [ -f gradlew ] && git mv gradlew android/gradlew
 [ -f gradlew.bat ] && git mv gradlew.bat android/gradlew.bat

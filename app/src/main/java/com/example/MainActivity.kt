@@ -10,18 +10,40 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.net.toUri
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,8 +54,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -83,10 +109,13 @@ import com.example.ui.screens.TrustedGuardiansScreen
 import com.example.ui.theme.SafeHerTheme
 import com.example.viewmodel.SafeHerViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 private enum class SubOverlayScreen {
     NONE,
@@ -151,6 +180,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun safeFirebaseAuthOrNull(context: android.content.Context): FirebaseAuth? {
+    return runCatching {
+        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) {
+            FirebaseApp.initializeApp(context.applicationContext)
+        }
+        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) {
+            null
+        } else {
+            Firebase.auth
+        }
+    }.getOrNull()
+}
+
 @Composable
 private fun SafeHerRootApp(
     pendingDeepLink: SafeDeepLinkTarget? = null,
@@ -160,18 +202,49 @@ private fun SafeHerRootApp(
     val rootPrefsStore = remember(context) { SecurityPrefsStore(context.applicationContext) }
     val rootPrefs by rootPrefsStore.prefsFlow.collectAsStateWithLifecycle(initialValue = SecurityPreferences())
     var showSplash by remember { mutableStateOf(true) }
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var isEmailVerified by remember { mutableStateOf(Firebase.auth.currentUser?.isEmailVerified == true) }
+    var prefsReady by remember { mutableStateOf(false) }
+    var startupError by remember { mutableStateOf<String?>(null) }
+    var startupRetryNonce by remember { mutableIntStateOf(0) }
+    var currentUser by remember { mutableStateOf(safeFirebaseAuthOrNull(context)?.currentUser) }
+    var isEmailVerified by remember { mutableStateOf(currentUser?.isEmailVerified == true) }
 
-    DisposableEffect(Unit) {
+    LaunchedEffect(startupRetryNonce) {
+        startupError = null
+        prefsReady = false
+        try {
+            withTimeoutOrNull(1200L) {
+                rootPrefsStore.prefsFlow.first()
+            }
+            val authInstance = safeFirebaseAuthOrNull(context)
+            currentUser = authInstance?.currentUser
+            isEmailVerified = currentUser?.isEmailVerified == true
+            prefsReady = true
+        } catch (e: Exception) {
+            SafeHerSecurityLogger.logEvent(
+                category = "STARTUP",
+                message = "Startup initialization error: ${e::class.java.simpleName}",
+                severity = "ERROR"
+            )
+            startupError = "SafeHer could not finish loading local settings. You can retry or continue in Local Offline Safety Mode."
+            prefsReady = true
+            showSplash = false
+        }
+    }
+
+    DisposableEffect(startupRetryNonce) {
+        val authInstance = safeFirebaseAuthOrNull(context)
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val user = auth.currentUser
             currentUser = user
             isEmailVerified = user?.isEmailVerified == true
         }
-        Firebase.auth.addAuthStateListener(listener)
+        if (authInstance != null) {
+            runCatching { authInstance.addAuthStateListener(listener) }
+        }
         onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+            if (authInstance != null) {
+                runCatching { authInstance.removeAuthStateListener(listener) }
+            }
         }
     }
 
@@ -201,7 +274,34 @@ private fun SafeHerRootApp(
     ) {
         when {
             showSplash -> {
-                SafeHerSplashScreen(onFinished = { showSplash = false })
+                SafeHerSplashScreen(
+                    isStartupReady = prefsReady,
+                    onFinished = { showSplash = false }
+                )
+            }
+
+            startupError != null && !isSignedIn -> {
+                SafeHerStartupErrorScreen(
+                    message = startupError ?: "Startup interrupted.",
+                    onRetry = {
+                        startupError = null
+                        showSplash = true
+                        startupRetryNonce++
+                    },
+                    onContinueOffline = {
+                        startupError = null
+                        scope.launch {
+                            rootPrefsStore.setOnboardingCompleted(true)
+                            rootPrefsStore.setLocalSessionPhone("local_offline_session")
+                        }
+                    },
+                    onEmergency112Click = {
+                        runCatching {
+                            val dial = Intent(Intent.ACTION_DIAL, "tel:112".toUri())
+                            context.startActivity(dial)
+                        }
+                    }
+                )
             }
 
             !isSignedIn && !rootPrefs.onboardingCompleted -> {
@@ -225,7 +325,7 @@ private fun SafeHerRootApp(
             !isSignedIn || authInFlight -> {
                 SafeHerAuthScreen(
                     onAuthSuccess = { _ ->
-                        val activeUser = Firebase.auth.currentUser
+                        val activeUser = safeFirebaseAuthOrNull(context)?.currentUser
                         currentUser = activeUser
                         isEmailVerified = activeUser?.isEmailVerified == true
                         authInFlight = false
@@ -253,10 +353,12 @@ private fun SafeHerRootApp(
 
             else -> {
                 val uid = currentUser?.uid ?: "local_offline_user"
+                val isLocalOfflineMode = currentUser == null
                 key(uid) {
                     AuthenticatedSafeHerShell(
                         currentUserId = uid,
-                        isEmailVerified = isEmailVerified || currentUser == null,
+                        isLocalOfflineMode = isLocalOfflineMode,
+                        isEmailVerified = isEmailVerified || isLocalOfflineMode,
                         pendingDeepLink = pendingDeepLink,
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
@@ -267,8 +369,86 @@ private fun SafeHerRootApp(
 }
 
 @Composable
+private fun SafeHerStartupErrorScreen(
+    message: String,
+    onRetry: () -> Unit,
+    onContinueOffline: () -> Unit,
+    onEmergency112Click: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp)
+            .testTag("safeher_startup_error_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = "Startup warning",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(
+                    text = "SafeHer Startup Interrupted",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("startup_retry_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Retry Startup")
+                }
+                OutlinedButton(
+                    onClick = onContinueOffline,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("startup_offline_fallback_button")
+                ) {
+                    Text("Continue in Local Offline Safety Mode")
+                }
+                TextButton(
+                    onClick = onEmergency112Click,
+                    modifier = Modifier.testTag("startup_emergency_112_button")
+                ) {
+                    Text("Emergency Dial 112", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AuthenticatedSafeHerShell(
     currentUserId: String,
+    isLocalOfflineMode: Boolean = false,
     isEmailVerified: Boolean = true,
     pendingDeepLink: SafeDeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {}
@@ -440,7 +620,7 @@ private fun AuthenticatedSafeHerShell(
                     // all cloud operations still re-verify Firebase Auth tokens server-side in firestore.rules.
                     scope.launch {
                         val isLocalSession = currentUserId == "local_offline_user"
-                        val user = Firebase.auth.currentUser
+                        val user = safeFirebaseAuthOrNull(context)?.currentUser
                         val tokenValid = isLocalSession ||
                             runCatching { user?.getIdToken(false)?.await()?.token != null }
                                 .getOrDefault(false)
@@ -879,12 +1059,63 @@ private fun AuthenticatedSafeHerShell(
                     }
                 }
             ) { innerPadding ->
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
                         .padding(bottom = innerPadding.calculateBottomPadding())
                 ) {
+                    if (isLocalOfflineMode && !activeSos.discreetMode) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("local_offline_mode_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudOff,
+                                        contentDescription = "Local Offline Safety Mode",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Local Offline Safety Mode · Cloud sync paused",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            localPrefsStore.setLocalSessionPhone("")
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("offline_banner_sign_in_button")
+                                ) {
+                                    Text(
+                                        text = "Sign In",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Crossfade(
                         targetState = selectedTab,
                         animationSpec = tween(durationMillis = 180),
@@ -1092,7 +1323,7 @@ private fun AuthenticatedSafeHerShell(
                                 onClearCachedData = viewModel::clearCachedAppData,
                                 isEmailVerified = isEmailVerified,
                                 onResendVerificationEmail = {
-                                    val user = Firebase.auth.currentUser
+                                    val user = safeFirebaseAuthOrNull(context)?.currentUser
                                     if (user != null) {
                                         scope.launch {
                                             when (val res = resendEmailVerificationSafe(user)) {
@@ -1104,6 +1335,7 @@ private fun AuthenticatedSafeHerShell(
                                 }
                             )
                         }
+                    }
                     }
                 }
             }

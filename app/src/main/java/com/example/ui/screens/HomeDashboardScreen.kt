@@ -53,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -143,67 +142,76 @@ fun HomeDashboardScreen(
     val visibleEmergency = activeSos.active && !activeSos.discreetMode
     val activeRelaysCount = meshState.detectedRelays.size
 
-    val quickFeatures = listOf(
-        QuickFeatureCardData(
-            title = "Safe Route Navigation",
-            subtitle = "Lit & safer corridors",
-            icon = Icons.Filled.Directions,
-            tag = "card_safe_routes",
-            onClick = onOpenSafeRoutes
-        ),
-        QuickFeatureCardData(
-            title = "Safety Score",
-            subtitle = "$safetyScore / 100 area index",
-            icon = Icons.Filled.GppGood,
-            tag = "card_safety_score",
-            onClick = onOpenSafetyScore
-        ),
-        QuickFeatureCardData(
-            title = "Live Tracking",
-            subtitle = if (activeJourney.active) "Journey active" else "Share live location",
-            icon = Icons.Filled.MyLocation,
-            badge = if (activeJourney.active) "LIVE" else null,
-            tag = "card_live_tracking",
-            onClick = onOpenLiveTracking
-        ),
-        QuickFeatureCardData(
-            title = "Emergency Contacts",
-            subtitle = if (guardiansCount == 0) "Add trusted circle" else "$guardiansCount contact(s)",
-            icon = Icons.Filled.Contacts,
-            tag = "card_emergency_contacts",
-            onClick = onOpenEmergencyContacts
-        ),
-        QuickFeatureCardData(
-            title = "Incident Reporting",
-            subtitle = "Report & view alerts",
-            icon = Icons.Filled.ReportProblem,
-            tag = "card_incident_reporting",
-            onClick = onOpenIncidentReporting
-        ),
-        QuickFeatureCardData(
-            title = "Offline Emergency Mode",
-            subtitle = if (meshState.relayOptInEnabled) "BLE relay active" else "BLE & offline queue",
-            icon = Icons.AutoMirrored.Filled.BluetoothSearching,
-            badge = if (activeRelaysCount > 0) "$activeRelaysCount" else null,
-            tag = "card_offline_emergency",
-            onClick = onOpenOfflineEmergency
-        ),
-        QuickFeatureCardData(
-            title = "Offline Maps",
-            subtitle = if (downloadedMapsCount > 0) "$downloadedMapsCount area(s) saved" else "Download maps for zero-net",
-            icon = Icons.Filled.Map,
-            badge = if (downloadedMapsCount > 0) "$downloadedMapsCount" else null,
-            tag = "card_offline_maps",
-            onClick = onOpenOfflineMaps
-        ),
-        QuickFeatureCardData(
-            title = "Nearby Safe Places",
-            subtitle = "Police, hospitals, 24/7",
-            icon = Icons.Filled.LocalHospital,
-            tag = "card_nearby_safe_places",
-            onClick = onOpenNearbySafePlaces
+    val quickFeatures = remember(
+        safetyScore,
+        activeJourney.active,
+        guardiansCount,
+        meshState.relayOptInEnabled,
+        activeRelaysCount,
+        downloadedMapsCount
+    ) {
+        listOf(
+            QuickFeatureCardData(
+                title = "Safe Route Navigation",
+                subtitle = "Lit & safer corridors",
+                icon = Icons.Filled.Directions,
+                tag = "card_safe_routes",
+                onClick = onOpenSafeRoutes
+            ),
+            QuickFeatureCardData(
+                title = "Safety Score",
+                subtitle = "$safetyScore / 100 area index",
+                icon = Icons.Filled.GppGood,
+                tag = "card_safety_score",
+                onClick = onOpenSafetyScore
+            ),
+            QuickFeatureCardData(
+                title = "Live Tracking",
+                subtitle = if (activeJourney.active) "Journey active" else "Share live location",
+                icon = Icons.Filled.MyLocation,
+                badge = if (activeJourney.active) "LIVE" else null,
+                tag = "card_live_tracking",
+                onClick = onOpenLiveTracking
+            ),
+            QuickFeatureCardData(
+                title = "Emergency Contacts",
+                subtitle = if (guardiansCount == 0) "Add trusted circle" else "$guardiansCount contact(s)",
+                icon = Icons.Filled.Contacts,
+                tag = "card_emergency_contacts",
+                onClick = onOpenEmergencyContacts
+            ),
+            QuickFeatureCardData(
+                title = "Incident Reporting",
+                subtitle = "Report & view alerts",
+                icon = Icons.Filled.ReportProblem,
+                tag = "card_incident_reporting",
+                onClick = onOpenIncidentReporting
+            ),
+            QuickFeatureCardData(
+                title = "Offline Emergency Mode",
+                subtitle = if (meshState.relayOptInEnabled) "BLE relay active" else "BLE & offline queue",
+                icon = Icons.AutoMirrored.Filled.BluetoothSearching,
+                badge = if (activeRelaysCount > 0) "$activeRelaysCount" else null,
+                tag = "card_offline_emergency",
+                onClick = onOpenOfflineEmergency
+            ),
+            QuickFeatureCardData(
+                title = "Offline Maps",
+                subtitle = if (downloadedMapsCount > 0) "$downloadedMapsCount area(s) saved" else "Download maps for zero-net",
+                icon = Icons.Filled.Map,
+                badge = if (downloadedMapsCount > 0) "$downloadedMapsCount" else null,
+                tag = "card_offline_maps",
+                onClick = onOpenOfflineMaps
+            ),
+            QuickFeatureCardData(
+                title = "Nearby Safe Places",
+                subtitle = "Police, hospitals, 24/7",
+                icon = Icons.Filled.LocalHospital,
+                tag = "card_nearby_safe_places",
+                onClick = onOpenNearbySafePlaces
+            )
         )
-    )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -225,11 +233,9 @@ fun HomeDashboardScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(listOf(BrandPrimary, BrandPrimaryDark))
-                            )
+                            .background(BrandPrimaryDark)
                             .clickable(onClick = onOpenProfile)
                             .testTag("home_profile_avatar"),
                         contentAlignment = Alignment.Center
@@ -498,10 +504,10 @@ private fun QuickFeatureTile(
 ) {
     Surface(
         onClick = item.onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 1.dp,
+        shadowElevation = 2.dp,
         modifier = modifier
             .height(126.dp)
             .testTag(item.tag)

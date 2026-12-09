@@ -1,25 +1,19 @@
 package com.example.core
 
 import com.example.data.local.OfflineSosPacketEntity
+import com.safeher.shared.community.CommunityReportRules
+import com.safeher.shared.contacts.GuardianValidationRules
+import com.safeher.shared.emergency.EmergencyWorkflowRules
+import com.safeher.shared.firebase.FirebaseSchemaContract
 import java.util.UUID
 
 /**
  * Validates GPS coordinates before attaching them to SOS packets, journeys, or Room breadcrumbs.
- * Rejects NaN, Infinite, out-of-range coordinates, and uninitialized Null Island (0.0, 0.0).
+ * Delegates directly to the KMP :shared module.
  */
 object LocationValidator {
-    fun isValidCoordinate(latitude: Double, longitude: Double): Boolean {
-        if (latitude.isNaN() || longitude.isNaN() || latitude.isInfinite() || longitude.isInfinite()) {
-            return false
-        }
-        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) {
-            return false
-        }
-        if (latitude == 0.0 && longitude == 0.0) {
-            return false
-        }
-        return true
-    }
+    fun isValidCoordinate(latitude: Double, longitude: Double): Boolean =
+        EmergencyWorkflowRules.isValidCoordinate(latitude, longitude)
 
     fun resolveSafeCoordinates(
         liveLat: Double?,
@@ -28,15 +22,14 @@ object LocationValidator {
         fallbackLng: Double?,
         defaultLat: Double = 23.2156,
         defaultLng: Double = 72.6369
-    ): Pair<Double, Double> {
-        if (liveLat != null && liveLng != null && isValidCoordinate(liveLat, liveLng)) {
-            return liveLat to liveLng
-        }
-        if (fallbackLat != null && fallbackLng != null && isValidCoordinate(fallbackLat, fallbackLng)) {
-            return fallbackLat to fallbackLng
-        }
-        return defaultLat to defaultLng
-    }
+    ): Pair<Double, Double> = EmergencyWorkflowRules.resolveSafeCoordinates(
+        liveLat = liveLat,
+        liveLng = liveLng,
+        fallbackLat = fallbackLat,
+        fallbackLng = fallbackLng,
+        defaultLat = defaultLat,
+        defaultLng = defaultLng
+    )
 }
 
 /**
@@ -187,88 +180,23 @@ class OfflineSosMeshProtocol(
  * and mobile phone normalization so both UI and ViewModel share identical validation logic.
  */
 object SafeHerDomainRules {
-    const val MAX_TRUSTED_GUARDIANS = 5
+    const val MAX_TRUSTED_GUARDIANS = GuardianValidationRules.MAX_TRUSTED_GUARDIANS
 
-    private val ALLOWED_FIRESTORE_CATEGORIES = setOf(
-        "HARASSMENT",
-        "UNSAFE_LOCATION",
-        "POOR_LIGHTING",
-        "SUSPICIOUS_ACTIVITY",
-        "SAFE_HAVEN"
-    )
+    fun normalizePhoneDigits(phone: String): String =
+        GuardianValidationRules.normalizePhoneDigits(phone)
 
-    fun normalizePhoneDigits(phone: String): String = phone.filter { it.isDigit() }
+    fun isDuplicateGuardianPhone(candidatePhone: String, existingPhones: List<String>): Boolean =
+        GuardianValidationRules.isDuplicateGuardianPhone(candidatePhone, existingPhones)
 
-    fun isDuplicateGuardianPhone(candidatePhone: String, existingPhones: List<String>): Boolean {
-        val candidateDigits = normalizePhoneDigits(candidatePhone)
-        if (candidateDigits.length < 3) return false
-        val candidateTail = candidateDigits.takeLast(10)
-        return existingPhones.any { existing ->
-            val existingDigits = normalizePhoneDigits(existing)
-            existingDigits.isNotEmpty() &&
-                (existingDigits == candidateDigits ||
-                    (candidateTail.length >= 7 && existingDigits.takeLast(10) == candidateTail))
-        }
-    }
+    fun normalizeCommunityCategoryForFirestore(rawCategory: String): String =
+        CommunityReportRules.normalizeCategory(rawCategory)
 
-    /**
-     * Maps all 9 Reporting Hub UI category codes onto the exact 5 categories permitted by firestore.rules
-     * so every report passes zero-trust server validation without weakening security rules.
-     */
-    fun normalizeCommunityCategoryForFirestore(rawCategory: String): String {
-        val upper = rawCategory.trim().uppercase()
-        if (upper in ALLOWED_FIRESTORE_CATEGORIES) return upper
-        return when (upper) {
-            "STALKING", "EYE_TEASING", "EVE_TEASING" -> "HARASSMENT"
-            "UNSAFE_TAXI", "OTHER" -> "SUSPICIOUS_ACTIVITY"
-            "MISSING_PERSON" -> "SAFE_HAVEN"
-            else -> "SUSPICIOUS_ACTIVITY"
-        }
-    }
+    fun normalizeSeverity(rawSeverity: String): String =
+        CommunityReportRules.normalizeSeverity(rawSeverity)
 
-    fun normalizeSeverity(rawSeverity: String): String {
-        return when (rawSeverity.trim().uppercase()) {
-            "HIGH", "MEDIUM", "LOW" -> rawSeverity.trim().uppercase()
-            else -> "MEDIUM"
-        }
-    }
+    fun normalizeIncidentTriggerTypeForFirestore(rawTriggerType: String): String =
+        FirebaseSchemaContract.normalizeIncidentTriggerType(rawTriggerType)
 
-    private val ALLOWED_FIRESTORE_TRIGGER_TYPES = setOf(
-        "BUTTON",
-        "SHAKE",
-        "SILENT",
-        "DURESS_PIN",
-        "JOURNEY_ESCALATION",
-        "VOICE",
-        "VOICE_DISTRESS",
-        "POWER_SHORTCUT",
-        "TEST_MODE"
-    )
-
-    private val ALLOWED_FIRESTORE_DELIVERY_STATUSES = setOf(
-        "QUEUED_OFFLINE",
-        "RELAYED_MESH",
-        "SYNCED_CLOUD",
-        "DELIVERED"
-    )
-
-    /**
-     * Normalizes all UI SOS trigger labels (e.g. HOME_BUTTON, COUNTDOWN_SOS, LONG_PRESS,
-     * IMMEDIATE_OVERRIDE) onto the exact enum set enforced by firestore.rules isValidIncident().
-     */
-    fun normalizeIncidentTriggerTypeForFirestore(rawTriggerType: String): String {
-        val upper = rawTriggerType.trim().uppercase()
-        if (upper in ALLOWED_FIRESTORE_TRIGGER_TYPES) return upper
-        return when (upper) {
-            "HOME_BUTTON", "COUNTDOWN_SOS", "LONG_PRESS", "IMMEDIATE_OVERRIDE", "SOS_BUTTON" -> "BUTTON"
-            "SILENT_SOS" -> "SILENT"
-            "DURESS" -> "DURESS_PIN"
-            else -> "BUTTON"
-        }
-    }
-
-    fun normalizeIncidentDeliveryStatusForFirestore(rawStatus: String): String {
-        val upper = rawStatus.trim().uppercase()
-        return if (upper in ALLOWED_FIRESTORE_DELIVERY_STATUSES) upper else "QUEUED_OFFLINE"
-    }
+    fun normalizeIncidentDeliveryStatusForFirestore(rawStatus: String): String =
+        FirebaseSchemaContract.normalizeIncidentDeliveryStatus(rawStatus)
 }
