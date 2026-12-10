@@ -94,7 +94,7 @@ class SafeHerOfflineSyncWorker(
             Log.i(WORKER_TAG, "Background sync paused while Simulated Offline diagnostic mode is active.")
             return@withLock Result.retry()
         }
-        val currentUser = Firebase.auth.currentUser
+        val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
         if (currentUser == null || currentUser.uid.isBlank()) {
             return@withLock Result.success()
         }

@@ -32,7 +32,15 @@ struct CapturedLocation: Equatable {
         )
     }
 
-    static let unavailable = unavailable()
+    static let unavailable = CapturedLocation(
+        latitude: 0.0,
+        longitude: 0.0,
+        horizontalAccuracy: -1.0,
+        label: "Location unavailable",
+        isAvailable: false,
+        fixState: .unavailable,
+        capturedAt: nil
+    )
 }
 
 @MainActor

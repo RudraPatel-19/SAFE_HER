@@ -97,7 +97,10 @@ class SecurityPrefsStore(private val context: Context) {
 
     val prefsFlow: Flow<SecurityPreferences> = context.securityDataStore.data.map { p ->
         SecurityPreferences(
-            pinHash = p[Keys.PIN_HASH].orEmpty(),
+            pinHash = KeystoreFieldEncryptor.decryptOrLegacy(
+                p[Keys.PIN_HASH].orEmpty(),
+                fallback = ""
+            ),
             pinLockEnabled = p[Keys.PIN_LOCK_ENABLED] ?: false,
             biometricEnabled = p[Keys.BIOMETRIC_ENABLED] ?: false,
             language = p[Keys.LANGUAGE] ?: "en",
@@ -158,7 +161,7 @@ class SecurityPrefsStore(private val context: Context) {
     suspend fun savePin(pin: String, enableLock: Boolean = true) {
         val hashed = CredentialHasher.hash(pin)
         context.securityDataStore.edit {
-            it[Keys.PIN_HASH] = hashed
+            it[Keys.PIN_HASH] = KeystoreFieldEncryptor.encrypt(hashed)
             it[Keys.PIN_LOCK_ENABLED] = enableLock
         }
     }
@@ -168,14 +171,24 @@ class SecurityPrefsStore(private val context: Context) {
     }
 
     /**
-     * Verifies the Safety PIN in constant time and transparently migrates legacy SHA-256 hashes
-     * to salted PBKDF2-HMAC-SHA256 (120,000 iterations) on successful verification.
+     * Verifies the Safety PIN in constant time and transparently migrates legacy SHA-256 or
+     * lower-cost hashes to salted PBKDF2-HMAC-SHA256 (120,000 iterations) encrypted via Keystore.
      */
     suspend fun verifyAndMigratePin(inputPin: String, storedHash: String): Boolean {
         val outcome = CredentialHasher.verify(inputPin, storedHash)
-        if (outcome.valid && outcome.needsRehash && !outcome.upgradedHash.isNullOrBlank()) {
-            context.securityDataStore.edit {
-                it[Keys.PIN_HASH] = outcome.upgradedHash
+        if (outcome.valid) {
+            if (outcome.needsRehash && !outcome.upgradedHash.isNullOrBlank()) {
+                context.securityDataStore.edit {
+                    it[Keys.PIN_HASH] = KeystoreFieldEncryptor.encrypt(outcome.upgradedHash)
+                }
+            } else {
+                // Also ensure existing plaintext-stored PBKDF2 hash gets wrapped with Keystore AES-GCM
+                context.securityDataStore.edit { prefs ->
+                    val raw = prefs[Keys.PIN_HASH].orEmpty()
+                    if (raw.isNotBlank() && !raw.startsWith("ks_v1:")) {
+                        prefs[Keys.PIN_HASH] = KeystoreFieldEncryptor.encrypt(raw)
+                    }
+                }
             }
         }
         return outcome.valid

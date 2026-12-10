@@ -75,11 +75,21 @@ final class AuthRepository: ObservableObject {
     @Published private(set) var hasResolvedInitialState: Bool = false
 
     private let firebaseConfig: SafeHerFirebaseConfig
-    private let bruteForceProtector = AuthBruteForceProtector()
+    private let bruteForceProtector: AuthBruteForceProtector
     private var authStateHandle: AuthStateDidChangeListenerHandle?
 
     init(firebaseConfig: SafeHerFirebaseConfig = .shared) {
         self.firebaseConfig = firebaseConfig
+        self.bruteForceProtector = AuthBruteForceProtector(
+            onAccountLocked: { account, _ in
+                SecurityAuditLogger.recordRejectedSubmission(
+                    context: "ios_auth_lockout",
+                    fieldName: account.isEmpty ? "account" : "email_account",
+                    reason: "temporary_15m_lockout_triggered"
+                )
+            },
+            persistenceBackend: KeychainPinBackend(service: "com.safeher.ios.throttle")
+        )
         attachListenerIfConfigured()
     }
 
@@ -184,14 +194,10 @@ final class AuthRepository: ObservableObject {
 
     func signUp(fullName: String, email: String, password: String) async throws -> AuthSession {
         try ensureConfigured()
-        if let err = InputValidator.validateFullName(fullName) {
-            throw AuthRepositoryError.validation(err)
-        }
-        if let err = InputValidator.validateEmail(email) {
-            throw AuthRepositoryError.validation(err)
-        }
-        if let err = InputValidator.validatePasswordForSignUp(password) {
-            throw AuthRepositoryError.validation(err)
+        if InputValidator.validateFullName(fullName, context: "signup") != nil
+            || InputValidator.validateEmail(email, context: "signup") != nil
+            || InputValidator.validatePasswordForSignUp(password, context: "signup") != nil {
+            throw AuthRepositoryError.validation("Unable to complete sign-up with the provided details.")
         }
 
         let cleanName = InputValidator.sanitizePlainText(fullName, maxLength: 80)
@@ -229,11 +235,12 @@ final class AuthRepository: ObservableObject {
 
     func signIn(email: String, password: String) async throws -> AuthSession {
         try ensureConfigured()
-        if let err = InputValidator.validateEmail(email) {
-            throw AuthRepositoryError.validation(err)
+        if InputValidator.validateEmail(email, context: "login") != nil {
+            throw AuthRepositoryError.invalidCredentials
         }
-        guard !password.isEmpty else {
-            throw AuthRepositoryError.validation("Password is required.")
+        guard !password.isEmpty, password.count <= 128 else {
+            SecurityAuditLogger.recordRejectedSubmission(context: "login", fieldName: "password", reason: "empty_or_oversized")
+            throw AuthRepositoryError.invalidCredentials
         }
 
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -264,7 +271,7 @@ final class AuthRepository: ObservableObject {
     func sendEmailVerification() async throws {
         try ensureConfigured()
         guard let user = Auth.auth().currentUser else {
-            throw AuthRepositoryError.operationFailed("No active signed-in account.")
+            throw AuthRepositoryError.operationFailed("Authentication session required.")
         }
         do {
             try await user.sendEmailVerification()
@@ -295,8 +302,8 @@ final class AuthRepository: ObservableObject {
 
     func sendPasswordReset(email: String) async throws {
         try ensureConfigured()
-        if let err = InputValidator.validateEmail(email) {
-            throw AuthRepositoryError.validation(err)
+        if InputValidator.validateEmail(email, context: "password_reset") != nil {
+            throw AuthRepositoryError.validation("Unable to process request with the provided details.")
         }
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if case .blocked = bruteForceProtector.checkAllowed(accountKey: "reset:\(cleanEmail)") {

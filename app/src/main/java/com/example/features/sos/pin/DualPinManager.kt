@@ -23,6 +23,12 @@ sealed class DualPinVerifyResult {
     data object NotConfigured : DualPinVerifyResult()
 }
 
+data class DualPinEvaluationWithUpgrade(
+    val result: DualPinVerifyResult,
+    val upgradedNormalHash: String? = null,
+    val upgradedDuressHash: String? = null
+)
+
 /**
  * Secure 4-digit Dual PIN verification engine supporting:
  * 1. NORMAL PIN (4 digits): verifies safely and cancels active SOS / exits verification normally.
@@ -94,15 +100,35 @@ class DualPinManager(
         storedDuressHash: String,
         accountKey: String = ACCOUNT_KEY
     ): DualPinVerifyResult {
+        return evaluatePinWithMigration(
+            enteredPin = enteredPin,
+            storedNormalHash = storedNormalHash,
+            storedDuressHash = storedDuressHash,
+            accountKey = accountKey
+        ).result
+    }
+
+    /**
+     * Evaluates [enteredPin] in constant time against BOTH stored hashes and returns any
+     * upgraded PBKDF2 hash when a legacy or lower-iteration hash matches.
+     */
+    fun evaluatePinWithMigration(
+        enteredPin: String,
+        storedNormalHash: String,
+        storedDuressHash: String,
+        accountKey: String = ACCOUNT_KEY
+    ): DualPinEvaluationWithUpgrade {
         if (storedNormalHash.isBlank()) {
-            return DualPinVerifyResult.NotConfigured
+            return DualPinEvaluationWithUpgrade(DualPinVerifyResult.NotConfigured)
         }
 
         val clean = enteredPin.trim()
         if (!FOUR_DIGIT_REGEX.matches(clean)) {
-            return DualPinVerifyResult.Incorrect(
-                message = "Enter a 4-digit PIN.",
-                attemptsRemaining = 5
+            return DualPinEvaluationWithUpgrade(
+                DualPinVerifyResult.Incorrect(
+                    message = "Enter a 4-digit PIN.",
+                    attemptsRemaining = 5
+                )
             )
         }
 
@@ -115,9 +141,11 @@ class DualPinManager(
                 } else {
                     "Please wait ${retrySec}s before trying again."
                 }
-                return DualPinVerifyResult.LockedOut(
-                    retryAfterSeconds = retrySec,
-                    message = msg
+                return DualPinEvaluationWithUpgrade(
+                    DualPinVerifyResult.LockedOut(
+                        retryAfterSeconds = retrySec,
+                        message = msg
+                    )
                 )
             }
             ThrottleDecision.Allowed -> Unit
@@ -134,15 +162,21 @@ class DualPinManager(
         return when {
             normalOutcome.valid -> {
                 bruteForceProtector.recordSuccess(accountKey)
-                DualPinVerifyResult.NormalPinMatched
+                DualPinEvaluationWithUpgrade(
+                    result = DualPinVerifyResult.NormalPinMatched,
+                    upgradedNormalHash = normalOutcome.upgradedHash
+                )
             }
             duressOutcome.valid -> {
                 bruteForceProtector.recordSuccess(accountKey)
-                DualPinVerifyResult.DuressPinMatched
+                DualPinEvaluationWithUpgrade(
+                    result = DualPinVerifyResult.DuressPinMatched,
+                    upgradedDuressHash = duressOutcome.upgradedHash
+                )
             }
             else -> {
                 val failure = bruteForceProtector.recordFailure(accountKey)
-                if (failure.accountJustLocked) {
+                val res = if (failure.accountJustLocked) {
                     val retrySec = ((failure.retryAfterMs + 999L) / 1000L).coerceAtLeast(1L)
                     val mins = ((retrySec + 59L) / 60L).coerceAtLeast(1L)
                     DualPinVerifyResult.LockedOut(
@@ -156,6 +190,7 @@ class DualPinManager(
                         attemptsRemaining = remaining
                     )
                 }
+                DualPinEvaluationWithUpgrade(res)
             }
         }
     }

@@ -40,7 +40,7 @@ struct ProfileAndSettingsView: View {
                     OfflineSyncDiagnosticSettingsSection(
                         networkMonitor: environment.networkMonitor,
                         offlineSyncCoordinator: environment.offlineSyncCoordinator,
-                        session: authViewModel.session
+                        session: authViewModel.currentSession
                     )
                     permissionsAndAccountSection
                     supportAndLegalSection
@@ -193,7 +193,7 @@ struct ProfileAndSettingsView: View {
                 NavigationLink {
                     FeedbackAndSupportFormView(
                         environment: environment,
-                        userId: authViewModel.session?.uid
+                        userId: authViewModel.currentSession?.uid
                     )
                 } label: {
                     settingsNavRow(

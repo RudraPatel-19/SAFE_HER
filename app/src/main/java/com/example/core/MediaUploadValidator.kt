@@ -172,6 +172,8 @@ object MediaUploadValidator {
         if (header.startsWith("<!doctype") ||
             header.startsWith("<html") ||
             header.startsWith("<svg") ||
+            header.startsWith("<?xml") ||
+            header.startsWith("<?php") ||
             header.startsWith("<script") ||
             header.contains("<script")
         ) {

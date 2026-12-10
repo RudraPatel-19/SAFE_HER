@@ -142,6 +142,7 @@ class MainActivity : FragmentActivity() {
         // STEP 1: Configure Firebase App Check and Email/Password Firebase Auth BEFORE Compose UI or ViewModels
         configureAppCheck(this, intent)
         initializeEmailPasswordAuth()
+        com.example.auth.ensureEmailAuthThrottlePersistence(applicationContext)
         SafeHerFirebaseMessagingService.ensureChannels(applicationContext)
         handleIncomingIntent(intent)
 
@@ -1285,12 +1286,57 @@ private fun AuthenticatedSafeHerShell(
                 showDualPinSetupDialog = false
             },
             onRecoverPins = {
-                val err = viewModel.recoverFourDigitPinsAfterReauth()
-                if (err == null) {
-                    dualPinSetupError = null
-                    showDualPinSetupDialog = false
+                val hostActivity = context as? FragmentActivity
+                val user = safeFirebaseAuthOrNull(context)?.currentUser
+                if (hostActivity == null || user == null) {
+                    dualPinSetupError = "Sign in to your verified SafeHer account to recover and reset your 4-digit PINs."
                 } else {
-                    dualPinSetupError = err
+                    val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    val canAuth = BiometricManager.from(hostActivity).canAuthenticate(authenticators)
+                    if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
+                        val executor = ContextCompat.getMainExecutor(hostActivity)
+                        val prompt = BiometricPrompt(
+                            hostActivity,
+                            executor,
+                            object : BiometricPrompt.AuthenticationCallback() {
+                                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                    val err = viewModel.recoverFourDigitPinsAfterReauth(reauthenticated = true)
+                                    if (err == null) {
+                                        dualPinSetupError = null
+                                        showDualPinSetupDialog = false
+                                    } else {
+                                        dualPinSetupError = err
+                                    }
+                                }
+
+                                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                    dualPinSetupError = "Identity re-verification cancelled or failed."
+                                }
+
+                                override fun onAuthenticationFailed() {
+                                    dualPinSetupError = "Biometric verification did not match."
+                                }
+                            }
+                        )
+                        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                            .setTitle("Verify Identity to Reset PINs")
+                            .setSubtitle("Confirm your device lock or biometrics before clearing local 4-digit PINs")
+                            .setAllowedAuthenticators(authenticators)
+                            .build()
+                        prompt.authenticate(promptInfo)
+                    } else {
+                        // Fall back only if the user signed in freshly within the last 5 minutes
+                        val lastSignInMs = user.metadata?.lastSignInTimestamp ?: 0L
+                        val isRecentSignIn = lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) <= 5 * 60 * 1000L
+                        val err = viewModel.recoverFourDigitPinsAfterReauth(reauthenticated = isRecentSignIn)
+                        if (err == null) {
+                            dualPinSetupError = null
+                            showDualPinSetupDialog = false
+                        } else {
+                            dualPinSetupError = err
+                        }
+                    }
                 }
             }
         )

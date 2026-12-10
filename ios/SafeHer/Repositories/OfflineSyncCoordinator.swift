@@ -245,7 +245,7 @@ final class OfflineSyncCoordinator: ObservableObject {
             incidentId: probeId,
             userId: session?.uid ?? "local_diagnostic",
             kind: .createEmergencyIncident,
-            triggerType: .manualSos,
+            triggerType: .testMode,
             emergencyType: .normal,
             status: .active,
             silentMode: true,

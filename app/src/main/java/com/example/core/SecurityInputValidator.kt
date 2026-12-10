@@ -16,6 +16,7 @@ sealed interface ValidationResult {
         const val GENERIC_AUTH_ERROR = "Incorrect email or password"
         const val GENERIC_RESET_MESSAGE = "If that email is registered, you'll receive a reset link"
         const val GENERIC_SIGNUP_ERROR = "Unable to complete sign-up with the provided details."
+        const val GENERIC_RESET_INPUT_ERROR = "Unable to process request with the provided details."
         const val GENERIC_PIN_ERROR = "Verification failed. Please check your code and try again."
     }
 }
@@ -93,7 +94,9 @@ object SecurityInputValidator {
     }
 
     fun containsHtmlOrScript(raw: String): Boolean {
-        return HTML_TAG_REGEX.containsMatchIn(raw) || DANGEROUS_URI_REGEX.containsMatchIn(raw)
+        return raw.any { it.isISOControl() && it != '\n' && it != '\t' } ||
+            HTML_TAG_REGEX.containsMatchIn(raw) ||
+            DANGEROUS_URI_REGEX.containsMatchIn(raw)
     }
 
     /**

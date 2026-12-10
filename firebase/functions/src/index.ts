@@ -4,6 +4,8 @@ import {
   onDocumentWritten,
 } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { onRequest } from "firebase-functions/v2/https";
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue } from "firebase-admin/firestore";
 import * as logger from "firebase-functions/logger";
 import {
@@ -519,5 +521,70 @@ export const expireStaleLocationShares = onSchedule(
         count: expiredAssistSnap.size,
       });
     }
+  }
+);
+
+/**
+ * 8. Security Lockout Notification Endpoint: receives lockout alert events for an email
+ *    without ever revealing whether the account exists (always returns 202 `{ ok: true }`),
+ *    notifies registered user devices via FCM, and forwards to a server-configured transactional
+ *    email webhook (`LOCKOUT_EMAIL_WEBHOOK_URL`) when set.
+ */
+export const reportLoginLockoutAlert = onRequest(
+  { maxInstances: 10 },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ ok: false });
+      return;
+    }
+
+    const rawEmail =
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const emailPattern = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$/;
+    if (!emailPattern.test(rawEmail)) {
+      res.status(202).json({ ok: true });
+      return;
+    }
+
+    try {
+      const userRecord = await getAuth().getUserByEmail(rawEmail);
+      const alertWindowBucket = Math.floor(Date.now() / (15 * 60 * 1000));
+      await dispatchPushToUser({
+        recipientUid: userRecord.uid,
+        notificationId: `lockout_${alertWindowBucket}`,
+        title: "Security Alert: Sign-In Temporarily Locked",
+        body: "Repeated failed sign-in attempts triggered a 15-minute account protection lockout. If this wasn't you, reset your password.",
+        category: "SYSTEM",
+        severity: "CRITICAL",
+        route: "profile",
+      });
+
+      const emailWebhook = process.env.LOCKOUT_EMAIL_WEBHOOK_URL?.trim();
+      if (emailWebhook && emailWebhook.startsWith("https://")) {
+        await fetch(emailWebhook, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(process.env.LOCKOUT_EMAIL_WEBHOOK_TOKEN
+              ? { Authorization: `Bearer ${process.env.LOCKOUT_EMAIL_WEBHOOK_TOKEN}` }
+              : {}),
+          },
+          body: JSON.stringify({
+            to: rawEmail,
+            subject: "SafeHer Security Alert: Temporary Sign-In Lockout",
+            event: "AUTH_ACCOUNT_LOCKED_15M",
+            occurredAtIso: new Date().toISOString(),
+          }),
+        }).catch((err) => {
+          logger.warn("Lockout email webhook dispatch failed", {
+            error: err instanceof Error ? err.name : "WebhookError",
+          });
+        });
+      }
+    } catch {
+      // Uniform 202 response prevents email enumeration even if lookup misses.
+    }
+
+    res.status(202).json({ ok: true });
   }
 );

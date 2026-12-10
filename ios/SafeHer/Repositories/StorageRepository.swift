@@ -35,7 +35,7 @@ final class StorageRepository {
     }
 
     func uploadAvatar(uid: String, data: Data, contentType: String = "image/jpeg") async throws -> URL {
-        guard !uid.isEmpty else { throw StorageUploadError.unauthenticated }
+        guard isSafePathSegment(uid) else { throw StorageUploadError.unauthenticated }
         guard !data.isEmpty && data.count <= maxAvatarBytes else {
             throw StorageUploadError.fileTooLarge(maxMegabytes: 5)
         }
@@ -53,16 +53,30 @@ final class StorageRepository {
         data: Data,
         contentType: String
     ) async throws -> URL {
-        guard !uid.isEmpty else { throw StorageUploadError.unauthenticated }
+        guard isSafePathSegment(uid) else { throw StorageUploadError.unauthenticated }
+        let safeReportId = sanitizePathSegment(reportId)
+        guard !safeReportId.isEmpty else {
+            throw StorageUploadError.uploadFailed("Invalid report identifier.")
+        }
         guard !data.isEmpty && data.count <= maxReportMediaBytes else {
             throw StorageUploadError.fileTooLarge(maxMegabytes: 25)
         }
         let verified = try inspectUploadBytes(data, declaredContentType: contentType, allowVideo: true)
-        let ref = Storage.storage().reference().child("community_reports/\(uid)/\(reportId)/attachment.\(verified.fileExtension)")
+        let ref = Storage.storage().reference().child("community_reports/\(uid)/\(safeReportId)/attachment.\(verified.fileExtension)")
         let metadata = StorageMetadata()
         metadata.contentType = verified.mimeType
         _ = try await ref.putDataAsync(data, metadata: metadata)
         return try await ref.downloadURL()
+    }
+
+    private func isSafePathSegment(_ raw: String) -> Bool {
+        raw.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil
+    }
+
+    private func sanitizePathSegment(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        let scalars = raw.unicodeScalars.filter { allowed.contains($0) }
+        return String(String.UnicodeScalarView(scalars).prefix(64))
     }
 
     private func inspectUploadBytes(

@@ -374,7 +374,7 @@ class AuthRepository(
     suspend fun sendPasswordReset(rawEmail: String): PasswordResetResult {
         val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "password_reset")
         if (emailCheck is ValidationResult.Invalid) {
-            return PasswordResetResult.Failed("Please enter a valid email address.")
+            return PasswordResetResult.Failed(ValidationResult.GENERIC_RESET_INPUT_ERROR)
         }
         val cleanEmail = (emailCheck as ValidationResult.Valid).sanitizedValue
         if (bruteForceProtector.checkAllowed("reset:$cleanEmail") is ThrottleDecision.Blocked) {
@@ -400,13 +400,13 @@ class AuthRepository(
 
     suspend fun refreshEmailVerification(): EmailVerificationRefreshResult {
         val user = authProvider().currentUser
-            ?: return EmailVerificationRefreshResult.Failed("No signed-in account found.")
+            ?: return EmailVerificationRefreshResult.Failed("Authentication session required.")
         return refreshEmailVerificationStatus(user)
     }
 
     suspend fun resendEmailVerification(): EmailVerificationResendResult {
         val user = authProvider().currentUser
-            ?: return EmailVerificationResendResult.Failed("No signed-in account found.")
+            ?: return EmailVerificationResendResult.Failed("Authentication session required.")
         return resendEmailVerificationSafe(user)
     }
 

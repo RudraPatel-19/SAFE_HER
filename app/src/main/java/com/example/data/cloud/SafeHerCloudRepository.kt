@@ -64,26 +64,46 @@ data class OfflineEvidenceBatchItem(
     val incidentId: String?
 )
 
-class SafeHerCloudRepository(
-    private val db: FirebaseFirestore,
-    val circuitBreaker: DependencyCircuitBreaker = DependencyCircuitBreaker(
-        dependencyName = "CloudFirestore",
-        failureThreshold = 4,
-        slowCallDurationMs = 6_000L,
-        callTimeoutMs = 10_000L,
-        openCooldownMs = 20_000L,
-        maxConcurrentCalls = 4,
-        halfOpenMaxProbes = 1
-    )
+class SafeHerCloudRepository private constructor(
+    private val dbProvider: () -> FirebaseFirestore,
+    val circuitBreaker: DependencyCircuitBreaker
 ) {
 
+    constructor(
+        db: FirebaseFirestore,
+        circuitBreaker: DependencyCircuitBreaker = DependencyCircuitBreaker(
+            dependencyName = "CloudFirestore",
+            failureThreshold = 4,
+            slowCallDurationMs = 6_000L,
+            callTimeoutMs = 10_000L,
+            openCooldownMs = 20_000L,
+            maxConcurrentCalls = 4,
+            halfOpenMaxProbes = 1
+        )
+    ) : this(
+        dbProvider = { db },
+        circuitBreaker = circuitBreaker
+    )
+
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
+        dbProvider = {
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        },
+        circuitBreaker = DependencyCircuitBreaker(
+            dependencyName = "CloudFirestore",
+            failureThreshold = 4,
+            slowCallDurationMs = 6_000L,
+            callTimeoutMs = 10_000L,
+            openCooldownMs = 20_000L,
+            maxConcurrentCalls = 4,
+            halfOpenMaxProbes = 1
         )
     )
 
-    private val auth = Firebase.auth
+    private val db: FirebaseFirestore by lazy { dbProvider() }
+    private val auth by lazy { Firebase.auth }
     val circuitHealth = circuitBreaker.health
 
     companion object {

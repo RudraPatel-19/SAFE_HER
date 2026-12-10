@@ -167,5 +167,28 @@ class EmailPasswordAuthTest {
             rawOptionalMobile = "123"
         )
         assertTrue(regInvalidPhone is EmailRegistrationValidation.Invalid)
+        assertEquals(
+            ValidationResult.GENERIC_SIGNUP_ERROR,
+            (regInvalidPhone as EmailRegistrationValidation.Invalid).publicMessage
+        )
+
+        val regBadEmail = validateEmailRegistrationInput(
+            rawFullName = "Meera Patel",
+            rawEmail = "not-an-email",
+            rawPassword = "SafeHer#92!RouteGuard",
+            rawConfirmPassword = "SafeHer#92!RouteGuard"
+        )
+        val regHtmlName = validateEmailRegistrationInput(
+            rawFullName = "<script>alert(1)</script>",
+            rawEmail = "meera@example.com",
+            rawPassword = "SafeHer#92!RouteGuard",
+            rawConfirmPassword = "SafeHer#92!RouteGuard"
+        )
+        assertTrue(regBadEmail is EmailRegistrationValidation.Invalid)
+        assertTrue(regHtmlName is EmailRegistrationValidation.Invalid)
+        assertEquals(
+            (regBadEmail as EmailRegistrationValidation.Invalid).publicMessage,
+            (regHtmlName as EmailRegistrationValidation.Invalid).publicMessage
+        )
     }
 }

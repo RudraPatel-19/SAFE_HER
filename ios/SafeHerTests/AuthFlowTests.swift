@@ -109,7 +109,7 @@ final class AuthFlowTests: XCTestCase {
         XCTAssertTrue(returning.profileCompleted)
 
         // Verify Firestore serialization matches rules allow-list & omits credentials
-        let payload = returning.toFirestoreData(includeCreatedAt: true)
+        let payload = returning.toFirestoreData(isCreate: true)
         XCTAssertEqual(payload["authProvider"] as? String, "apple.com")
         XCTAssertEqual(payload["accountStatus"] as? String, "ACTIVE")
         XCTAssertEqual(payload["isPrivateRelayEmail"] as? Bool, true)
@@ -135,8 +135,8 @@ final class AuthFlowTests: XCTestCase {
     }
 
     func testAuthErrorDescriptionsCoverAppleRevocationCancellationAndAccountCollision() {
-        XCTAssertFalse((AuthError.appleCancelled.errorDescription ?? "").isEmpty)
-        XCTAssertTrue((AuthError.appleAuthorizationRevoked.errorDescription ?? "").lowercased().contains("revoked"))
-        XCTAssertTrue((AuthError.accountExistsWithDifferentCredential.errorDescription ?? "").lowercased().contains("different"))
+        XCTAssertFalse((AuthRepositoryError.appleCancelled.errorDescription ?? "").isEmpty)
+        XCTAssertTrue((AuthRepositoryError.appleAuthorizationRevoked.errorDescription ?? "").lowercased().contains("revoked"))
+        XCTAssertTrue((AuthRepositoryError.accountExistsWithDifferentCredential.errorDescription ?? "").lowercased().contains("different"))
     }
 }

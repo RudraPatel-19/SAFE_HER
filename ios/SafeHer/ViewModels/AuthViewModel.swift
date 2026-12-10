@@ -104,7 +104,8 @@ final class AuthViewModel: ObservableObject {
 
     func performSignUp() async {
         guard password == confirmPassword else {
-            errorMessage = "Passwords do not match."
+            SecurityAuditLogger.recordRejectedSubmission(context: "signup", fieldName: "confirmPassword", reason: "password_mismatch")
+            errorMessage = "Unable to complete sign-up with the provided details."
             return
         }
         isLoading = true
@@ -154,7 +155,7 @@ final class AuthViewModel: ObservableObject {
 
         do {
             try await authRepository.sendPasswordReset(email: email)
-            infoMessage = "If an account exists for that email, a password reset link has been sent."
+            infoMessage = "If that email is registered, you'll receive a reset link"
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -142,18 +142,53 @@ jobs:
           fi
           echo "Keystore decoded and verified in isolated runner temp storage."
 
-      - name: Prepare production Firebase google-services.json
+      - name: Prepare and validate production Firebase google-services.json
         working-directory: ${{ steps.paths.outputs.root }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            if [ -z "$GOOGLE_SERVICES_JSON_B64" ]; then
-              echo "::error::Missing required GitHub Secret GOOGLE_SERVICES_JSON_B64 for production release build."
-              exit 1
-            fi
-            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
-          fi
+          python3 - <<'PYEOF'
+          import base64
+          import json
+          import os
+          import sys
+
+          target = os.path.join("app", "google-services.json")
+          b64_raw = os.environ.get("GOOGLE_SERVICES_JSON_B64", "").strip()
+          if not os.path.isfile(target):
+              if not b64_raw:
+                  print("::error::Missing required GitHub Secret GOOGLE_SERVICES_JSON_B64 for production release build.", file=sys.stderr)
+                  sys.exit(1)
+              try:
+                  decoded = base64.b64decode("".join(b64_raw.split()), validate=True)
+              except Exception:
+                  print("::error::GOOGLE_SERVICES_JSON_B64 is not valid base64.", file=sys.stderr)
+                  sys.exit(1)
+              with open(target, "wb") as f:
+                  f.write(decoded)
+
+          try:
+              with open(target, "r", encoding="utf-8") as f:
+                  cfg = json.load(f)
+          except Exception:
+              print("::error::Decoded app/google-services.json is not valid JSON.", file=sys.stderr)
+              sys.exit(1)
+
+          raw_text = json.dumps(cfg)
+          if "your-firebase-project-id" in raw_text or "YOUR_FIREBASE_PROJECT_NUMBER" in raw_text or "REPLACE_WITH_" in raw_text:
+              print("::error::Production release refuses placeholder Firebase credentials.", file=sys.stderr)
+              sys.exit(1)
+
+          pkg_names = [
+              ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              for c in (cfg.get("client") or [])
+              if isinstance(c, dict)
+          ]
+          if "com.aistudio.safeher.vxqrmk" not in pkg_names:
+              print("::error::app/google-services.json is missing package_name com.aistudio.safeher.vxqrmk.", file=sys.stderr)
+              sys.exit(1)
+          print("Production app/google-services.json validated.")
+          PYEOF
 
       - name: Validate production security hygiene and configuration
         working-directory: ${{ steps.paths.outputs.root }}

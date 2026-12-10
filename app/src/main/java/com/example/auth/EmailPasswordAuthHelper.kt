@@ -1,11 +1,15 @@
 package com.example.auth
 
+import android.content.Context
 import android.util.Log
 import com.example.core.AuthBruteForceProtector
+import com.example.core.EncryptedFileThrottleStore
+import com.example.core.SafeHerNotificationHelper
 import com.example.core.SafeHerSecurityLogger
 import com.example.core.SecurityInputValidator
 import com.example.core.ThrottleDecision
 import com.example.core.ValidationResult
+import java.util.concurrent.atomic.AtomicBoolean
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
@@ -24,6 +28,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 private const val EMAIL_AUTH_TAG = "SafeHerEmailAuth"
+private val emailThrottleStoreAttached = AtomicBoolean(false)
 
 /**
  * Initializes Firebase Auth strictly for Email/Password authentication
@@ -45,6 +50,31 @@ fun initializeEmailPasswordAuth(): FirebaseAuth? {
  */
 @Volatile
 internal var onEmailAuthLockoutAlert: ((maskedEmail: String, lockedUntilMs: Long) -> Unit)? = null
+
+/**
+ * Attaches AES-256-GCM persistent storage for email sign-in brute-force throttling so lockouts
+ * survive app force-close or device reboot, and wires an on-device security alert notification.
+ */
+fun ensureEmailAuthThrottlePersistence(context: Context) {
+    if (!emailThrottleStoreAttached.compareAndSet(false, true)) return
+    val appCtx = context.applicationContext
+    emailAuthBruteForceProtector.attachPersistenceStore(
+        EncryptedFileThrottleStore(appCtx, "email_auth_throttle.enc")
+    )
+    if (onEmailAuthLockoutAlert == null) {
+        onEmailAuthLockoutAlert = { maskedEmail, _ ->
+            runCatching {
+                SafeHerNotificationHelper(appCtx).postSafetyAlert(
+                    category = "SECURITY",
+                    title = "Sign-In Temporarily Locked",
+                    message = "Multiple failed sign-in attempts detected for $maskedEmail. Sign-in is locked for 15 minutes.",
+                    severity = "WARNING",
+                    silent = false
+                )
+            }
+        }
+    }
+}
 
 /**
  * Shared two-layer brute-force protector for email/password authentication.
@@ -165,12 +195,12 @@ fun validateEmailRegistrationInput(
 ): EmailRegistrationValidation {
     val nameCheck = SecurityInputValidator.validateName(rawFullName, fieldName = "fullName", context = "email_register")
     if (nameCheck is ValidationResult.Invalid) {
-        return EmailRegistrationValidation.Invalid("Please enter a valid full name (letters and spaces only).")
+        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
     }
 
     val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "email_register")
     if (emailCheck is ValidationResult.Invalid) {
-        return EmailRegistrationValidation.Invalid("Please enter a valid email address.")
+        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
     }
 
     var sanitizedPhone = ""
@@ -181,19 +211,19 @@ fun validateEmailRegistrationInput(
             context = "email_register"
         )
         if (phoneCheck is ValidationResult.Invalid) {
-            return EmailRegistrationValidation.Invalid(phoneCheck.publicMessage)
+            return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
         }
         sanitizedPhone = (phoneCheck as ValidationResult.Valid).sanitizedValue
     }
 
     val passwordCheck = SecurityInputValidator.validateStrongPassword(rawPassword, context = "email_register")
     if (passwordCheck is ValidationResult.Invalid) {
-        return EmailRegistrationValidation.Invalid(passwordCheck.publicMessage)
+        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
     }
 
     if (rawPassword != rawConfirmPassword) {
         SecurityInputValidator.recordRejectedSubmission("email_register", "confirmPassword", "password_mismatch")
-        return EmailRegistrationValidation.Invalid("Passwords do not match.")
+        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
     }
 
     return EmailRegistrationValidation.Valid(
@@ -289,7 +319,7 @@ internal fun classifyFirebaseAuthError(
     if (isRegistration && (isWeakPasswordException || normalizedCode == "ERROR_WEAK_PASSWORD")) {
         return ClassifiedAuthError(
             kind = ClassifiedAuthErrorKind.WEAK_PASSWORD,
-            userMessage = "Password is too weak. Use at least 8 characters with both letters and numbers.",
+            userMessage = ValidationResult.GENERIC_SIGNUP_ERROR,
             isProviderUnavailable = false,
             shouldCountBruteForceFailure = false
         )
@@ -506,7 +536,7 @@ fun sendPasswordResetEmailSafe(
 ) {
     val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "password_reset")
     if (emailCheck is ValidationResult.Invalid) {
-        onComplete(PasswordResetResult.Failed("Please enter a valid email address."))
+        onComplete(PasswordResetResult.Failed(ValidationResult.GENERIC_RESET_INPUT_ERROR))
         return
     }
     val cleanEmail = (emailCheck as ValidationResult.Valid).sanitizedValue

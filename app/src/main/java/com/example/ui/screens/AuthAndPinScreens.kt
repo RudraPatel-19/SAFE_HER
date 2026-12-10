@@ -121,6 +121,9 @@ fun SafeHerAuthScreen(
     val cloudRepo = remember(context) {
         runCatching { SafeHerCloudRepository(context.applicationContext) }.getOrNull()
     }
+    androidx.compose.runtime.LaunchedEffect(context) {
+        com.example.auth.ensureEmailAuthThrottlePersistence(context.applicationContext)
+    }
 
     var selectedTab by remember { mutableStateOf(AuthTab.EMAIL_SIGN_IN) }
 

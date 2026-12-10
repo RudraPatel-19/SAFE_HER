@@ -1,6 +1,7 @@
 package com.example.data.cloud
 
 import android.util.Log
+import com.example.BuildConfig
 import com.example.core.SafeHerSecurityLogger
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -62,7 +63,9 @@ fun handleFirestoreError(
         message = "Cloud operation ${operationType.value} failed: $safeErrorMsg",
         severity = "ERROR"
     )
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    if (BuildConfig.DEBUG) {
+        Log.e("FirestoreError", "Firestore Error: $jsonString")
+    }
     return jsonString
 }
 

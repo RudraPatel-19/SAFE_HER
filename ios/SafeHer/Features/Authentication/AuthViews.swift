@@ -147,7 +147,7 @@ struct AuthView: View {
                                 }
                             }
                             .padding(4)
-                            .background(SafeHerTheme.surfaceLavender)
+                            .background(SafeHerTheme.softLavender)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .disabled(viewModel.isLoading)
 

@@ -30,7 +30,8 @@ service cloud.firestore {
         !val.matches('.*<[^>]*>.*') &&
         !val.matches('.*(?i)javascript:.*') &&
         !val.matches('.*(?i)vbscript:.*') &&
-        !val.matches('.*(?i)data:text/html.*');
+        !val.matches('.*(?i)data:text/html.*') &&
+        !val.matches('.*(?i)on[a-z]+\\s*=.*');
     }
 
     function isValidEmailOrEmpty(val) {
@@ -61,7 +62,7 @@ service cloud.firestore {
       return data.userId == expectedUid &&
         hasNoMarkup(data.fullName) && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
         isValidEmailOrEmpty(data.email) &&
-        (!('phone' in data) || (hasNoMarkup(data.phone) && data.phone.size() <= 24)) &&
+        (!('phone' in data) || (hasNoMarkup(data.phone) && data.phone.size() <= 24 && data.phone.matches('^[+0-9 ()\\-]*$'))) &&
         (!('dob' in data) || (hasNoMarkup(data.dob) && data.dob.size() <= 32)) &&
         (!('address' in data) || (hasNoMarkup(data.address) && data.address.size() <= 200)) &&
         (!('bloodGroup' in data) || (hasNoMarkup(data.bloodGroup) && data.bloodGroup.size() <= 16)) &&

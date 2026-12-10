@@ -81,8 +81,14 @@ class SafeHerStorageRepository(private val context: Context) {
 
     suspend fun deleteByStorageUrl(downloadUrl: String): AppResult<Unit> = withContext(Dispatchers.IO) {
         if (downloadUrl.isBlank()) return@withContext AppResult.Success(Unit)
+        val trimmed = downloadUrl.trim()
+        val isTrustedStorageUrl = trimmed.startsWith("https://firebasestorage.googleapis.com/") ||
+            trimmed.startsWith("gs://")
+        if (!isTrustedStorageUrl) {
+            return@withContext AppResult.Failure(AppError.ValidationFailed("Unsupported storage URL."))
+        }
         try {
-            Firebase.storage.getReferenceFromUrl(downloadUrl).delete().await()
+            Firebase.storage.getReferenceFromUrl(trimmed).delete().await()
             AppResult.Success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -121,6 +127,10 @@ class SafeHerStorageRepository(private val context: Context) {
                     val ext = when {
                         validation.detectedMimeType.contains("png") -> "png"
                         validation.detectedMimeType.contains("webp") -> "webp"
+                        validation.detectedMimeType.contains("gif") -> "gif"
+                        validation.detectedMimeType.contains("heic") -> "heic"
+                        validation.detectedMimeType.contains("webm") -> "webm"
+                        validation.detectedMimeType.contains("3gpp") -> "3gp"
                         validation.detectedMimeType.contains("mp4") -> "mp4"
                         else -> if (kind == AllowedMediaKind.VIDEO) "mp4" else "jpg"
                     }

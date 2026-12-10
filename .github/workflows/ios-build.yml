@@ -12,6 +12,12 @@ on:
       - 'ios/**'
       - '.github/workflows/ios-build.yml'
   workflow_dispatch:
+    inputs:
+      require_live_firebase:
+        description: 'Fail if GOOGLE_SERVICE_INFO_PLIST_B64 secret is missing or placeholder (default uses template for CI tests)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -30,61 +36,235 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Select compatible Xcode version (16.x preferred)
+        run: |
+          python3 - <<'PYEOF'
+          import glob
+          import os
+          import re
+          import subprocess
+          import sys
+
+          apps = sorted(glob.glob("/Applications/Xcode*.app"))
+          parsed = []
+          for app in apps:
+              base = os.path.basename(app)
+              m = re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?", base)
+              if m:
+                  ver = (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+              else:
+                  ver = (0, 0, 0)
+              parsed.append((ver, app))
+
+          xcode16 = [item for item in parsed if item[0][0] >= 16]
+          chosen = sorted(xcode16 or parsed, reverse=True)
+          if chosen and chosen[0][1] != "/Applications/Xcode.app":
+              dev_dir = os.path.join(chosen[0][1], "Contents", "Developer")
+              if os.path.isdir(dev_dir):
+                  subprocess.check_call(["sudo", "xcode-select", "-s", dev_dir])
+          PYEOF
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
-      - name: Prepare GoogleService-Info.plist for CI build
+      - name: Prepare and validate GoogleService-Info.plist (never printed in logs)
         env:
           GOOGLE_SERVICE_INFO_PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_B64 }}
+          REQUIRE_LIVE_FIREBASE: ${{ inputs.require_live_firebase == true }}
         run: |
-          mkdir -p ios/SafeHer/Resources
-          if [ ! -f ios/SafeHer/Resources/GoogleService-Info.plist ]; then
-            if [ -n "$GOOGLE_SERVICE_INFO_PLIST_B64" ]; then
-              printf '%s' "$GOOGLE_SERVICE_INFO_PLIST_B64" | base64 -d > ios/SafeHer/Resources/GoogleService-Info.plist
-            else
-              cp ios/GoogleService-Info.plist.example ios/SafeHer/Resources/GoogleService-Info.plist
-            fi
-          fi
+          python3 - <<'PYEOF'
+          import base64
+          import os
+          import plistlib
+          import shutil
+          import subprocess
+          import sys
 
-      - name: Generate Xcode project from ios/project.yml
+          target = os.path.join("ios", "SafeHer", "Resources", "GoogleService-Info.plist")
+          example = os.path.join("ios", "GoogleService-Info.plist.example")
+          os.makedirs(os.path.dirname(target), exist_ok=True)
+
+          b64_raw = os.environ.get("GOOGLE_SERVICE_INFO_PLIST_B64", "").strip()
+          require_live = os.environ.get("REQUIRE_LIVE_FIREBASE", "").lower() == "true"
+          using_live_secret = False
+
+          if os.path.isfile(target):
+              print("Using pre-existing ios/SafeHer/Resources/GoogleService-Info.plist.")
+              using_live_secret = require_live
+          elif b64_raw:
+              try:
+                  cleaned = "".join(b64_raw.split())
+                  decoded = base64.b64decode(cleaned, validate=True)
+              except Exception:
+                  print("::error::GOOGLE_SERVICE_INFO_PLIST_B64 is not valid base64.", file=sys.stderr)
+                  sys.exit(1)
+              with open(target, "wb") as f:
+                  f.write(decoded)
+              using_live_secret = True
+              print("Decoded GOOGLE_SERVICE_INFO_PLIST_B64 to ios/SafeHer/Resources/GoogleService-Info.plist.")
+          elif require_live:
+              print("::error::Live Firebase iOS build requires GitHub Secret GOOGLE_SERVICE_INFO_PLIST_B64, which is not set.", file=sys.stderr)
+              sys.exit(1)
+          else:
+              if not os.path.isfile(example):
+                  print(f"::error::Missing template file {example}.", file=sys.stderr)
+                  sys.exit(1)
+              shutil.copyfile(example, target)
+              print("GOOGLE_SERVICE_INFO_PLIST_B64 not set; using ios/GoogleService-Info.plist.example for simulator CI.")
+
+          subprocess.check_call(["plutil", "-lint", target])
+          with open(target, "rb") as f:
+              plist = plistlib.load(f)
+
+          required_keys = ["API_KEY", "GCM_SENDER_ID", "BUNDLE_ID", "PROJECT_ID", "GOOGLE_APP_ID"]
+          missing = [k for k in required_keys if not str(plist.get(k, "")).strip()]
+          if missing:
+              print(f"::error::GoogleService-Info.plist is missing required keys: {', '.join(missing)}", file=sys.stderr)
+              sys.exit(1)
+
+          if using_live_secret:
+              for k in required_keys:
+                  if "REPLACE_WITH_" in str(plist.get(k, "")):
+                      print(f"::error::Live Firebase build received placeholder value for {k} in GOOGLE_SERVICE_INFO_PLIST_B64.", file=sys.stderr)
+                      sys.exit(1)
+
+          print("Validated GoogleService-Info.plist structure.")
+          PYEOF
+
+      - name: Cache Swift Package Manager checkouts
+        uses: actions/cache@v4
+        with:
+          path: ios/.build/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Generate and inspect Xcode project from ios/project.yml
         working-directory: ios
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          test -d SafeHer.xcodeproj
+          xcodebuild -list -project SafeHer.xcodeproj
+
+      - name: Resolve Swift Package Manager dependencies (Firebase iOS SDK 11.10.0)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/ios-ci-logs"
+          xcodebuild -resolvePackageDependencies \
+            -project SafeHer.xcodeproj \
+            -scheme SafeHer \
+            -clonedSourcePackagesDirPath .build/SourcePackages 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/spm-resolve.log"
+          RESOLVED_FILE="SafeHer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          test -s "$RESOLVED_FILE" || { echo "::error::Missing Package.resolved at $RESOLVED_FILE"; exit 1; }
+          grep -q '"11.10.0"' "$RESOLVED_FILE" || { echo "::error::Expected Firebase iOS SDK version 11.10.0 in Package.resolved"; exit 1; }
 
       - name: Resolve available iPhone Simulator destination
         id: sim
         run: |
-          SIM_ID=$(xcrun simctl list devices available -j | python3 -c "
-          import json, sys
-          data = json.load(sys.stdin)['devices']
-          for runtime, devices in sorted(data.items(), reverse=True):
-              if 'iOS' not in runtime:
+          python3 - <<'PYEOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          devices_by_runtime = json.loads(raw).get("devices", {})
+
+          def runtime_version(runtime_key: str):
+              m = re.search(r"iOS-(\d+)(?:-(\d+))?", runtime_key)
+              if not m:
+                  return None
+              major = int(m.group(1))
+              minor = int(m.group(2) or 0)
+              return (major, minor)
+
+          candidates = []
+          for runtime_key, devices in devices_by_runtime.items():
+              ver = runtime_version(runtime_key)
+              if ver is None:
                   continue
               for d in devices:
-                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
-                      print(d['udid'])
-                      sys.exit(0)
-          sys.exit(1)
-          ")
-          echo "udid=$SIM_ID" >> "$GITHUB_OUTPUT"
+                  name = d.get("name", "")
+                  if d.get("isAvailable") and "iPhone" in name and d.get("udid"):
+                      is_booted = 1 if d.get("state") == "Booted" else 0
+                      candidates.append((ver, is_booted, name, d["udid"], runtime_key))
 
-      - name: Build and run XCTest suite on iOS Simulator
+          if not candidates:
+              print("::error::No available iPhone Simulator runtime/device found.", file=sys.stderr)
+              sys.exit(1)
+
+          candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+          ver, _, name, udid, runtime_key = candidates[0]
+          print(f"Selected simulator: {name} ({runtime_key}, udid={udid})")
+
+          github_output = os.environ["GITHUB_OUTPUT"]
+          with open(github_output, "a", encoding="utf-8") as f:
+              f.write(f"udid={udid}\n")
+              f.write(f"name={name}\n")
+          PYEOF
+
+      - name: Build SafeHer and SafeHerTests for iOS Simulator
         working-directory: ios
         run: |
-          xcodebuild test \
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/ios-ci-logs"
+          xcodebuild build-for-testing \
             -project SafeHer.xcodeproj \
             -scheme SafeHer \
+            -configuration Debug \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -resultBundlePath TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            CODE_SIGNING_STYLE=Manual 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/build-for-testing.log"
 
-      - name: Upload XCTest result bundle on failure
+      - name: Execute XCTest suite on iOS Simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/ios-ci-logs"
+          rm -rf TestResults.xcresult
+          xcodebuild test-without-building \
+            -project SafeHer.xcodeproj \
+            -scheme SafeHer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            CODE_SIGNING_STYLE=Manual 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/test-without-building.log"
+
+      - name: Upload XCTest result bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SafeHer-iOS-XCTest-Results
+          path: ios/TestResults.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload iOS CI logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-xctest-results
-          path: ios/TestResults.xcresult
+          name: ios-ci-failure-logs
+          path: ${{ runner.temp }}/ios-ci-logs/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
+
+      - name: Clean up temporary Firebase plist
+        if: always()
+        run: rm -f ios/SafeHer/Resources/GoogleService-Info.plist

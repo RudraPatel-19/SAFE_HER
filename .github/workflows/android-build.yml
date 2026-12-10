@@ -2,10 +2,16 @@ name: Android Build & Debug APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
   workflow_dispatch:
+    inputs:
+      require_live_firebase:
+        description: 'Fail if GOOGLE_SERVICES_JSON_B64 secret is missing or placeholder (default uses template for CI compilation)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -65,19 +71,81 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Prepare Firebase Android config (never printed in logs)
+      - name: Prepare and validate Firebase Android config (never printed in logs)
         working-directory: ${{ steps.paths.outputs.root }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          REQUIRE_LIVE_FIREBASE: ${{ inputs.require_live_firebase == true }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
-            else
-              echo "Using template app/google-services.json.example for CI compilation."
-              cp app/google-services.json.example app/google-services.json
-            fi
-          fi
+          python3 - <<'PYEOF'
+          import base64
+          import json
+          import os
+          import shutil
+          import sys
+
+          target = os.path.join("app", "google-services.json")
+          example = os.path.join("app", "google-services.json.example")
+          b64_raw = os.environ.get("GOOGLE_SERVICES_JSON_B64", "").strip()
+          require_live = os.environ.get("REQUIRE_LIVE_FIREBASE", "").lower() == "true"
+          using_live_secret = False
+
+          if os.path.isfile(target):
+              print("Using pre-existing app/google-services.json.")
+              using_live_secret = require_live
+          elif b64_raw:
+              try:
+                  cleaned = "".join(b64_raw.split())
+                  decoded = base64.b64decode(cleaned, validate=True)
+              except Exception:
+                  print("::error::GOOGLE_SERVICES_JSON_B64 is not valid base64.", file=sys.stderr)
+                  sys.exit(1)
+              with open(target, "wb") as f:
+                  f.write(decoded)
+              using_live_secret = True
+              print("Decoded GOOGLE_SERVICES_JSON_B64 to app/google-services.json.")
+          elif require_live:
+              print("::error::Live Firebase build requires GitHub Secret GOOGLE_SERVICES_JSON_B64, which is not set.", file=sys.stderr)
+              sys.exit(1)
+          else:
+              if not os.path.isfile(example):
+                  print(f"::error::Missing template file {example}.", file=sys.stderr)
+                  sys.exit(1)
+              shutil.copyfile(example, target)
+              print("GOOGLE_SERVICES_JSON_B64 not set; using app/google-services.json.example for non-live CI compilation.")
+
+          try:
+              with open(target, "r", encoding="utf-8") as f:
+                  cfg = json.load(f)
+          except Exception:
+              print("::error::app/google-services.json is not valid JSON.", file=sys.stderr)
+              sys.exit(1)
+
+          project_info = cfg.get("project_info") or {}
+          project_id = str(project_info.get("project_id", "")).strip()
+          clients = cfg.get("client") or []
+          if not project_id or not isinstance(clients, list) or not clients:
+              print("::error::app/google-services.json is missing project_info.project_id or client entries.", file=sys.stderr)
+              sys.exit(1)
+
+          pkg_names = [
+              ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              for c in clients
+              if isinstance(c, dict)
+          ]
+          expected_pkg = "com.aistudio.safeher.vxqrmk"
+          if expected_pkg not in pkg_names:
+              print(f"::error::app/google-services.json does not contain expected package_name '{expected_pkg}'.", file=sys.stderr)
+              sys.exit(1)
+
+          if using_live_secret:
+              raw_text = json.dumps(cfg)
+              if "your-firebase-project-id" in raw_text or "YOUR_FIREBASE_PROJECT_NUMBER" in raw_text or "REPLACE_WITH_" in raw_text:
+                  print("::error::Live Firebase build received placeholder values in GOOGLE_SERVICES_JSON_B64.", file=sys.stderr)
+                  sys.exit(1)
+
+          print("Validated app/google-services.json structure.")
+          PYEOF
 
       - name: Ensure Gradle wrapper is executable
         working-directory: ${{ steps.paths.outputs.root }}
@@ -89,16 +157,22 @@ jobs:
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           set -o pipefail
-          mkdir -p build/ci-logs
+          mkdir -p "${RUNNER_TEMP}/ci-logs" "${RUNNER_TEMP}/test-reports"
           ./gradlew :shared:jvmTest :app:testDebugUnitTest \
-            --stacktrace 2>&1 | tee build/ci-logs/unit-tests.log
+            --stacktrace 2>&1 | tee "${RUNNER_TEMP}/ci-logs/unit-tests.log"
+          if [ -d shared/build/reports/tests ]; then
+            cp -R shared/build/reports/tests "${RUNNER_TEMP}/test-reports/shared-tests"
+          fi
+          if [ -d app/build/reports/tests/testDebugUnitTest ]; then
+            cp -R app/build/reports/tests/testDebugUnitTest "${RUNNER_TEMP}/test-reports/app-testDebugUnitTest"
+          fi
 
-      - name: Build Android Debug APK
+      - name: Clean and build Android Debug APK
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           set -o pipefail
-          mkdir -p build/ci-logs
-          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee build/ci-logs/assemble-debug.log
+          mkdir -p "${RUNNER_TEMP}/ci-logs"
+          ./gradlew clean assembleDebug --stacktrace 2>&1 | tee "${RUNNER_TEMP}/ci-logs/assemble-debug.log"
 
       - name: Verify generated Debug APK integrity and signature
         working-directory: ${{ steps.paths.outputs.root }}
@@ -131,8 +205,15 @@ jobs:
         with:
           name: android-debug-failure-logs
           path: |
-            ${{ steps.paths.outputs.root }}/build/ci-logs/
+            ${{ runner.temp }}/ci-logs/
+            ${{ runner.temp }}/test-reports/
             ${{ steps.paths.outputs.root }}/shared/build/reports/tests/
             ${{ steps.paths.outputs.root }}/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Clean up temporary CI credentials
+        if: always()
+        working-directory: ${{ steps.paths.outputs.root }}
+        run: |
+          rm -f app/google-services.json debug.keystore

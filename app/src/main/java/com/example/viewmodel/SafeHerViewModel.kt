@@ -206,7 +206,14 @@ class SafeHerViewModel(
     private val meshProtocol = OfflineSosMeshProtocol()
     private val hardwareMonitor = SafetyHardwareMonitor(appContext)
     private val voiceAssistant = VoiceAndTtsAssistant(appContext)
-    private val dualPinManager = DualPinManager()
+    private val dualPinManager = DualPinManager(
+        bruteForceProtector = AuthBruteForceProtector(
+            layer2LockoutThreshold = 5,
+            layer2LockoutDurationMs = 15L * 60L * 1000L,
+            publicFailureMessage = "Incorrect 4-digit PIN. Please try again.",
+            persistenceStore = com.example.core.EncryptedFileThrottleStore(appContext, "pin_4digit_throttle.enc")
+        )
+    )
     private val offlineMapManager = OfflineMapManager(appContext, dao)
     private val realMapService = RealMapDataService(appContext)
     private val storageRepo = SafeHerStorageRepository(appContext)
@@ -218,7 +225,8 @@ class SafeHerViewModel(
     private var activeJourneyCheckInMinutes = 5
 
     private val isCloudSignedIn: Boolean
-        get() = currentUserId != "local_offline_user" && Firebase.auth.currentUser?.uid == currentUserId
+        get() = currentUserId != "local_offline_user" &&
+            runCatching { Firebase.auth.currentUser?.uid }.getOrNull() == currentUserId
     private val pinBruteForceProtector = AuthBruteForceProtector(
         publicFailureMessage = ValidationResult.GENERIC_PIN_ERROR,
         onAccountLocked = { _, _ ->
@@ -230,7 +238,8 @@ class SafeHerViewModel(
                     severity = "WARNING"
                 )
             }
-        }
+        },
+        persistenceStore = com.example.core.EncryptedFileThrottleStore(appContext, "pin_6digit_throttle.enc")
     )
 
     private val _cloudError = MutableStateFlow<String?>(null)
@@ -804,7 +813,7 @@ class SafeHerViewModel(
             }
 
             // 2. Run cloud profile bootstrap, FCM token sync, & offline queue sync asynchronously when online
-            val user = Firebase.auth.currentUser
+            val user = runCatching { Firebase.auth.currentUser }.getOrNull()
             if (user != null && user.uid == currentUserId && hardwareMonitor.status.value.online) {
                 viewModelScope.launch {
                     cloudRepo.ensureUserProfile(
@@ -1075,9 +1084,15 @@ class SafeHerViewModel(
      * rate-limit state so the user can configure fresh PINs. Never silently terminates an
      * active SOS incident.
      */
-    fun recoverFourDigitPinsAfterReauth(): String? {
-        if (!isCloudSignedIn || Firebase.auth.currentUser == null) {
+    fun recoverFourDigitPinsAfterReauth(reauthenticated: Boolean = false): String? {
+        val user = Firebase.auth.currentUser
+        if (!isCloudSignedIn || user == null) {
             return "Sign in to your verified SafeHer account to recover and reset your 4-digit PINs."
+        }
+        val lastSignInMs = user.metadata?.lastSignInTimestamp ?: 0L
+        val isRecentSignIn = lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) <= 5 * 60 * 1000L
+        if (!reauthenticated && !isRecentSignIn) {
+            return "Confirm your identity using biometrics/device lock or sign in again before resetting your 4-digit PINs."
         }
         viewModelScope.launch {
             prefsStore.clearFourDigitPinsForRecovery()
@@ -1122,11 +1137,20 @@ class SafeHerViewModel(
         if (!prefs.hasFourDigitDualPinConfigured) {
             return DualPinVerifyResult.NotConfigured
         }
-        val result = dualPinManager.evaluatePin(
+        val eval = dualPinManager.evaluatePinWithMigration(
             enteredPin = enteredPin,
             storedNormalHash = prefs.normalPinHash4,
             storedDuressHash = prefs.duressPinHash4
         )
+        if (!eval.upgradedNormalHash.isNullOrBlank() || !eval.upgradedDuressHash.isNullOrBlank()) {
+            viewModelScope.launch {
+                prefsStore.saveFourDigitDualPins(
+                    normalPinHash = eval.upgradedNormalHash ?: prefs.normalPinHash4,
+                    duressPinHash = eval.upgradedDuressHash ?: prefs.duressPinHash4
+                )
+            }
+        }
+        val result = eval.result
         when (result) {
             DualPinVerifyResult.NormalPinMatched -> {
                 if (_activeSos.value.active) {
@@ -2960,6 +2984,7 @@ class SafeHerViewModel(
                 if (isCloudSignedIn) OfflineSyncScheduler.enqueueWhenConnected(appContext)
                 showMessage("Geo-tagged incident saved offline — will sync & update heatmap when online.")
                 return@launch
+            }
             val opId = "rep_${UUID.randomUUID().toString().take(8)}"
             val pendingGeoReport = CommunityReport(
                 id = "pending_$opId",

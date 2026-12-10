@@ -7,6 +7,7 @@ import com.example.core.AuthBruteForceProtector
 import com.example.core.CredentialHasher
 import com.example.core.DeepLinkValidationResult
 import com.example.core.DeepLinkValidator
+import com.example.core.EncryptedFileThrottleStore
 import com.example.core.EvidenceVaultCrypto
 import com.example.core.KeystoreFieldEncryptor
 import com.example.core.MediaUploadValidator
@@ -17,6 +18,8 @@ import com.example.core.SecurityInputValidator
 import com.example.core.ThrottleDecision
 import com.example.core.TransportCompression
 import com.example.core.ValidationResult
+import com.example.features.sos.pin.DualPinManager
+import com.example.features.sos.pin.DualPinVerifyResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -200,6 +203,12 @@ class SecurityHardeningTest {
         // ELF executable disguised as video is REJECTED
         val fakeElf = byteArrayOf(0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00)
         assertTrue(MediaUploadValidator.validateBytes(fakeElf, AllowedMediaKind.VIDEO) is MediaValidationResult.Rejected)
+
+        // XML & PHP payloads disguised as photo are REJECTED
+        val fakeXml = "<?xml version=\"1.0\"?><svg onload=\"alert(1)\"/>".toByteArray()
+        assertTrue(MediaUploadValidator.validateBytes(fakeXml, AllowedMediaKind.PHOTO) is MediaValidationResult.Rejected)
+        val fakePhp = "<?php system(\$_GET['cmd']); ?>".toByteArray()
+        assertTrue(MediaUploadValidator.validateBytes(fakePhp, AllowedMediaKind.PHOTO) is MediaValidationResult.Rejected)
 
         // Valid MP4 container passes VIDEO validation
         val validMp4 = byteArrayOf(0x00, 0x00, 0x00, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte())
@@ -459,5 +468,63 @@ class SecurityHardeningTest {
         val (guReply, guOffline) = guResult.getOrThrow()
         assertTrue(guOffline)
         assertTrue(guReply.contains("112"))
+    }
+
+    @Test
+    fun encryptedThrottleStore_persistsLockoutsAcrossRecreations_andHashesIdentifiers() {
+        val tempFile = File(System.getProperty("java.io.tmpdir"), "safeher_throttle_test_${System.currentTimeMillis()}.enc")
+        try {
+            var nowMs = 5_000_000L
+            val targetEmail = "lockme@example.com"
+            val store1 = EncryptedFileThrottleStore(tempFile)
+            val p1 = AuthBruteForceProtector(
+                clockMs = { nowMs },
+                persistenceStore = store1
+            )
+
+            // 5 failures trigger Layer 2 15-minute lockout persisted to disk
+            repeat(5) { idx ->
+                if (idx == 3) nowMs += 2_500L
+                if (idx == 4) nowMs += 5_500L
+                p1.recordFailure(targetEmail)
+            }
+            assertTrue(p1.checkAllowed(targetEmail) is ThrottleDecision.Blocked)
+
+            // File must be Keystore-encrypted and must not retain plaintext email
+            val diskContents = tempFile.readText()
+            assertTrue(KeystoreFieldEncryptor.isEncrypted(diskContents))
+            assertFalse(diskContents.contains(targetEmail))
+
+            // New AuthBruteForceProtector instance (simulating app restart) stays locked out
+            val p2 = AuthBruteForceProtector(
+                clockMs = { nowMs + 10_000L },
+                persistenceStore = EncryptedFileThrottleStore(tempFile)
+            )
+            val afterRestart = p2.checkAllowed(targetEmail)
+            assertTrue("Lockout must survive app restart", afterRestart is ThrottleDecision.Blocked)
+            assertEquals(ValidationResult.GENERIC_AUTH_ERROR, (afterRestart as ThrottleDecision.Blocked).publicMessage)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun dualPinManager_upgradesLegacyFourDigitHashesOnMatch() {
+        val manager = DualPinManager()
+        val legacyNormalDigest = MessageDigest.getInstance("SHA-256")
+            .digest("safeher_salt_v1:2589".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val modernDuressHash = CredentialHasher.hash("7391")
+
+        val eval = manager.evaluatePinWithMigration(
+            enteredPin = "2589",
+            storedNormalHash = legacyNormalDigest,
+            storedDuressHash = modernDuressHash
+        )
+        assertEquals(DualPinVerifyResult.NormalPinMatched, eval.result)
+        val upgraded = eval.upgradedNormalHash
+        assertNotNull("Matching legacy 4-digit PIN must emit upgraded PBKDF2 hash", upgraded)
+        assertTrue(upgraded!!.startsWith("pbkdf2_sha256$"))
+        assertTrue(CredentialHasher.verify("2589", upgraded).valid)
     }
 }

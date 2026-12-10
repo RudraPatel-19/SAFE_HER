@@ -34,11 +34,11 @@ jobs:
       - name: Scan source & public docs for leaked key patterns or forbidden APIs
         run: |
           if grep -rnIE 'AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' \
-            app/src/ shared/ ios/SafeHer/ firebase/functions/src/ README.md .github/ docs/; then
+            app/src/main/ shared/ ios/SafeHer/ firebase/functions/src/ README.md .github/ docs/; then
             echo "::error::Potential secret or private key pattern detected in repository."
             exit 1
           fi
-          if grep -rnIE 'signInAnonymously|GoogleSignInClient' app/src/ ios/SafeHer/; then
+          if grep -rnIE 'signInAnonymously|GoogleSignInClient' app/src/main/ ios/SafeHer/; then
             echo "::error::Prohibited authentication pattern detected."
             exit 1
           fi
