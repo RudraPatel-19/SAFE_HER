@@ -96,14 +96,14 @@ class Phase15To17ParityAndReleaseTest {
             "docs/download/device-detector.js",
             "docs/download/app.js",
             "docs/download/styles.css",
-            "docs/android-installation.md",
-            "docs/ios-installation.md",
-            "docs/release-management.md",
+            "docs/setup/android-installation.md",
+            "docs/setup/ios-installation.md",
+            "docs/release/release-management.md",
             "releases/android/latest.json",
             "releases/android/release-notes.md",
             "releases/ios/latest.json",
             "releases/ios/release-notes.md",
-            "scripts/download-portal.test.js"
+            "scripts/testing/download-portal.test.js"
         )
         requiredFiles.forEach { rel ->
             val file = File(root, rel)

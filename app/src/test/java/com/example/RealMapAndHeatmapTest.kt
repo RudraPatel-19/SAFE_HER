@@ -3,6 +3,10 @@ package com.example
 import com.example.data.cloud.CommunityReport
 import com.example.data.cloud.EmergencyEventRecord
 import com.example.data.cloud.EmergencyLocationPayload
+import com.example.features.maps.CrimeHeatPoint
+import com.example.features.maps.MapItemPayload
+import com.example.features.maps.MapMarkerClusterer
+import com.example.features.maps.MapTileUrlBuilder
 import com.example.features.maps.RealMapEngine
 import com.example.features.maps.RealPlaceItem
 import org.junit.Assert.assertEquals
@@ -242,5 +246,144 @@ class RealMapAndHeatmapTest {
         assertEquals(0, routes.first().heatmapWarnings)
         assertTrue(routes.first().safetyScore > routes.last().safetyScore)
         assertTrue(routes.last().heatmapWarnings >= 1)
+    }
+
+    @Test
+    fun mapTileUrlBuilder_excludesUnauthenticatedCartoWhenKeyBlank_andUsesOpenStreetMap() {
+        val urls = MapTileUrlBuilder.buildTileUrls(z = 14, wrappedX = 11508, y = 7352, cartoApiKey = "")
+        assertTrue(urls.none { it.contains("cartocdn.com") })
+        assertTrue(urls.any { it.startsWith("https://tile.openstreetmap.org/14/11508/7352.png") })
+    }
+
+    @Test
+    fun mapTileUrlBuilder_includesAuthenticatedCartoFirstWhenKeyProvided() {
+        val urls = MapTileUrlBuilder.buildTileUrls(z = 14, wrappedX = 11508, y = 7352, cartoApiKey = "demo_key_123")
+        assertTrue(urls.first().contains("basemaps.cartocdn.com"))
+        assertTrue(urls.first().contains("?key=demo_key_123"))
+        assertTrue(urls.any { it.contains("tile.openstreetmap.org") })
+    }
+
+    @Test
+    fun mapMarkerClusterer_groupsNearbyAndIdenticalCoordinates_andExpandsAtHigherZoom() {
+        val r1 = CommunityReport(
+            id = "rep_a",
+            category = "HARASSMENT",
+            severity = "HIGH",
+            status = "OPEN",
+            latitude = 19.1136,
+            longitude = 72.8697,
+            hasRealCoordinates = true
+        )
+        val r2 = CommunityReport(
+            id = "rep_b",
+            category = "POOR_LIGHTING",
+            severity = "MEDIUM",
+            status = "OPEN",
+            latitude = 19.1140,
+            longitude = 72.8701,
+            hasRealCoordinates = true
+        )
+        val r3 = CommunityReport(
+            id = "rep_c_far",
+            category = "SAFE_HAVEN",
+            severity = "LOW",
+            status = "OPEN",
+            latitude = 19.2500,
+            longitude = 72.9900,
+            hasRealCoordinates = true
+        )
+        val inputs = listOf(
+            MapItemPayload.Incident(r1),
+            MapItemPayload.Incident(r2),
+            MapItemPayload.Incident(r3)
+        )
+
+        val zoomedOutClusters = MapMarkerClusterer.clusterItems(inputs, zoom = 11.0f)
+        assertEquals(2, zoomedOutClusters.size)
+        val grouped = zoomedOutClusters.first { it.isCluster }
+        assertEquals(2, grouped.count)
+
+        val zoomedInClusters = MapMarkerClusterer.clusterItems(inputs, zoom = 16.5f)
+        assertEquals(3, zoomedInClusters.size)
+        assertTrue(zoomedInClusters.none { it.isCluster })
+    }
+
+    @Test
+    fun mapMarkerClusterer_countsVisibleHeatPointsWithinViewport() {
+        val near = CrimeHeatPoint(
+            id = "h1",
+            latitude = 19.1136,
+            longitude = 72.8697,
+            weight = 0.9f,
+            category = "HARASSMENT",
+            severity = "HIGH",
+            isSafeHaven = false,
+            label = "Near"
+        )
+        val far = CrimeHeatPoint(
+            id = "h2",
+            latitude = 28.6139,
+            longitude = 77.2090,
+            weight = 0.9f,
+            category = "HARASSMENT",
+            severity = "HIGH",
+            isSafeHaven = false,
+            label = "Delhi"
+        )
+        val visible = MapMarkerClusterer.countVisibleHeatPoints(
+            heatPoints = listOf(near, far),
+            centerLat = 19.1136,
+            centerLng = 72.8697,
+            zoom = 14.0f,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f
+        )
+        assertEquals(1, visible)
+    }
+
+    @Test
+    fun mapTileUrlBuilder_rejectsPlaceholderKeysAndOmitsUnauthenticatedCartoEndpoints() {
+        val placeholders = listOf("", "   ", "YOUR_CARTO_API_KEY", "replace_me", "NONE", "todo", "null")
+        for (placeholder in placeholders) {
+            assertFalse("Expected '$placeholder' to be rejected", MapTileUrlBuilder.isUsableCartoKey(placeholder))
+            val urls = MapTileUrlBuilder.buildTileUrls(z = 13, wrappedX = 5754, y = 3676, cartoApiKey = placeholder)
+            assertTrue(
+                "Placeholder '$placeholder' must never emit cartocdn URL",
+                urls.none { it.contains("cartocdn.com") }
+            )
+            assertTrue(urls.any { it.contains("tile.openstreetmap.org/13/5754/3676.png") })
+        }
+        assertTrue(MapTileUrlBuilder.isUsableCartoKey("carto_live_abc123"))
+    }
+
+    @Test
+    fun crimeHeatmap_combinesOwnerAndIncomingEmergencyEventsWithoutDuplicates() {
+        val ownEvent = EmergencyEventRecord(
+            id = "ev_own",
+            incidentId = "ev_own",
+            status = "ACTIVE",
+            emergencyType = "NORMAL",
+            location = EmergencyLocationPayload(19.1100, 72.8680, "Andheri East", true)
+        )
+        val incomingSharedEvent = EmergencyEventRecord(
+            id = "ev_guardian_alert",
+            incidentId = "ev_guardian_alert",
+            status = "ACTIVE",
+            emergencyType = "SILENT",
+            location = EmergencyLocationPayload(19.1200, 72.8710, "Bandra West", true)
+        )
+        val resolvedEvent = EmergencyEventRecord(
+            id = "ev_closed",
+            incidentId = "ev_closed",
+            status = "RESOLVED",
+            emergencyType = "NORMAL",
+            location = EmergencyLocationPayload(19.1300, 72.8750, "Dadar", true)
+        )
+        val combined = (listOf(ownEvent, incomingSharedEvent, resolvedEvent) + listOf(ownEvent)).distinctBy { it.id }
+        val points = RealMapEngine.computeCrimeHeatmapPoints(reports = emptyList(), activeEvents = combined)
+        assertEquals(2, points.size)
+        assertTrue(points.any { it.id == "sos_ev_own" })
+        assertTrue(points.any { it.id == "sos_ev_guardian_alert" })
+        assertTrue(points.none { it.id == "sos_ev_closed" })
     }
 }

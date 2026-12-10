@@ -32,7 +32,7 @@
    chmod +x ./gradlew
    ./gradlew :shared:jvmTest :app:assembleDebug
    ```
-   Or use the helper script: `bash scripts/build-debug.sh`.
+   Or use the helper script: `bash scripts/build/build-debug.sh`.
 3. **Debug APK output:** `app/build/outputs/apk/debug/app-debug.apk`
 4. **Install on a USB Android phone:**
    ```bash
@@ -44,7 +44,7 @@
    export KEYSTORE_PATH=/path/to/my-upload-key.jks
    export STORE_PASSWORD=...
    export KEY_PASSWORD=...
-   bash scripts/build-release.sh apk   # or: bash scripts/build-release.sh aab
+   bash scripts/build/build-release.sh apk   # or: bash scripts/build/build-release.sh aab
    ```
 
 ---
@@ -78,7 +78,7 @@
 
 - **CI Debug APK Artifact:** GitHub Actions → **Android CI Build & Unit Tests** → download `SafeHer-Android-Debug-APK`.
 - **GitHub Release Tag:** Push `git tag v1.0.0 && git push origin v1.0.0` (or trigger **Android Debug APK GitHub Release** manually) to attach `SafeHer-Android-v1.0.0-debug.apk`.
-- **Optional Standalone Monorepo Layout:** On a local GitHub clone (not inside AI Studio), run `bash scripts/reorganize-for-github.sh` if you prefer nesting the Android Gradle root inside `android/` and Firebase config inside `firebase/`.
+- **Optional Standalone Monorepo Layout:** On a local GitHub clone (not inside AI Studio), run `bash scripts/deployment/reorganize-for-github.sh` to nest the Android Gradle root inside `android/`, Firebase config inside `firebase/`, and project metadata inside `config/project/`.
 
 ---
 

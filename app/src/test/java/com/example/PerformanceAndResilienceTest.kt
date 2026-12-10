@@ -137,6 +137,10 @@ class PerformanceAndResilienceTest {
             .bufferedReader(Charsets.UTF_8)
             .use { it.readText() }
         assertEquals(payload, decoded)
+
+        // Direct OkHttp Accept-Encoding: gzip response body decoder works for both gzip and plain JSON
+        assertEquals(payload, TransportCompression.decodeResponseBody(gzipped.bytes, "gzip"))
+        assertEquals(payload, TransportCompression.decodeResponseBody(payload.toByteArray(Charsets.UTF_8), null))
     }
 
     // -------------------------------------------------------------------------
@@ -331,12 +335,35 @@ class PerformanceAndResilienceTest {
         // Rollback on failure restores exact pre-edit profile
         assertEquals(baseProfile, patchedProfile.clearPatch("op_p1").merge(baseProfile))
 
-        // Optimistic community report prepends immediately and rolls back on failure
-        val reportOverlay = OptimisticReportsOverlay().addOptimistic(
-            opId = "op_r1",
-            report = CommunityReport(id = "pending_r1", locationLabel = "Sector 11", description = "Broken streetlight")
+        // Optimistic community report add, status resolve, delete, and individual rollback
+        val existingServerReports = listOf(
+            CommunityReport(id = "srv_1", locationLabel = "Sector 7", description = "Dim lighting", status = "OPEN"),
+            CommunityReport(id = "srv_2", locationLabel = "Gate 3", description = "Blocked alley", status = "OPEN")
         )
-        assertEquals(1, reportOverlay.merge(emptyList()).size)
+        var reportOverlay = OptimisticReportsOverlay()
+            .addOptimistic(
+                opId = "op_r1",
+                report = CommunityReport(id = "pending_r1", locationLabel = "Sector 11", description = "Broken streetlight")
+            )
+            .addStatusUpdate(opId = "op_res1", reportId = "srv_1", status = "RESOLVED")
+            .addDelete(opId = "op_del2", reportId = "srv_2")
+
+        val mergedReports = reportOverlay.merge(existingServerReports)
+        assertEquals(2, mergedReports.size)
+        assertEquals("pending_r1", mergedReports[0].id)
+        assertEquals("RESOLVED", mergedReports.first { it.id == "srv_1" }.status)
+        assertFalse(mergedReports.any { it.id == "srv_2" })
+
+        // Rolling back delete restores srv_2 while keeping op_res1 & op_r1 intact
+        reportOverlay = reportOverlay.clearOperation("op_del2")
+        val afterDelRollback = reportOverlay.merge(existingServerReports)
+        assertEquals(3, afterDelRollback.size)
+        assertTrue(afterDelRollback.any { it.id == "srv_2" && it.status == "OPEN" })
+
+        // Rolling back resolve restores srv_1 to OPEN
+        reportOverlay = reportOverlay.clearOperation("op_res1")
+        assertEquals("OPEN", reportOverlay.merge(existingServerReports).first { it.id == "srv_1" }.status)
+
         assertTrue(reportOverlay.clearOperation("op_r1").merge(emptyList()).isEmpty())
 
         // Optimistic volunteer upsert reflects immediately and rolls back on failure

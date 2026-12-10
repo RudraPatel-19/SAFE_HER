@@ -92,6 +92,8 @@ final class CommunityReportsViewModel: ObservableObject {
             status: .open
         )
 
+        let previousReports = reports
+        reports.insert(report, at: 0)
         do {
             try await firestoreRepository.submitCommunityReport(
                 report,
@@ -103,6 +105,7 @@ final class CommunityReportsViewModel: ObservableObject {
             reports = try await firestoreRepository.fetchCommunityReports(limit: 40)
             return true
         } catch {
+            reports = previousReports
             errorMessage = error.localizedDescription
             return false
         }
@@ -153,6 +156,10 @@ final class CommunityReportsViewModel: ObservableObject {
         guard let session = authRepository.currentSession else { return }
         errorMessage = nil
         statusMessage = nil
+        let previousReports = reports
+        if let idx = reports.firstIndex(where: { $0.id == reportId }) {
+            reports[idx].status = .resolved
+        }
         do {
             try await firestoreRepository.updateCommunityReportStatus(
                 reportId: reportId,
@@ -162,7 +169,8 @@ final class CommunityReportsViewModel: ObservableObject {
             reports = try await firestoreRepository.fetchCommunityReports(limit: 40)
             statusMessage = "Report marked as resolved."
         } catch {
-            errorMessage = error.localizedDescription
+            reports = previousReports
+            errorMessage = "Unable to update report — changes reverted: \(error.localizedDescription)"
         }
     }
 
@@ -170,15 +178,17 @@ final class CommunityReportsViewModel: ObservableObject {
         guard let session = authRepository.currentSession else { return }
         errorMessage = nil
         statusMessage = nil
+        let previousReports = reports
+        reports.removeAll { $0.id == reportId }
         do {
             try await firestoreRepository.deleteCommunityReport(
                 reportId: reportId,
                 isEmailVerified: session.isEmailVerified
             )
-            reports.removeAll { $0.id == reportId }
             statusMessage = "Report deleted."
         } catch {
-            errorMessage = error.localizedDescription
+            reports = previousReports
+            errorMessage = "Unable to delete report — restored: \(error.localizedDescription)"
         }
     }
 }

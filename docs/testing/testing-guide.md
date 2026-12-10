@@ -25,7 +25,7 @@
 ## 3. Firebase Firestore Security Rules Emulator Tests
 
 ```bash
-firebase emulators:exec --only firestore "node --test scripts/firestore.test.js"
+firebase emulators:exec --only firestore "node --test scripts/testing/firestore.test.js"
 ```
 
 ## 4. Debug APK Verification (`aapt2` & `apksigner`)

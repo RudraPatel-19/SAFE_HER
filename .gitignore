@@ -50,9 +50,12 @@ DerivedData/
 *.jks
 *.keystore
 *.p12
+*.p8
+*.key
 *.pem
 *.cer
 *.mobileprovision
+secrets/
 debug.keystore
 debug.keystore.base64
 **/debug.keystore
@@ -68,6 +71,8 @@ GoogleService-Info.plist
 !**/GoogleService-Info.plist.example
 service-account*.json
 *firebase-adminsdk*.json
+firebase-debug.log*
+firestore-debug.log*
 
 # Environment variables & secrets
 .env
@@ -78,6 +83,8 @@ service-account*.json
 # Cloud Functions & Node artifacts
 functions/node_modules/
 functions/lib/
+firebase/functions/node_modules/
+firebase/functions/lib/
 
 # AI Studio chat attachment cache (never commit chat screenshots to Git)
 public/assets/aistudio/

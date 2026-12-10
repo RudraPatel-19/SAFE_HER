@@ -7,7 +7,9 @@ import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.BrandEmergencyDark
 import com.example.ui.theme.BrandEmergencySoft
 import com.example.ui.theme.DeepPurple
+import com.example.ui.theme.LavenderBorderStrong
 import com.example.ui.theme.LavenderCardBg
+import com.example.ui.theme.LavenderHoverBg
 import com.example.ui.theme.LightLavenderBg
 import com.example.ui.theme.LightLavenderBorder
 import com.example.ui.theme.LightPurple
@@ -18,10 +20,14 @@ import com.example.ui.theme.PrimaryNavyText
 import com.example.ui.theme.PrimaryPurple
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.PurpleAccent
+import com.example.ui.theme.RoyalPurpleDark
 import com.example.ui.theme.SafeHerDeepGradient
+import com.example.ui.theme.SafeHerLavenderAmbientGradient
 import com.example.ui.theme.SafeHerPrimaryGradient
+import com.example.ui.theme.SafeHerSoftCardGradient
 import com.example.ui.theme.SecondaryGrayText
 import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.VividPurple
 import com.safeher.shared.design.SafeHerDesignTokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -61,16 +67,20 @@ class Phase9AuditAndNavigationTest {
             "lightPurple" to LightPurple,
             "deepPurple" to DeepPurple,
             "purpleAccent" to PurpleAccent,
+            "vividPurple" to VividPurple,
+            "royalPurpleDark" to RoyalPurpleDark,
             "mainLavender" to MainLavender,
             "lightLavender" to LightLavenderBg,
             "softLavender" to SoftLavender,
             "lavenderCard" to LavenderCardBg,
+            "lavenderMist" to LavenderHoverBg,
             "pureWhite" to PureWhite,
             "primaryText" to PrimaryNavyText,
             "secondaryText" to SecondaryGrayText,
             "mutedText" to MutedLavenderText,
             "primaryBorder" to PrimaryBorder,
             "lightLavenderBorder" to LightLavenderBorder,
+            "lavenderBorderStrong" to LavenderBorderStrong,
             "activePurpleBorder" to ActivePurpleBorder,
             "emergencySos" to BrandEmergency,
             "emergencySosDark" to BrandEmergencyDark,
@@ -79,6 +89,8 @@ class Phase9AuditAndNavigationTest {
 
         assertEquals(listOf(LightPurple, PrimaryPurple), SafeHerPrimaryGradient)
         assertEquals(listOf(PurpleAccent, DeepPurple), SafeHerDeepGradient)
+        assertEquals(listOf(MainLavender, LightLavenderBg), SafeHerLavenderAmbientGradient)
+        assertEquals(listOf(PureWhite, LavenderCardBg), SafeHerSoftCardGradient)
         assertEquals(SafeHerDesignTokens.canonicalHexMap.size, androidPalette.size)
         for ((token, color) in androidPalette) {
             val expectedHex = SafeHerDesignTokens.canonicalHexMap[token]
@@ -87,7 +99,7 @@ class Phase9AuditAndNavigationTest {
     }
 
     @Test
-    fun iosSafeHerThemeHexTokensMatchAndroidReferenceExactly() {
+    fun iosSafeHerThemeHexTokensAndJsonSpecMatchSharedTokensExactly() {
         val root = resolveRepoRoot()
         val iosThemeFile = File(root, "ios/SafeHer/DesignSystem/Theme/SafeHerTheme.swift")
         assertTrue("Expected iOS theme file at ${iosThemeFile.absolutePath}", iosThemeFile.exists())
@@ -98,11 +110,19 @@ class Phase9AuditAndNavigationTest {
             match.groupValues[1] to ("#" + match.groupValues[2].uppercase())
         }
 
+        val tokensJsonFile = File(root, "shared/design-system/tokens.json")
+        assertTrue("Expected shared design token JSON manifest at ${tokensJsonFile.absolutePath}", tokensJsonFile.exists())
+        val jsonText = tokensJsonFile.readText()
+
         for ((token, expectedHex) in SafeHerDesignTokens.canonicalHexMap) {
             assertEquals(
-                "iOS SafeHerTheme.Hex.$token drifted from Android reference!",
+                "iOS SafeHerTheme.Hex.$token drifted from shared reference!",
                 expectedHex,
                 iosHexMap[token]
+            )
+            assertTrue(
+                "tokens.json missing $token / $expectedHex",
+                jsonText.contains("\"$token\"") && jsonText.contains(expectedHex, ignoreCase = true)
             )
         }
     }

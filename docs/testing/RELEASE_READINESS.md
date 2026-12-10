@@ -2,8 +2,8 @@
 
 **Audit Date:** 2026-12-09  
 **Application:** SafeHer (Android `com.aistudio.safeher.vxqrmk` · iOS `com.safeher.ios.app` · Shared KMP `:shared`)  
-**Firebase Project:** `gen-lang-client-0178664543`  
-**Named Firestore Database:** `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`
+**Firebase Project:** `<FIREBASE_PROJECT_ID>`  
+**Named Firestore Database:** `<FIRESTORE_DATABASE_ID>`
 
 ## Overall Release Readiness Status
 
@@ -72,7 +72,7 @@ SafeHer passes all runnable automated Kotlin Multiplatform, Android pure-JVM, Fi
 | `DuressPinAndBleRelayTest` | `:app:testDebugUnitTest` | **PASS** | 3 / 3 |
 | `OfflineMapAndSyncTest` | `:app:testDebugUnitTest` | **PASS** | 3 / 3 |
 | `ExampleRobolectricTest` | `:app:testDebugUnitTest` | **BLOCKED (Offline Env)** | Blocked downloading Robolectric Android SDK 36 JAR |
-| Firestore Rules Emulator | `firebase emulators:exec --only firestore "node --test scripts/firestore.test.js"` | **PASS** | 11 / 11 |
+| Firestore Rules Emulator | `firebase emulators:exec --only firestore "node --test scripts/testing/firestore.test.js"` | **PASS** | 11 / 11 |
 | iOS XCTest (`SafeHerTests`) | `xcodebuild test` | **NOT EXECUTED** | Requires macOS + Xcode 15.4+ |
 
 ---
@@ -126,7 +126,7 @@ SafeHer passes all runnable automated Kotlin Multiplatform, Android pure-JVM, Fi
 - **Android Debug APK:** Built successfully (`compile_applet` / `:app:assembleDebug`).
 - **Android Release Kotlin + LintVital + Pre-Signing AAB:** Passed (`:app:compileReleaseKotlin`, `:app:lintVitalRelease`, `:app:packageReleaseBundle`).
 - **Android Release Signing (`:app:signReleaseBundle`):** Failed strictly because external upload keystore `my-upload-key.jks` is not present in the workspace (expected for security).
-- **Android ProGuard/R8:** `isMinifyEnabled = false` currently; keep rules added to `app/proguard-rules.pro` for Firestore, Room, and `:shared` models ahead of enabling minification.
+- **Android ProGuard/R8:** `isMinifyEnabled = true` and `isShrinkResources = true` enabled for release builds in `app/build.gradle.kts`, backed by `app/proguard-rules.pro` keep rules and debug/info log stripping.
 - **iOS Archive (`.ipa`):** Not executed (requires macOS + Xcode + Apple signing team).
 
 ---
@@ -142,7 +142,7 @@ See [`docs/release/KNOWN_LIMITATIONS.md`](../release/KNOWN_LIMITATIONS.md) for t
 
 ## 11. Mandatory Pre-Launch Checklist (Manual Actions Required)
 
-- [ ] Enable **Email/Password** in Firebase Console → Authentication → Sign-in method (project `gen-lang-client-0178664543`).
+- [ ] Enable **Email/Password** in Firebase Console → Authentication → Sign-in method (project `<FIREBASE_PROJECT_ID>`).
 - [ ] Run end-to-end physical Android device QA (auth, GPS, SOS, Duress PIN, offline map download, airplane-mode sync, 2-device BLE relay, TalkBack).
 - [ ] Run iOS build, XCTests, and physical iPhone QA on macOS/Xcode with real `GoogleService-Info.plist`.
 - [ ] Generate permanent external Android upload keystore and configure all 5 GitHub Secrets for signed Play AAB builds.

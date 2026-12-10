@@ -73,7 +73,7 @@ class Phase14FinalizationTest {
             File(root, "app/src/main/java"),
             File(root, "shared/src/commonMain/kotlin"),
             File(root, "ios/SafeHer"),
-            File(root, "functions/src")
+            File(root, "firebase/functions/src")
         )
         val secretRegex = Regex("""AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z]{20,}""")
 
@@ -94,13 +94,13 @@ class Phase14FinalizationTest {
         val root = resolveRepoRoot()
         val required = listOf(
             "firestore.rules",
-            "storage.rules",
+            "firebase/storage/storage.rules",
             "firebase.json",
-            "firebase/firestore.indexes.json",
-            "functions/src/index.ts",
-            "functions/src/fcmDispatcher.ts",
-            "scripts/firestore.test.js",
-            "docs/FINAL_PHASE14_REPORT.md",
+            "firebase/firestore/firestore.indexes.json",
+            "firebase/functions/src/index.ts",
+            "firebase/functions/src/fcmDispatcher.ts",
+            "scripts/testing/firestore.test.js",
+            "docs/reports/FINAL_PHASE14_REPORT.md",
             "README.md"
         )
         required.forEach { rel ->

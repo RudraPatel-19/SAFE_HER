@@ -43,7 +43,7 @@ private final class SafeHerAppCheckProviderFactory: NSObject, AppCheckProviderFa
 /// Central Firebase configuration for SafeHer iOS.
 /// Explicitly binds to the existing named Cloud Firestore database and never falls back to `(default)`.
 final class SafeHerFirebaseConfig {
-    static let defaultNamedDatabaseID = "ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99"
+    static let defaultNamedDatabaseID = "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c"
 
     static let shared = SafeHerFirebaseConfig()
 

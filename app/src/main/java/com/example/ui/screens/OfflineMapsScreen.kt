@@ -85,10 +85,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.HardwareStatus
 import com.example.data.local.OfflineMapRegionEntity
 import com.example.features.maps.ActiveDownloadProgress
 import com.example.features.maps.MapBounds
+import com.example.features.maps.MapTileUrlBuilder
 import com.example.features.maps.OfflineMapCandidate
 import com.example.features.maps.OfflineMapCatalog
 import com.example.features.maps.OfflineMapManager
@@ -404,8 +406,16 @@ fun OfflineMapsScreen(
                                     .align(Alignment.BottomStart)
                                     .padding(8.dp)
                             ) {
+                                val offlineAttribution = remember {
+                                    val cartoKey = runCatching { BuildConfig.CARTO_API_KEY }.getOrDefault("")
+                                    if (MapTileUrlBuilder.isUsableCartoKey(cartoKey)) {
+                                        "© OpenStreetMap contributors · © CARTO"
+                                    } else {
+                                        "© OpenStreetMap contributors"
+                                    }
+                                }
                                 Text(
-                                    text = "© OpenStreetMap contributors · © CARTO",
+                                    text = offlineAttribution,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

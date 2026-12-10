@@ -531,6 +531,7 @@ private fun AuthenticatedSafeHerShell(
     val incomingLocationShares by viewModel.incomingLocationShares.collectAsStateWithLifecycle()
     val assistanceRequests by viewModel.assistanceRequests.collectAsStateWithLifecycle()
     val incomingEmergencyAlerts by viewModel.incomingEmergencyAlerts.collectAsStateWithLifecycle()
+    val myEmergencyEvents by viewModel.myEmergencyEvents.collectAsStateWithLifecycle()
     val activeIncidentAcknowledgments by viewModel.activeIncidentAcknowledgments.collectAsStateWithLifecycle()
     val pendingOfflineSosCount by viewModel.pendingOfflineSosCount.collectAsStateWithLifecycle()
     val pendingOfflineSyncCount by viewModel.pendingOfflineSyncCount.collectAsStateWithLifecycle()
@@ -1486,6 +1487,7 @@ private fun AuthenticatedSafeHerShell(
                                 selectedDestination = selectedDestination,
                                 selectedDestinationLabel = selectedDestinationLabel,
                                 communityReports = communityReports,
+                                activeEvents = (myEmergencyEvents + incomingEmergencyAlerts).distinctBy { it.id },
                                 heatPoints = crimeHeatmapPoints,
                                 volunteers = volunteers,
                                 incomingShares = incomingLocationShares,
@@ -1493,6 +1495,7 @@ private fun AuthenticatedSafeHerShell(
                                 onClearSearch = viewModel::clearMapSearch,
                                 onSelectSearchResult = viewModel::selectMapSearchResult,
                                 onRefreshNearbyPlaces = { lat, lng ->
+                                    viewModel.refreshLiveLocation()
                                     viewModel.loadNearbyEmergencyPlaces(lat, lng)
                                 },
                                 onRouteToCoordinate = viewModel::calculateRealRouteTo,

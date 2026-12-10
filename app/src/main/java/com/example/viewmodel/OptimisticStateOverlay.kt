@@ -168,11 +168,30 @@ data class OptimisticReportAdd(
     val confirmedServerId: String? = null
 )
 
+data class OptimisticReportStatusUpdate(
+    val opId: String,
+    val reportId: String,
+    val status: String
+)
+
+data class OptimisticReportDelete(
+    val opId: String,
+    val reportId: String
+)
+
 data class OptimisticReportsOverlay(
-    val pendingAdds: List<OptimisticReportAdd> = emptyList()
+    val pendingAdds: List<OptimisticReportAdd> = emptyList(),
+    val pendingStatusUpdates: List<OptimisticReportStatusUpdate> = emptyList(),
+    val pendingDeletes: List<OptimisticReportDelete> = emptyList()
 ) {
     fun addOptimistic(opId: String, report: CommunityReport): OptimisticReportsOverlay =
         copy(pendingAdds = pendingAdds + OptimisticReportAdd(opId = opId, report = report))
+
+    fun addStatusUpdate(opId: String, reportId: String, status: String): OptimisticReportsOverlay =
+        copy(pendingStatusUpdates = pendingStatusUpdates + OptimisticReportStatusUpdate(opId, reportId, status))
+
+    fun addDelete(opId: String, reportId: String): OptimisticReportsOverlay =
+        copy(pendingDeletes = pendingDeletes + OptimisticReportDelete(opId, reportId))
 
     fun confirmAdd(opId: String, serverId: String): OptimisticReportsOverlay =
         copy(
@@ -181,20 +200,42 @@ data class OptimisticReportsOverlay(
             }
         )
 
-    fun clearOperation(opId: String): OptimisticReportsOverlay =
-        copy(pendingAdds = pendingAdds.filterNot { it.opId == opId })
+    fun clearOperation(opId: String): OptimisticReportsOverlay = copy(
+        pendingAdds = pendingAdds.filterNot { it.opId == opId },
+        pendingStatusUpdates = pendingStatusUpdates.filterNot { it.opId == opId },
+        pendingDeletes = pendingDeletes.filterNot { it.opId == opId }
+    )
 
     fun merge(serverReports: List<CommunityReport>): List<CommunityReport> {
-        if (pendingAdds.isEmpty()) return serverReports
+        if (pendingAdds.isEmpty() && pendingStatusUpdates.isEmpty() && pendingDeletes.isEmpty()) {
+            return serverReports
+        }
+        val deletedIds = pendingDeletes.map { it.reportId }.toSet()
+        val statusByReportId = LinkedHashMap<String, String>()
+        pendingStatusUpdates.forEach { upd ->
+            statusByReportId[upd.reportId] = upd.status
+        }
+
         val serverIds = serverReports.map { it.id }.toSet()
+        val updatedServer = serverReports
+            .filterNot { it.id in deletedIds }
+            .map { report ->
+                val patchedStatus = statusByReportId[report.id]
+                if (patchedStatus != null) report.copy(status = patchedStatus) else report
+            }
+
         val visibleAdds = pendingAdds
             .filter { add ->
                 val confirmedId = add.confirmedServerId
                 val alreadyInServer = confirmedId != null && confirmedId in serverIds
-                !alreadyInServer
+                !alreadyInServer && add.report.id !in deletedIds
             }
-            .map { it.report }
-        return visibleAdds.reversed() + serverReports
+            .map { add ->
+                val patchedStatus = statusByReportId[add.report.id]
+                if (patchedStatus != null) add.report.copy(status = patchedStatus) else add.report
+            }
+
+        return visibleAdds.reversed() + updatedServer
     }
 }
 

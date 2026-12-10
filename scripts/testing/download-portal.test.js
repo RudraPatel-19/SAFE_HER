@@ -11,10 +11,10 @@ import {
   validateAndroidRelease,
   validateIosRelease,
   resolveDownloadAction
-} from '../docs/download/device-detector.js';
+} from '../../docs/download/device-detector.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(__dirname, '..');
+const repoRoot = resolve(__dirname, '../..');
 
 const VALID_SHA256 = 'a'.repeat(64);
 const READY_ANDROID = {

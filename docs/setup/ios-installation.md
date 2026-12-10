@@ -46,4 +46,4 @@ When a public beta is active prior to App Store launch:
 
 - If the portal shows **iOS App Store / TestFlight Pending**, no live App Store or TestFlight link has been published in `releases/ios/latest.json` yet.
 - SafeHer never displays fabricated App Store links or broken `.ipa` download buttons.
-- Publishing the signed iOS archive requires a macOS build host with Xcode 15.4+, an active Apple Developer Program account, and App Store Connect credentials (see `docs/release/IOS_RELEASE_GUIDE.md` and `docs/release-management.md`).
+- Publishing the signed iOS archive requires a macOS build host with Xcode 15.4+, an active Apple Developer Program account, and App Store Connect credentials (see `docs/release/IOS_RELEASE_GUIDE.md` and `docs/release/release-management.md`).

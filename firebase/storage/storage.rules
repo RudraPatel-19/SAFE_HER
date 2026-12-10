@@ -21,36 +21,44 @@ service firebase.storage {
         fileName.matches('^[a-zA-Z0-9._\\-]+$');
     }
 
-    function isImageOrVideo() {
+    // Explicit raster image allowlist blocks image/svg+xml and scriptable payloads
+    function isSafeRasterImage() {
       return request.resource != null &&
         request.resource.contentType != null &&
-        (request.resource.contentType.matches('image/.*') ||
-         request.resource.contentType.matches('video/.*'));
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif|heic|heif)');
+    }
+
+    function isSafeVideo() {
+      return request.resource != null &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('video/(mp4|webm|3gpp|quicktime)');
+    }
+
+    function isImageOrVideo() {
+      return isSafeRasterImage() || isSafeVideo();
     }
 
     function isEvidenceMedia() {
-      return request.resource != null &&
-        request.resource.contentType != null &&
-        (request.resource.contentType.matches('image/.*') ||
-         request.resource.contentType.matches('video/.*') ||
-         request.resource.contentType.matches('audio/.*') ||
-         request.resource.contentType == 'application/octet-stream');
+      return isSafeRasterImage() ||
+        isSafeVideo() ||
+        (request.resource != null &&
+         request.resource.contentType != null &&
+         (request.resource.contentType.matches('audio/(mp4|mpeg|ogg|wav|aac|m4a)') ||
+          request.resource.contentType == 'application/octet-stream'));
     }
 
-    // 1. User profile avatar (owner-only read/write, image/* <= 5 MB)
+    // 1. User profile avatar (owner-only read/write, safe raster image <= 5 MB)
     match /users/{uid}/avatar/{fileName} {
       allow read: if isOwner(uid) && isSafeFileName(fileName);
       allow create, update: if isOwner(uid) &&
         isSafeFileName(fileName) &&
-        request.resource != null &&
+        isSafeRasterImage() &&
         request.resource.size > 0 &&
-        request.resource.size <= 5 * 1024 * 1024 &&
-        request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        request.resource.size <= 5 * 1024 * 1024;
       allow delete: if isOwner(uid) && isSafeFileName(fileName);
     }
 
-    // 2. Community safety report media (authenticated read, owner-only write/delete, image/video <= 25 MB)
+    // 2. Community safety report media (authenticated read, owner-only write/delete, safe image/video <= 25 MB)
     match /community_reports/{uid}/{reportId}/{fileName} {
       allow read: if isSignedIn() && isSafeFileName(fileName);
       allow create, update: if isOwner(uid) &&

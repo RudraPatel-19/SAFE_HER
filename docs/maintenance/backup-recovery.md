@@ -2,14 +2,14 @@
 
 ## 1. Cloud Firestore Managed Backups (PITR & Scheduled Exports)
 
-> **Current Status:** Automated Cloud Firestore scheduled backups and Point-in-Time Recovery (PITR) are configured in Google Cloud Console (not via local client code) and must be enabled on project `gen-lang-client-0178664543` before public launch.
+> **Current Status:** Automated Cloud Firestore scheduled backups and Point-in-Time Recovery (PITR) are configured in Google Cloud Console (not via local client code) and must be enabled on your production Firebase project (`<FIREBASE_PROJECT_ID>`) before public launch.
 
 ### Recommended Production Configuration
-1. **Enable Point-in-Time Recovery (PITR)** on named database `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99` (7-day minute-granularity recovery window).
+1. **Enable Point-in-Time Recovery (PITR)** on named database `<FIRESTORE_DATABASE_ID>` (7-day minute-granularity recovery window).
 2. **Configure Daily Automated Exports** to a dedicated, private, CMEK/Google-managed encrypted GCS bucket (`gs://safeher-firestore-backups-prod`) with Object Versioning and 30-day retention lifecycle:
    ```bash
    gcloud firestore backups schedules create \
-     --database="ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99" \
+     --database="<FIRESTORE_DATABASE_ID>" \
      --recurrence=daily \
      --retention=30d
    ```
@@ -22,7 +22,7 @@
 1. **Accidental Data Corruption (Non-User-Deleted):**
    - Restore from the latest PITR timestamp or daily backup into a **staging database first** (`gcloud firestore databases restore`), verify document integrity, and selectively repair affected collections without restoring records that users intentionally deleted.
 2. **Firestore / Storage Rules Rollback:**
-   - Check out the last verified Git tag (`git checkout vX.Y.Z -- firestore.rules storage.rules`), run `firebase emulators:exec --only firestore "node --test scripts/firestore.test.js"`, and redeploy immediately.
+   - Check out the last verified Git tag (`git checkout vX.Y.Z -- firestore.rules firebase/storage/storage.rules`), run `firebase emulators:exec --only firestore "node --test scripts/testing/firestore.test.js"`, and redeploy immediately.
 3. **Offline Device Resilience:**
    - Android (`Room` v3 + `WorkManager`) and iOS (`OfflineEmergencyStore` encrypted JSON queue) retain unsynced emergency packets locally across cloud outages and flush deterministically on reconnect without duplicating incident IDs.
 4. **User Deletion Respect:**

@@ -168,6 +168,21 @@ object TransportCompression {
         return GZIPInputStream(ByteArrayInputStream(payload)).use { it.readBytes() }
     }
 
+    /**
+     * Decodes a UTF-8 HTTP response body when `Accept-Encoding: gzip` was explicitly requested.
+     * Decompresses via GZIP only when `Content-Encoding` indicates gzip or gzip magic bytes are present,
+     * leaving plain JSON/text untouched.
+     */
+    fun decodeResponseBody(payload: ByteArray, contentEncoding: String?): String {
+        val encodingHeader = contentEncoding?.lowercase(Locale.ROOT).orEmpty()
+        val decodedBytes = if (encodingHeader.contains("gzip") || isGzipped(payload)) {
+            decompressIfGzipped(payload)
+        } else {
+            payload
+        }
+        return decodedBytes.toString(Charsets.UTF_8)
+    }
+
     fun isCompressibleContentType(contentType: String?): Boolean {
         val normalized = contentType
             ?.substringBefore(';')

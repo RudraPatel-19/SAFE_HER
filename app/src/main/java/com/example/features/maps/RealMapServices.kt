@@ -7,15 +7,21 @@ import android.location.Geocoder
 import android.os.Build
 import android.util.Log
 import android.util.LruCache
+import com.example.core.CircuitHealthSnapshot
+import com.example.core.DependencyCircuitBreaker
 import com.example.core.LocationValidator
+import com.example.core.TransportCompression
 import com.example.data.cloud.CommunityReport
 import com.example.data.cloud.EmergencyEventRecord
 import com.safeher.shared.domain.HeatmapSourceType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -653,6 +659,32 @@ class RealMapDataService(
         .callTimeout(18, TimeUnit.SECONDS)
         .build()
 
+    // Independent circuit breakers with timeouts and bounded concurrency for external geo/routing dependencies
+    private val nominatimCircuitBreaker = DependencyCircuitBreaker(
+        dependencyName = "NominatimGeocoding",
+        failureThreshold = 3,
+        slowCallDurationMs = 4_500L,
+        callTimeoutMs = 12_000L,
+        openCooldownMs = 30_000L,
+        maxConcurrentCalls = 2
+    )
+    private val overpassCircuitBreaker = DependencyCircuitBreaker(
+        dependencyName = "OverpassPlaces",
+        failureThreshold = 3,
+        slowCallDurationMs = 6_000L,
+        callTimeoutMs = 16_000L,
+        openCooldownMs = 30_000L,
+        maxConcurrentCalls = 2
+    )
+    private val osrmCircuitBreaker = DependencyCircuitBreaker(
+        dependencyName = "OsrmRouting",
+        failureThreshold = 3,
+        slowCallDurationMs = 6_000L,
+        callTimeoutMs = 16_000L,
+        openCooldownMs = 30_000L,
+        maxConcurrentCalls = 2
+    )
+
     // Strict Nominatim usage-policy rate limiter: <= 1 request per 1.1 seconds
     private val nominatimMutex = Mutex()
     private val lastNominatimCallMs = AtomicLong(0L)
@@ -662,6 +694,31 @@ class RealMapDataService(
     private val reverseGeocodeCache = ConcurrentHashMap<String, TimedCacheEntry<String>>()
     private val nearbyPlacesCache = ConcurrentHashMap<String, TimedCacheEntry<List<RealPlaceItem>>>()
     private val routeCache = ConcurrentHashMap<String, TimedCacheEntry<List<RealRouteResult>>>()
+
+    fun circuitHealthSnapshots(): List<CircuitHealthSnapshot> = listOf(
+        nominatimCircuitBreaker.health.value,
+        overpassCircuitBreaker.health.value,
+        osrmCircuitBreaker.health.value
+    )
+
+    private fun executeCompressedJsonGet(rawUrl: String): Pair<Int, String?> {
+        val safeUrl = TransportCompression.requireHttpsUrl(rawUrl)
+        val req = Request.Builder()
+            .url(safeUrl)
+            .header("User-Agent", SAFEHER_USER_AGENT)
+            .header("Accept", "application/json")
+            .header(TransportCompression.HEADER_ACCEPT_ENCODING, TransportCompression.ACCEPTED_ENCODINGS)
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return resp.code to null
+            val rawBytes = resp.body?.bytes() ?: ByteArray(0)
+            val body = TransportCompression.decodeResponseBody(
+                payload = rawBytes,
+                contentEncoding = resp.header(TransportCompression.HEADER_CONTENT_ENCODING)
+            )
+            return resp.code to body
+        }
+    }
 
     private suspend fun <T> executeWithRetry(
         maxAttempts: Int = 2,
@@ -705,31 +762,32 @@ class RealMapDataService(
             return@withContext Result.success(it.value)
         }
 
-        val nominatimParsed = executeWithRetry(maxAttempts = 2) {
-            throttleNominatim()
-            val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            val viewboxParam = if (biasLat != null && biasLng != null && RealMapEngine.isUsableRealCoordinate(biasLat, biasLng)) {
-                val delta = 0.25
-                "&viewbox=${biasLng - delta},${biasLat + delta},${biasLng + delta},${biasLat - delta}"
-            } else {
-                ""
-            }
-            val url = "${config.nominatimBaseUrl}/search?format=jsonv2&limit=8&addressdetails=1&q=$encoded$viewboxParam"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", SAFEHER_USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    RealMapEngine.parseNominatimSearchJson(body).takeIf { it.isNotEmpty() }
-                } else {
-                    Log.w(MAP_SVC_TAG, "Nominatim search HTTP ${resp.code}")
-                    null
+        val nominatimParsed = nominatimCircuitBreaker.execute(
+            operation = {
+                executeWithRetry(maxAttempts = 2) {
+                    throttleNominatim()
+                    val encoded = URLEncoder.encode(trimmed, "UTF-8")
+                    val viewboxParam = if (biasLat != null && biasLng != null && RealMapEngine.isUsableRealCoordinate(biasLat, biasLng)) {
+                        val delta = 0.25
+                        "&viewbox=${biasLng - delta},${biasLat + delta},${biasLng + delta},${biasLat - delta}"
+                    } else {
+                        ""
+                    }
+                    val url = "${config.nominatimBaseUrl}/search?format=jsonv2&limit=8&addressdetails=1&q=$encoded$viewboxParam"
+                    val (code, body) = executeCompressedJsonGet(url)
+                    if (body != null) {
+                        RealMapEngine.parseNominatimSearchJson(body).takeIf { it.isNotEmpty() }
+                    } else {
+                        Log.w(MAP_SVC_TAG, "Nominatim search HTTP $code")
+                        if (code == 429 || code >= 500) {
+                            throw IllegalStateException("Nominatim HTTP $code")
+                        }
+                        null
+                    }
                 }
-            }
-        }
+            },
+            fallback = { null }
+        )
         if (!nominatimParsed.isNullOrEmpty()) {
             searchCache[cacheKey] = TimedCacheEntry(nominatimParsed, now + 10 * 60_000L)
             return@withContext Result.success(nominatimParsed)
@@ -761,29 +819,30 @@ class RealMapDataService(
             return@withContext platformAddress
         }
 
-        // 2. Fallback to OpenStreetMap Nominatim reverse geocoding (rate-limited)
-        val nomAddress = executeWithRetry(maxAttempts = 2) {
-            throttleNominatim()
-            val url = String.format(
-                Locale.US,
-                "${config.nominatimBaseUrl}/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=16",
-                lat,
-                lng
-            )
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", SAFEHER_USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    RealMapEngine.parseNominatimReverseJson(body)
-                } else {
-                    null
+        // 2. Fallback to OpenStreetMap Nominatim reverse geocoding (rate-limited + circuit-protected)
+        val nomAddress = nominatimCircuitBreaker.execute(
+            operation = {
+                executeWithRetry(maxAttempts = 2) {
+                    throttleNominatim()
+                    val url = String.format(
+                        Locale.US,
+                        "${config.nominatimBaseUrl}/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=16",
+                        lat,
+                        lng
+                    )
+                    val (code, body) = executeCompressedJsonGet(url)
+                    if (body != null) {
+                        RealMapEngine.parseNominatimReverseJson(body)
+                    } else {
+                        if (code == 429 || code >= 500) {
+                            throw IllegalStateException("Nominatim reverse HTTP $code")
+                        }
+                        null
+                    }
                 }
-            }
-        }
+            },
+            fallback = { null }
+        )
         if (!nomAddress.isNullOrBlank()) {
             reverseGeocodeCache[key] = TimedCacheEntry(nomAddress, now + 5 * 60_000L)
         }
@@ -814,39 +873,39 @@ class RealMapDataService(
         }
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
 
-        var lastError: Throwable? = null
-        for (base in config.overpassEndpoints) {
-            val url = "$base?data=$encodedQuery"
-            for (attempt in 1..2) {
-                try {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", SAFEHER_USER_AGENT)
-                        .header("Accept", "application/json")
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val body = resp.body?.string().orEmpty()
-                            val places = RealMapEngine.parseOverpassPlacesJson(body, lat, lng)
-                            nearbyPlacesCache[cacheKey] = TimedCacheEntry(places, now + 5 * 60_000L)
-                            return@withContext Result.success(places)
-                        } else {
-                            lastError = IllegalStateException("Overpass HTTP ${resp.code}")
-                            if (resp.code == 429 || resp.code >= 500) {
-                                delay(400L * attempt)
-                            } else {
-                                break
+        val breakerResult = runCatching {
+            overpassCircuitBreaker.execute(
+                operation = {
+                    var lastError: Throwable? = null
+                    for (base in config.overpassEndpoints) {
+                        val url = "$base?data=$encodedQuery"
+                        for (attempt in 1..2) {
+                            try {
+                                val (code, body) = executeCompressedJsonGet(url)
+                                if (body != null) {
+                                    val places = RealMapEngine.parseOverpassPlacesJson(body, lat, lng)
+                                    nearbyPlacesCache[cacheKey] = TimedCacheEntry(places, now + 5 * 60_000L)
+                                    return@execute places
+                                } else {
+                                    lastError = IllegalStateException("Overpass HTTP $code")
+                                    if (code == 429 || code >= 500) {
+                                        delay(400L * attempt)
+                                    } else {
+                                        break
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                lastError = e
+                                Log.w(MAP_SVC_TAG, "Overpass endpoint failed (attempt $attempt): ${e::class.java.simpleName}")
+                                if (attempt < 2) delay(400L)
                             }
                         }
                     }
-                } catch (e: Exception) {
-                    lastError = e
-                    Log.w(MAP_SVC_TAG, "Overpass endpoint failed (attempt $attempt): ${e.message}")
-                    if (attempt < 2) delay(400L)
+                    throw (lastError ?: IllegalStateException("Unable to load nearby emergency places."))
                 }
-            }
+            )
         }
-        Result.failure(lastError ?: IllegalStateException("Unable to load nearby emergency places."))
+        breakerResult
     }
 
     suspend fun calculateRoutes(
@@ -879,45 +938,44 @@ class RealMapDataService(
             Triple(config.osrmFallbackDrivingBaseUrl, "Driving (fallback)", "OSRM Road Routing")
         )
 
-        var lastError: Throwable? = null
-        for ((baseUrl, travelMode, providerLabel) in providers) {
-            val url = String.format(
-                Locale.US,
-                "%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=true",
-                baseUrl, originLng, originLat, destLng, destLat
-            )
-            try {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", SAFEHER_USER_AGENT)
-                    .header("Accept", "application/json")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        lastError = IllegalStateException("$providerLabel HTTP ${resp.code}")
-                    } else {
-                        val body = resp.body?.string().orEmpty()
-                        val routes = RealMapEngine.parseOsrmRoutesJson(
-                            json = body,
-                            destinationName = destinationName,
-                            heatPoints = heatPoints,
-                            nearbyPlaces = nearbyPlaces
-                        ).map { it.copy(travelMode = travelMode, routeProvider = providerLabel) }
-                        if (routes.isNotEmpty()) {
-                            routeCache[cacheKey] = TimedCacheEntry(routes, now + 3 * 60_000L)
-                            return@withContext Result.success(routes)
-                        } else {
-                            lastError = IllegalStateException("No route returned between these coordinates.")
+        val routeResult = runCatching {
+            osrmCircuitBreaker.execute(
+                operation = {
+                    var lastError: Throwable? = null
+                    for ((baseUrl, travelMode, providerLabel) in providers) {
+                        val url = String.format(
+                            Locale.US,
+                            "%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=true",
+                            baseUrl, originLng, originLat, destLng, destLat
+                        )
+                        try {
+                            val (code, body) = executeCompressedJsonGet(url)
+                            if (body == null) {
+                                lastError = IllegalStateException("$providerLabel HTTP $code")
+                            } else {
+                                val routes = RealMapEngine.parseOsrmRoutesJson(
+                                    json = body,
+                                    destinationName = destinationName,
+                                    heatPoints = heatPoints,
+                                    nearbyPlaces = nearbyPlaces
+                                ).map { it.copy(travelMode = travelMode, routeProvider = providerLabel) }
+                                if (routes.isNotEmpty()) {
+                                    routeCache[cacheKey] = TimedCacheEntry(routes, now + 3 * 60_000L)
+                                    return@execute routes
+                                } else {
+                                    lastError = IllegalStateException("No route returned between these coordinates.")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            lastError = e
+                            Log.w(MAP_SVC_TAG, "$providerLabel failed: ${e::class.java.simpleName}")
                         }
                     }
+                    throw (lastError ?: IllegalStateException("Unable to calculate live route."))
                 }
-            } catch (e: Exception) {
-                lastError = e
-                Log.w(MAP_SVC_TAG, "$providerLabel failed: ${e.message}")
-            }
+            )
         }
-
-        Result.failure(lastError ?: IllegalStateException("Unable to calculate live route."))
+        routeResult
     }
 
     private suspend fun geocodeWithPlatform(query: String): List<RealSearchResult> {
@@ -983,17 +1041,76 @@ class RealMapDataService(
 }
 
 /**
- * High-performance live + offline raster tile repository.
- * Checks: 1) Memory LRU cache -> 2) Downloaded offline region tiles -> 3) Local disk cache -> 4) HTTPS CARTO Voyager (OSM fallback).
+ * Builds ordered HTTPS tile URLs without ever hitting unauthenticated CARTO endpoints
+ * (which return "API KEY REQUIRED" watermark PNGs when no key is supplied).
  */
-class LiveMapTileRepository(private val context: Context) {
+object MapTileUrlBuilder {
+    private val PLACEHOLDER_KEYS = setOf(
+        "YOUR_CARTO_API_KEY",
+        "REPLACE_ME",
+        "CHANGEME",
+        "NONE",
+        "NULL",
+        "TODO"
+    )
+
+    fun isUsableCartoKey(rawKey: String): Boolean {
+        val clean = rawKey.trim()
+        if (clean.isEmpty()) return false
+        return clean.uppercase(Locale.US) !in PLACEHOLDER_KEYS
+    }
+
+    fun buildTileUrls(z: Int, wrappedX: Int, y: Int, cartoApiKey: String = ""): List<String> {
+        val sub = when ((wrappedX + y) % 3) {
+            0 -> "a"
+            1 -> "b"
+            else -> "c"
+        }
+        val cleanKey = cartoApiKey.trim()
+        val urls = ArrayList<String>(4)
+        if (isUsableCartoKey(cleanKey)) {
+            val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+            urls += "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedX/$y@2x.png?key=$encodedKey"
+        }
+        urls += "https://tile.openstreetmap.org/$z/$wrappedX/$y.png"
+        urls += "https://$sub.tile.openstreetmap.org/$z/$wrappedX/$y.png"
+        return urls
+    }
+}
+
+/**
+ * High-performance live + offline raster tile repository.
+ * Checks: 1) Memory LRU cache -> 2) Downloaded offline region tiles -> 3) Local disk cache (v2)
+ * -> 4) Authenticated CARTO Voyager (if valid CARTO_API_KEY configured) / OpenStreetMap standard tiles.
+ */
+class LiveMapTileRepository(
+    private val context: Context,
+    private val cartoApiKey: String = runCatching { com.example.BuildConfig.CARTO_API_KEY }.getOrDefault("")
+) {
+
+    val hasCartoApiKey: Boolean = MapTileUrlBuilder.isUsableCartoKey(cartoApiKey)
+    val attributionLabel: String = if (hasCartoApiKey) {
+        "© CARTO · © OpenStreetMap contributors"
+    } else {
+        "© OpenStreetMap contributors"
+    }
 
     private val memoryCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    private val diskCacheDir = File(context.cacheDir, "live_map_tiles").apply { mkdirs() }
+    // Bump cache directory to v2 so any previously cached "API KEY REQUIRED" watermark PNGs are ignored
+    private val diskCacheDir = File(context.cacheDir, "live_map_tiles_v2").apply { mkdirs() }
     private val offlineMapsRoot = File(context.filesDir, "offline_maps")
+    private val inFlightTiles = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+    private val tileNetworkSemaphore = Semaphore(6)
+
+    init {
+        val legacyCacheDir = File(context.cacheDir, "live_map_tiles")
+        if (legacyCacheDir.exists()) {
+            runCatching { legacyCacheDir.deleteRecursively() }
+        }
+    }
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -1002,19 +1119,46 @@ class LiveMapTileRepository(private val context: Context) {
 
     fun getMemoryCachedTile(z: Int, x: Int, y: Int): Bitmap? = memoryCache.get("$z/$x/$y")
 
-    suspend fun loadTile(z: Int, x: Int, y: Int): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun loadTile(z: Int, x: Int, y: Int): Bitmap? {
         val maxIndex = (1 shl z) - 1
-        if (z < 1 || z > 19 || y < 0 || y > maxIndex) return@withContext null
+        if (z < 1 || z > 19 || y < 0 || y > maxIndex) return null
         val wrappedX = ((x % (maxIndex + 1)) + (maxIndex + 1)) % (maxIndex + 1)
         val key = "$z/$wrappedX/$y"
 
-        memoryCache.get(key)?.let { return@withContext it }
+        memoryCache.get(key)?.let { return it }
+
+        inFlightTiles[key]?.let { existing ->
+            return runCatching { existing.await() }.getOrNull()
+        }
+
+        val deferred = CompletableDeferred<Bitmap?>()
+        val prev = inFlightTiles.putIfAbsent(key, deferred)
+        if (prev != null) {
+            return runCatching { prev.await() }.getOrNull()
+        }
+
+        return try {
+            val loaded = withContext(Dispatchers.IO) {
+                loadTileInternal(z, wrappedX, y, key)
+            }
+            deferred.complete(loaded)
+            loaded
+        } catch (t: Throwable) {
+            deferred.complete(null)
+            null
+        } finally {
+            inFlightTiles.remove(key, deferred)
+        }
+    }
+
+    private suspend fun loadTileInternal(z: Int, wrappedX: Int, y: Int, key: String): Bitmap? {
+        memoryCache.get(key)?.let { return it }
 
         // 1. Check any user-downloaded offline map region first
         findOfflineTile(z, wrappedX, y)?.let { file ->
             decodeBitmap(file)?.let { bmp ->
                 memoryCache.put(key, bmp)
-                return@withContext bmp
+                return bmp
             }
         }
 
@@ -1023,48 +1167,54 @@ class LiveMapTileRepository(private val context: Context) {
         if (cachedFile.exists() && cachedFile.length() > 128L) {
             decodeBitmap(cachedFile)?.let { bmp ->
                 memoryCache.put(key, bmp)
-                return@withContext bmp
+                return bmp
             }
         }
 
-        // 3. Download live crisp street tile (CARTO Voyager -> OSM fallback)
-        val sub = when ((wrappedX + y) % 3) {
-            0 -> "a"
-            1 -> "b"
-            else -> "c"
-        }
-        val urls = listOf(
-            "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedX/$y@2x.png",
-            "https://tile.openstreetmap.org/$z/$wrappedX/$y.png"
-        )
-        for (url in urls) {
-            try {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", SAFEHER_USER_AGENT)
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bytes = resp.body?.bytes()
-                        if (bytes != null && bytes.size > 128) {
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            if (bmp != null) {
-                                cachedFile.parentFile?.mkdirs()
-                                runCatching {
-                                    cachedFile.writeBytes(bytes)
-                                    enforceDiskCacheLimitIfNeeded()
+        // 3. Download live crisp street tile (OpenStreetMap or authenticated CARTO Voyager)
+        val urls = MapTileUrlBuilder.buildTileUrls(z, wrappedX, y, cartoApiKey)
+        return tileNetworkSemaphore.withPermit {
+            for (rawUrl in urls) {
+                try {
+                    val safeUrl = TransportCompression.requireHttpsUrl(rawUrl)
+                    val req = Request.Builder()
+                        .url(safeUrl)
+                        .header("User-Agent", SAFEHER_USER_AGENT)
+                        .header("Accept", "image/png,image/*;q=0.8")
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bytes = resp.body?.bytes()
+                            if (bytes != null && bytes.size > 128 && isPngBytes(bytes)) {
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) {
+                                    cachedFile.parentFile?.mkdirs()
+                                    runCatching {
+                                        cachedFile.writeBytes(bytes)
+                                        enforceDiskCacheLimitIfNeeded()
+                                    }
+                                    memoryCache.put(key, bmp)
+                                    return@withPermit bmp
                                 }
-                                memoryCache.put(key, bmp)
-                                return@withContext bmp
                             }
+                        } else {
+                            Log.w(MAP_SVC_TAG, "Tile HTTP ${resp.code} at z=$z")
                         }
                     }
+                } catch (e: Exception) {
+                    Log.w(MAP_SVC_TAG, "Tile load error at z=$z: ${e::class.java.simpleName}")
                 }
-            } catch (_: Exception) {
-                // Fall through to next provider or return null offline
             }
+            null
         }
-        null
+    }
+
+    private fun isPngBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 16) return false
+        return bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
     }
 
     private val writesSinceEviction = AtomicLong(0L)

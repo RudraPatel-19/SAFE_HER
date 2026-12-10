@@ -57,5 +57,5 @@ Confirm that the 64-character hex output matches the published `sha256` value ch
 ## Troubleshooting
 
 - **"App not installed as package conflicts with an existing package":** Uninstall any earlier debug/test build of SafeHer first, then install the signed release APK.
-- **"Download button says Release Pending":** A signed production APK URL has not yet been published to `releases/android/latest.json`. See `docs/release-management.md` for publishing steps.
+- **"Download button says Release Pending":** A signed production APK URL has not yet been published to `releases/android/latest.json`. See `docs/release/release-management.md` for publishing steps.
 - **Google Sign-In fails on a self-built APK:** Ensure the APK's SHA-1 and SHA-256 signing fingerprints are registered in Firebase Console and Google Sign-In is enabled under Firebase Authentication.

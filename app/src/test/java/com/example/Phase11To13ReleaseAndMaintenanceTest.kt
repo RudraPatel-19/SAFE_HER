@@ -54,7 +54,7 @@ class Phase11To13ReleaseAndMaintenanceTest {
         assertTrue(privacyContent.contains("C617.1"))
 
         // 2. Validate storage.rules default-deny and owner isolation
-        val storageRules = File(root, "storage.rules").readText()
+        val storageRules = File(root, "firebase/storage/storage.rules").readText()
         assertTrue(storageRules.contains("allow read, write: if false;"))
         assertTrue(storageRules.contains("match /evidence_vault/{uid}/{evidenceId}/{fileName}"))
 

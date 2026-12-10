@@ -87,8 +87,9 @@ class SafeHerStorageRepository(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            com.example.core.SafeHerSecurityLogger.logInternalError("STORAGE", "Failed removing stored file", e)
             AppResult.Failure(
-                AppError.BackendUnavailable("Unable to remove stored file: ${e.message ?: "unknown error"}")
+                AppError.BackendUnavailable("Unable to remove stored file right now. Please try again.")
             )
         }
     }
@@ -103,7 +104,8 @@ class SafeHerStorageRepository(private val context: Context) {
                 MediaUploadValidator.readAndValidateStream(stream, kind)
             } ?: MediaValidationResult.Rejected("Unable to open selected file.")
         } catch (e: Exception) {
-            MediaValidationResult.Rejected("Unable to read selected file: ${e.message ?: "I/O error"}")
+            com.example.core.SafeHerSecurityLogger.logInternalError("STORAGE", "Failed reading selected media stream", e)
+            MediaValidationResult.Rejected("Unable to read selected file.")
         }
         return when (validation) {
             is MediaValidationResult.Rejected -> {
@@ -144,9 +146,10 @@ class SafeHerStorageRepository(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            com.example.core.SafeHerSecurityLogger.logInternalError("STORAGE", "Cloud media upload failed", e)
             AppResult.Failure(
                 AppError.BackendUnavailable(
-                    "Cloud media upload failed. Verify Firebase Storage is enabled for this project (${e.message ?: "error"})."
+                    "Cloud media upload failed. Verify network connectivity and Firebase Storage configuration."
                 )
             )
         }

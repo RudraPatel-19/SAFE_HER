@@ -540,13 +540,6 @@ class SafeHerViewModel(
         }
         ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val crimeHeatmapPoints: StateFlow<List<CrimeHeatPoint>> = combine(
-        communityReports,
-        myEmergencyEvents
-    ) { reports, events ->
-        RealMapEngine.computeCrimeHeatmapPoints(reports, events)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
     val myLocationShare: StateFlow<LiveLocationShare?> = (
         if (isCloudSignedIn) {
             cloudRepo.observeMyLocationShare().safeCloudFlow("Failed to sync live location share")
@@ -588,6 +581,14 @@ class SafeHerViewModel(
             flowOf(emptyList())
         }
         ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val crimeHeatmapPoints: StateFlow<List<CrimeHeatPoint>> = combine(
+        communityReports,
+        myEmergencyEvents,
+        incomingEmergencyAlerts
+    ) { reports, events, incoming ->
+        RealMapEngine.computeCrimeHeatmapPoints(reports, (events + incoming).distinctBy { it.id })
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val activeIncidentAcknowledgments: StateFlow<List<EmergencyAcknowledgmentRecord>> = _activeSos
@@ -1744,9 +1745,12 @@ class SafeHerViewModel(
         if (OfflineSyncCoordinator.simulatedOfflineMode || !hardwareMonitor.status.value.online || !isCloudSignedIn) return
         OfflineSyncCoordinator.syncMutex.withLock {
                 val allUnsynced = dao.getUnsyncedSosPackets()
-                allUnsynced
+                val diagnosticIds = allUnsynced
                     .filter { it.triggerType == OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE }
-                    .forEach { dao.deleteSosPacket(it.packetId) }
+                    .map { it.packetId }
+                if (diagnosticIds.isNotEmpty()) {
+                    dao.deleteSosPacketsBatch(diagnosticIds)
+                }
                 val unsyncedPackets = meshProtocol.selectPacketsForCloudSync(
                     allUnsynced.filterNot { it.triggerType == OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE }
                 )
@@ -2956,7 +2960,27 @@ class SafeHerViewModel(
                 if (isCloudSignedIn) OfflineSyncScheduler.enqueueWhenConnected(appContext)
                 showMessage("Geo-tagged incident saved offline — will sync & update heatmap when online.")
                 return@launch
-            }
+            val opId = "rep_${UUID.randomUUID().toString().take(8)}"
+            val pendingGeoReport = CommunityReport(
+                id = "pending_$opId",
+                authorUid = currentUserId,
+                visibility = "COMMUNITY",
+                anonymous = anonymous,
+                reporterLabel = if (anonymous) "Anonymous Member" else reporter.take(60),
+                category = safeCategory,
+                severity = safeSeverity,
+                locationLabel = cleanLoc,
+                mapX = 0.5,
+                mapY = 0.5,
+                latitude = latitude,
+                longitude = longitude,
+                hasRealCoordinates = true,
+                description = cleanDesc,
+                hasEvidencePhoto = false,
+                status = "OPEN",
+                createdAt = Timestamp.now()
+            )
+            _optimisticReports.update { it.addOptimistic(opId, pendingGeoReport) }
             cloudRepo.submitCommunityReport(
                 anonymous = anonymous,
                 reporterLabel = reporter,
@@ -2970,7 +2994,8 @@ class SafeHerViewModel(
                 latitude = latitude,
                 longitude = longitude,
                 hasRealCoordinates = true
-            ).onSuccess {
+            ).onSuccess { serverId ->
+                _optimisticReports.update { it.confirmAdd(opId, serverId) }
                 cloudRepo.recordUserNotification(
                     title = "Incident Added to Crime Heatmap",
                     body = "$safeCategory ($safeSeverity) reported at $cleanLoc.",
@@ -2978,7 +3003,8 @@ class SafeHerViewModel(
                 )
                 showMessage("Incident published to live Crime Heatmap!")
             }.onFailure { err ->
-                showMessage("Could not publish report: ${err.localizedMessage ?: "Permission or network error"}")
+                _optimisticReports.update { it.clearOperation(opId) }
+                showMessage("Could not publish report — reverted: ${err.localizedMessage ?: "Permission or network error"}")
             }
         }
     }
@@ -2988,6 +3014,8 @@ class SafeHerViewModel(
             showMessage("Sign in to update cloud reports.")
             return
         }
+        val opId = "res_${UUID.randomUUID().toString().take(8)}"
+        _optimisticReports.update { it.addStatusUpdate(opId, report.id, "RESOLVED") }
         viewModelScope.launch {
             cloudRepo.updateCommunityReport(
                 reportId = report.id,
@@ -2995,9 +3023,11 @@ class SafeHerViewModel(
                 severity = report.severity,
                 status = "RESOLVED"
             ).onSuccess {
+                _optimisticReports.update { it.clearOperation(opId) }
                 showMessage("Report marked resolved and removed from active heatmap.")
             }.onFailure { err ->
-                showMessage("Unable to update report: ${err.localizedMessage ?: "Error"}")
+                _optimisticReports.update { it.clearOperation(opId) }
+                showMessage("Unable to update report — changes reverted: ${err.localizedMessage ?: "Error"}")
             }
         }
     }
@@ -3007,10 +3037,18 @@ class SafeHerViewModel(
             showMessage("Sign in to withdraw cloud reports.")
             return
         }
+        val opId = "del_${UUID.randomUUID().toString().take(8)}"
+        _optimisticReports.update { it.addDelete(opId, reportId) }
         viewModelScope.launch {
             cloudRepo.deleteCommunityReport(reportId)
-                .onSuccess { showMessage("Report withdrawn.") }
-                .onFailure { err -> showMessage("Unable to withdraw report: ${err.localizedMessage ?: "Error"}") }
+                .onSuccess {
+                    _optimisticReports.update { it.clearOperation(opId) }
+                    showMessage("Report withdrawn.")
+                }
+                .onFailure { err ->
+                    _optimisticReports.update { it.clearOperation(opId) }
+                    showMessage("Unable to withdraw report — restored: ${err.localizedMessage ?: "Error"}")
+                }
         }
     }
 
@@ -3139,14 +3177,15 @@ class SafeHerViewModel(
 
     fun confirmCommunityReport(report: CommunityReport) {
         viewModelScope.launch {
+            prefsStore.markReportConfirmed(report.id)
             if (isCloudSignedIn && hardwareMonitor.status.value.online && !report.id.startsWith("OFFREP-") && !report.id.startsWith("pending_")) {
                 val res = cloudRepo.confirmCommunityReport(report.id)
                 if (res.isFailure) {
-                    showMessage("Unable to record confirmation: ${res.exceptionOrNull()?.localizedMessage ?: "Check connection"}")
+                    prefsStore.unmarkReportConfirmed(report.id)
+                    showMessage("Unable to record confirmation — reverted: ${res.exceptionOrNull()?.localizedMessage ?: "Check connection"}")
                     return@launch
                 }
             }
-            prefsStore.markReportConfirmed(report.id)
             logAlert(
                 category = "COMMUNITY",
                 title = "Report Confirmed",

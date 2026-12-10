@@ -11,6 +11,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.core.SafeHerSecurityLogger
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -183,10 +184,14 @@ private fun resolveDefaultWebClientId(context: Context): String? {
 }
 
 private fun logGoogleWarning(message: String, err: Throwable? = null) {
-    try {
-        if (err != null) Log.w(GOOGLE_AUTH_TAG, message, err) else Log.w(GOOGLE_AUTH_TAG, message)
-    } catch (_: RuntimeException) {
-        // Pure JVM test environment without Android Log
+    if (err != null) {
+        SafeHerSecurityLogger.logInternalError("AUTH_GOOGLE", message, err)
+    } else {
+        SafeHerSecurityLogger.logEvent(
+            category = "AUTH_GOOGLE",
+            message = message,
+            severity = "WARN"
+        )
     }
 }
 
@@ -240,13 +245,13 @@ suspend fun performInteractiveGoogleSignIn(
     } catch (e: CancellationException) {
         throw e
     } catch (e: GetCredentialCancellationException) {
-        logGoogleWarning("Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+        logGoogleWarning("Google Sign-In flow cancelled or dismissed")
         GoogleAuthResult.Cancelled
     } catch (e: NoCredentialException) {
-        logGoogleWarning("No Google account available in Credential Manager: ${e.message}", e)
+        logGoogleWarning("No Google account available in Credential Manager", e)
         classifyGoogleException(e)
     } catch (e: GetCredentialException) {
-        logGoogleWarning("Google Credential Manager error: ${e.message}", e)
+        logGoogleWarning("Google Credential Manager error", e)
         classifyGoogleException(e)
     } catch (e: Exception) {
         logGoogleWarning("Google Firebase sign-in error [${e::class.java.simpleName}]", e)
@@ -344,7 +349,7 @@ suspend fun linkGoogleAccountToCurrentUser(
     } catch (e: CancellationException) {
         throw e
     } catch (e: GetCredentialCancellationException) {
-        logGoogleWarning("Google account linking cancelled: ${e.message}", e)
+        logGoogleWarning("Google account linking cancelled")
         AccountLinkResult.Cancelled
     } catch (e: FirebaseAuthUserCollisionException) {
         AccountLinkResult.Failed(
@@ -365,7 +370,7 @@ suspend fun clearGoogleCredentialState(context: Context) {
             CredentialManager.create(context.applicationContext)
                 .clearCredentialState(ClearCredentialStateRequest())
         } catch (e: Exception) {
-            logGoogleWarning("Failed to clear Credential Manager state: ${e.message}")
+            logGoogleWarning("Failed to clear Credential Manager state", e)
         }
     }
 }

@@ -61,12 +61,19 @@ final class PushMessagingService: NSObject, ObservableObject {
     }
 
     private func handleNotificationPayload(_ userInfo: [AnyHashable: Any]) {
-        let navTarget = (userInfo["navTarget"] as? String)?.lowercased() ?? ""
-        let notifId = userInfo["notificationId"] as? String
-        if let notifId, !notifId.isEmpty {
-            pendingNotificationId = notifId
-            if let uid = Auth.auth().currentUser?.uid, let repo = firestoreRepository {
-                Task { try? await repo.acknowledgeNotification(uid: uid, notificationId: notifId) }
+        let navTarget = (userInfo["navTarget"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if let rawId = userInfo["notificationId"] as? String {
+            let cleanId = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let allowedSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+            if !cleanId.isEmpty,
+               cleanId.count <= 128,
+               cleanId.unicodeScalars.allSatisfy({ allowedSet.contains($0) }) {
+                pendingNotificationId = cleanId
+                if let uid = Auth.auth().currentUser?.uid, let repo = firestoreRepository {
+                    Task { try? await repo.acknowledgeNotification(uid: uid, notificationId: cleanId) }
+                }
             }
         }
         switch navTarget {

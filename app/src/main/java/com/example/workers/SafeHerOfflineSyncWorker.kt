@@ -130,9 +130,12 @@ class SafeHerOfflineSyncWorker(
         // 1. Sync unsynced offline SOS packets (conflict-safe + triggers emergency_events push fan-out).
         // Defense-in-depth: never sync diagnostic probe packets to Firestore emergency_events.
         val allUnsyncedPackets = dao.getUnsyncedSosPackets()
-        allUnsyncedPackets
+        val diagnosticIds = allUnsyncedPackets
             .filter { it.triggerType == OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE }
-            .forEach { dao.deleteSosPacket(it.packetId) }
+            .map { it.packetId }
+        if (diagnosticIds.isNotEmpty()) {
+            dao.deleteSosPacketsBatch(diagnosticIds)
+        }
         val pendingPackets = allUnsyncedPackets.filterNot {
             it.triggerType == OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE
         }

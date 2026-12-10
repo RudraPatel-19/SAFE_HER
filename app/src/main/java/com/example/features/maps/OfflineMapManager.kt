@@ -3,6 +3,7 @@ package com.example.features.maps
 import android.content.Context
 import android.os.StatFs
 import android.util.Log
+import com.example.core.DependencyCircuitBreaker
 import com.example.core.TransportCompression
 import com.example.data.local.OfflineMapRegionEntity
 import com.example.data.local.SafeHerDao
@@ -63,6 +64,15 @@ class OfflineMapManager(
         .readTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val nominatimBreaker = DependencyCircuitBreaker(
+        dependencyName = "OfflineMapNominatimSearch",
+        failureThreshold = 3,
+        slowCallDurationMs = 4_500L,
+        callTimeoutMs = 12_000L,
+        openCooldownMs = 30_000L,
+        maxConcurrentCalls = 2
+    )
 
     private val mapsRootDir: File
         get() = File(context.filesDir, "offline_maps").apply { if (!exists()) mkdirs() }
@@ -136,24 +146,35 @@ class OfflineMapManager(
             return@withContext offlineMatches
         }
 
-        val remoteResults = runCatching {
-            val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            val url = TransportCompression.requireHttpsUrl(
-                "https://nominatim.openstreetmap.org/search?format=json&limit=6&addressdetails=1&q=$encoded"
-            )
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use emptyList<OfflineMapCandidate>()
-                val body = response.body?.string().orEmpty()
-                parseNominatimResults(body, radiusKm)
+        val remoteResults = nominatimBreaker.execute(
+            operation = {
+                val encoded = URLEncoder.encode(trimmed, "UTF-8")
+                val url = TransportCompression.requireHttpsUrl(
+                    "https://nominatim.openstreetmap.org/search?format=json&limit=6&addressdetails=1&q=$encoded"
+                )
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "application/json")
+                    .header(TransportCompression.HEADER_ACCEPT_ENCODING, TransportCompression.ACCEPTED_ENCODINGS)
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Nominatim HTTP ${response.code}")
+                    }
+                    val rawBytes = response.body?.bytes() ?: ByteArray(0)
+                    val body = TransportCompression.decodeResponseBody(
+                        payload = rawBytes,
+                        contentEncoding = response.header(TransportCompression.HEADER_CONTENT_ENCODING)
+                    )
+                    parseNominatimResults(body, radiusKm)
+                }
+            },
+            fallback = { err ->
+                Log.w(OFFLINE_MAP_TAG, "Nominatim search fallback to offline catalog: ${err::class.java.simpleName}")
+                emptyList()
             }
-        }.onFailure { err ->
-            Log.w(OFFLINE_MAP_TAG, "Nominatim search fallback to offline catalog: ${err::class.java.simpleName}")
-        }.getOrDefault(emptyList())
+        )
 
         val combined = LinkedHashMap<String, OfflineMapCandidate>()
         remoteResults.forEach { combined[it.regionId] = it }
@@ -418,11 +439,8 @@ class OfflineMapManager(
     }
 
     private fun fetchTileToFile(tile: TileCoordinate, targetFile: File): Long {
-        val urls = listOf(
-            "https://a.basemaps.cartocdn.com/rastertiles/voyager/${tile.z}/${tile.x}/${tile.y}.png",
-            "https://b.basemaps.cartocdn.com/rastertiles/voyager/${tile.z}/${tile.x}/${tile.y}.png",
-            "https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png"
-        )
+        val cartoKey = runCatching { com.example.BuildConfig.CARTO_API_KEY }.getOrDefault("")
+        val urls = MapTileUrlBuilder.buildTileUrls(tile.z, tile.x, tile.y, cartoKey)
         for (rawUrl in urls) {
             val result = runCatching {
                 val safeUrl = TransportCompression.requireHttpsUrl(rawUrl)

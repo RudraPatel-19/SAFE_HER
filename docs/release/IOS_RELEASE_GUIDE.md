@@ -7,7 +7,7 @@
 - Mac running macOS 14+ with Xcode 15.4+ and Xcode Command Line Tools.
 - XcodeGen (`brew install xcodegen`).
 - Paid Apple Developer Program membership (`$99/yr`) for TestFlight & App Store distribution.
-- Registered iOS App in Firebase project `gen-lang-client-0178664543` with bundle ID matching `ios/project.yml` (`com.safeher.ios.app` or your final registered bundle ID).
+- Registered iOS App in your Firebase project (`<FIREBASE_PROJECT_ID>`) with bundle ID matching `ios/project.yml` (`com.safeher.ios.app` or your final registered bundle ID).
 - Real `GoogleService-Info.plist` downloaded from Firebase Console (never commit to Git).
 - **Email/Password** enabled in *Firebase Console → Authentication → Sign-in method*.
 
@@ -30,7 +30,7 @@ In Xcode:
 2. Set your **Team** (`DEVELOPMENT_TEAM`) and confirm **Bundle Identifier** matches your Firebase iOS app and App Store Connect record.
 3. Verify **Signing** uses Automatic Signing (or manual App Store Distribution profile for CI).
 4. Let Swift Package Manager finish resolving `firebase-ios-sdk` `11.10.0` (`FirebaseAuth`, `FirebaseFirestore`, `FirebaseAppCheck`).
-5. Confirm `ios/SafeHer/Resources/Info.plist` contains `SafeHerFirestoreDatabaseID = ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99` and valid XML (already fixed and validated in this repo).
+5. Confirm `ios/SafeHer/Resources/Info.plist` contains `SafeHerFirestoreDatabaseID = <FIRESTORE_DATABASE_ID>` matching your provisioned Firestore named database and valid XML.
 
 ---
 

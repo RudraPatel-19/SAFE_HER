@@ -16,13 +16,13 @@
 1. **Confirm & Contain (0–15 min):**
    - Reproduce using a test account (never inspect unrelated real user private data).
    - If a staged rollout is in progress on Google Play or App Store, **immediately halt rollout**.
-   - If a Firestore rule regression caused an unauthorized access window, deploy the last known good `firestore.rules` immediately after verifying with `firebase emulators:exec --only firestore "node --test scripts/firestore.test.js"`.
+   - If a Firestore rule regression caused an unauthorized access window, deploy the last known good `firestore.rules` immediately after verifying with `firebase emulators:exec --only firestore "node --test scripts/testing/firestore.test.js"`.
 2. **Isolate Root Cause (15–60 min):**
    - Inspect scrubbed telemetry by `SosLifecycleStage` (1 through 6) to determine whether failure is client-side (Android/iOS), Firebase Auth/Firestore, or push provider (FCM/APNs).
    - Verify offline fallback (`Room` / encrypted iOS queue) still records emergencies even when cloud sync fails.
 3. **Patch, Verify & Release Hotfix:**
    - Create `hotfix/vX.Y.Z` from the current production release tag.
-   - Add a regression test in `:shared`, `:app` (`Phase10AuthenticationTest` / `SafeHerQaSuiteTest`), `ios/SafeHerTests/`, and/or `scripts/firestore.test.js`.
+   - Add a regression test in `:shared`, `:app` (`Phase10AuthenticationTest` / `SafeHerQaSuiteTest`), `ios/SafeHerTests/`, and/or `scripts/testing/firestore.test.js`.
    - Run full CI + physical-device SOS verification before submitting an expedited patch release (`versionCode` strictly incremented).
    - Never force-delete user records to "fix" corrupted sync state.
 4. **Post-Incident Review (Within 48 Hours):**

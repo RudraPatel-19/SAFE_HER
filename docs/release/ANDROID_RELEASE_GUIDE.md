@@ -3,7 +3,7 @@
 ## 1. Prerequisites
 
 - OpenJDK 21 (Temurin) and Android SDK 36 (`minSdk 24`, `targetSdk 36`).
-- Real `app/google-services.json` from Firebase project `gen-lang-client-0178664543` (never commit to Git).
+- Real `app/google-services.json` from your Firebase project (`<FIREBASE_PROJECT_ID>`, never commit to Git).
 - **Email/Password** enabled in *Firebase Console → Authentication → Sign-in method*.
 - Permanent external Android upload keystore (`.jks`, key alias `upload`) stored securely outside Git.
 - Active Google Play Developer account with Google Play App Signing enabled.

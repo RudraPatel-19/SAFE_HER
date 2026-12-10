@@ -6,6 +6,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
+import com.safeher.shared.design.SafeHerDesignTokens
 
 /**
  * Official SafeHer Purple-Lavender-White Material 3 Color Scheme.
@@ -40,21 +41,21 @@ private val SafeHerLightColors = lightColorScheme(
 
 /**
  * High-contrast accessible variant strictly within the official Purple-Lavender-White palette.
- * Uses deeper purple accents (#673AB7) and active purple borders (#8B45D8) on white/lavender surfaces.
+ * Uses deeper purple accents (#673AB7 / #4C1D95) and active purple borders (#8B45D8) on white/lavender surfaces.
  */
 private val SafeHerHighContrastColors = lightColorScheme(
     primary = DeepPurple,                    // #673AB7
     onPrimary = PureWhite,                   // #FFFFFF
     primaryContainer = LightLavenderBg,      // #F0E6FF
-    onPrimaryContainer = PrimaryNavyText,    // #241B4B
+    onPrimaryContainer = RoyalPurpleDark,    // #4C1D95
     secondary = PrimaryPurple,               // #8B45D8
     onSecondary = PureWhite,                 // #FFFFFF
     secondaryContainer = LavenderCardBg,     // #F3EAFF
-    onSecondaryContainer = PrimaryNavyText,  // #241B4B
-    tertiary = DeepPurple,                   // #673AB7
+    onSecondaryContainer = RoyalPurpleDark,  // #4C1D95
+    tertiary = RoyalPurpleDark,              // #4C1D95
     onTertiary = PureWhite,                  // #FFFFFF
     tertiaryContainer = SoftLavender,        // #F5EEFF
-    onTertiaryContainer = PrimaryNavyText,   // #241B4B
+    onTertiaryContainer = RoyalPurpleDark,   // #4C1D95
     background = MainLavender,               // #F7F2FF
     onBackground = PrimaryNavyText,          // #241B4B
     surface = PureWhite,                     // #FFFFFF
@@ -62,7 +63,7 @@ private val SafeHerHighContrastColors = lightColorScheme(
     surfaceVariant = LavenderCardBg,         // #F3EAFF
     onSurfaceVariant = PrimaryNavyText,      // #241B4B
     outline = ActivePurpleBorder,            // #8B45D8
-    outlineVariant = DeepPurple,             // #673AB7
+    outlineVariant = LavenderBorderStrong,   // #C4A6ED
     error = BrandEmergencyDark,              // #C62828
     onError = PureWhite,                     // #FFFFFF
     errorContainer = BrandEmergencySoft,     // #FDEDED
@@ -70,10 +71,10 @@ private val SafeHerHighContrastColors = lightColorScheme(
 )
 
 val SafeHerShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(SafeHerDesignTokens.Radius.SMALL_DP.dp),
+    medium = RoundedCornerShape(SafeHerDesignTokens.Radius.MEDIUM_DP.dp),
+    large = RoundedCornerShape(SafeHerDesignTokens.Radius.LARGE_DP.dp),
+    extraLarge = RoundedCornerShape(SafeHerDesignTokens.Radius.EXTRA_LARGE_DP.dp)
 )
 
 @Composable

@@ -135,9 +135,12 @@ class SafeHerFirebaseMessagingService : FirebaseMessagingService() {
         val tapIntent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_NAV_TARGET, navTarget)
-            data["incidentId"]?.let { putExtra(EXTRA_INCIDENT_ID, it) }
-            data["requestId"]?.let { putExtra(EXTRA_REQUEST_ID, it) }
-            data["notificationId"]?.let { putExtra(EXTRA_NOTIFICATION_ID, it) }
+            data["incidentId"]?.takeIf { it.length <= 128 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' } }
+                ?.let { putExtra(EXTRA_INCIDENT_ID, it) }
+            data["requestId"]?.takeIf { it.length <= 128 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' } }
+                ?.let { putExtra(EXTRA_REQUEST_ID, it) }
+            data["notificationId"]?.takeIf { it.length <= 128 && it.all { c -> c.isLetterOrDigit() || c == '_' || c == '-' } }
+                ?.let { putExtra(EXTRA_NOTIFICATION_ID, it) }
         }
         val requestCode = (System.currentTimeMillis() and 0xFFFFFF).toInt()
         val pendingIntent = PendingIntent.getActivity(
@@ -159,10 +162,11 @@ class SafeHerFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         val notification = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_safeher_logo_shield)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPriority(
                 if (channelId == CHANNEL_SOS_CRITICAL) {
                     NotificationCompat.PRIORITY_MAX
@@ -184,7 +188,7 @@ class SafeHerFirebaseMessagingService : FirebaseMessagingService() {
         runCatching {
             NotificationManagerCompat.from(applicationContext).notify(requestCode, notification)
         }.onFailure { err ->
-            Log.w(TAG, "Failed posting FCM notification: ${err.message}")
+            Log.w(TAG, "Failed posting FCM notification (${err::class.java.simpleName})")
         }
     }
 }

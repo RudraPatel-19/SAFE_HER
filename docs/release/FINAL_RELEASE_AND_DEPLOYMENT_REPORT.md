@@ -3,8 +3,8 @@
 **Report Date:** 2026-12-10  
 **Version:** `1.0.0` (Android `versionCode 1`, iOS `CURRENT_PROJECT_VERSION 1`)  
 **Repository:** Single unified repository (`app/`, `shared/`, `ios/`, `firestore.rules`, `storage.rules`, `.github/workflows/`)  
-**Firebase Project:** `gen-lang-client-0178664543`  
-**Named Cloud Firestore DB:** `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`
+**Firebase Project:** `<FIREBASE_PROJECT_ID>`  
+**Named Cloud Firestore DB:** `<FIRESTORE_DATABASE_ID>`
 
 ---
 
@@ -27,8 +27,8 @@
 ### Remaining Risks (Do NOT Claim Complete Security)
 1. **Crashlytics / Production Telemetry Not Installed:** Remote crash aggregation is not yet wired; production crashes will not surface automatically until Firebase Crashlytics is explicitly added and verified.
 2. **Firebase App Check Release Attestation:** Android release builds reference `RecaptchaAppCheckProviderFactory` (`recaptcha_site_key`); real Play Integrity / DeviceCheck / App Attest enforcement must be configured and tested in Firebase Console before enabling App Check enforcement.
-3. **Android R8 Code Shrinking Disabled (`isMinifyEnabled = false`):** Preserved for template build stability; evaluate enabling R8 + ProGuard verification during pre-production QA.
-4. **External Dependency Advisories:** Automated CVE scanning (e.g., Dependabot / Gradle dependency check) should be enabled on the GitHub repository before public launch.
+3. **Android R8 Code Shrinking (`isMinifyEnabled = true`):** R8 minification, resource shrinking, and release debug/info log stripping are configured in `app/build.gradle.kts` and `app/proguard-rules.pro`; verify signed release builds on physical Android hardware.
+4. **External Dependency Advisories:** Dependabot configuration added in `.github/dependabot.yml`; review alerts regularly in GitHub Security.
 5. **Client-Side Only Rules Testing for Storage:** `storage.rules` is written and audited statically, but Storage Emulator unit tests were not executed in this container.
 
 ---

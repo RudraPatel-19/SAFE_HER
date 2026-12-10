@@ -19,6 +19,21 @@ android {
     versionCode = providers.gradleProperty("safeher.versionCode").orNull?.toIntOrNull() ?: 1
     versionName = providers.gradleProperty("safeher.versionName").orNull?.ifBlank { null } ?: "1.0.0"
 
+    val dotEnvFile = rootProject.file(".env")
+    val dotEnvCartoKey = if (dotEnvFile.exists()) {
+      dotEnvFile.readLines()
+        .firstOrNull { it.trim().startsWith("CARTO_API_KEY=") }
+        ?.substringAfter("=")
+        ?.trim()
+        ?.trim('"')
+    } else null
+    val resolvedCartoKey = (dotEnvCartoKey?.takeIf { it.isNotEmpty() }
+      ?: providers.environmentVariable("CARTO_API_KEY").orNull?.trim()?.trim('"')
+      ?: "")
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "CARTO_API_KEY", "\"$resolvedCartoKey\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -43,7 +58,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -87,6 +103,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("CARTO_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

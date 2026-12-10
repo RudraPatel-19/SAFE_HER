@@ -3,7 +3,7 @@
 ## 1. Pre-Beta Blocker (Complete First!)
 
 Before inviting any beta tester to sign up or log in:
-1. Open [Firebase Console](https://console.firebase.google.com/) → project `gen-lang-client-0178664543`.
+1. Open [Firebase Console](https://console.firebase.google.com/) → your SafeHer project (`<FIREBASE_PROJECT_ID>`).
 2. Go to **Authentication → Sign-in method**.
 3. Click **Email/Password** → toggle **Enable** → click **Save**.
 4. Deploy current security rules: `firebase deploy --only firestore:rules,firestore:indexes`.

@@ -40,8 +40,10 @@ jobs:
         run: |
           plutil -lint ios/SafeHer/Resources/Info.plist
           plutil -lint ios/SafeHer/Resources/SafeHer.entitlements
+          plutil -lint ios/SafeHer/Resources/SafeHerRelease.entitlements
           plutil -lint ios/SafeHer/Resources/PrivacyInfo.xcprivacy
           grep -q "com.apple.developer.applesignin" ios/SafeHer/Resources/SafeHer.entitlements
+          grep -q "com.apple.developer.applesignin" ios/SafeHer/Resources/SafeHerRelease.entitlements
           if grep -rnI 'signInAnonymously' ios/SafeHer; then
             echo "::error::Prohibited signInAnonymously call detected in iOS sources."
             exit 1

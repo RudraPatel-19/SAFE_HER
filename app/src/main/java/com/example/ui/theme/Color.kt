@@ -7,23 +7,26 @@ import com.safeher.shared.design.SafeHerDesignTokens
 // Official SafeHer Purple-Lavender-White Design System Palette
 // Bound 1:1 to shared SafeHerDesignTokens (Single Source of Truth for Android & iOS)
 //
-// Primary Purple: #8B45D8 | Light Purple: #A855E8 | Deep Purple: #673AB7 | Accent: #9654D8
-// Lavender Canvas: #F7F2FF | Light Lavender: #F0E6FF | Soft: #F5EEFF | Card: #F3EAFF
-// Pure White: #FFFFFF | Primary Text: #241B4B | Secondary: #777783 | Muted: #A09BAA
-// Borders: #E5E1EA (Primary) | #DCC9F4 (Light Lavender) | #8B45D8 (Active)
+// Purple Scale:    #A855E8 (300) | #9654D8 (400) | #8B45D8 (500) | #7C3AED (600) | #673AB7 (700) | #4C1D95 (800)
+// Lavender Scale:  #F7F2FF (50)  | #F5EEFF (100) | #F3EAFF (150) | #F0E6FF (200) | #E9DCFC (300) | #DCC9F4 (400) | #C4A6ED (500)
+// Pure White:      #FFFFFF | Primary Text: #241B4B | Secondary: #777783 | Muted: #A09BAA
+// Borders:         #E5E1EA (Primary) | #DCC9F4 (Light Lavender) | #C4A6ED (Strong Lavender) | #8B45D8 (Active)
 // =============================================================================
 
-// A. Official Primary Purple Colors
+// A. Official Primary & Extended Purple Colors
 val PrimaryPurple = Color(SafeHerDesignTokens.Colors.PRIMARY_PURPLE_HEX)             // #8B45D8
 val LightPurple = Color(SafeHerDesignTokens.Colors.LIGHT_PURPLE_HEX)                 // #A855E8
 val DeepPurple = Color(SafeHerDesignTokens.Colors.DEEP_PURPLE_HEX)                   // #673AB7
 val PurpleAccent = Color(SafeHerDesignTokens.Colors.PURPLE_ACCENT_HEX)               // #9654D8
+val VividPurple = Color(SafeHerDesignTokens.Colors.VIVID_PURPLE_HEX)                 // #7C3AED
+val RoyalPurpleDark = Color(SafeHerDesignTokens.Colors.ROYAL_PURPLE_DARK_HEX)        // #4C1D95
 
-// B. Official Lavender Background Colors
+// B. Official Lavender Background & Surface Colors
 val MainLavender = Color(SafeHerDesignTokens.Colors.MAIN_LAVENDER_HEX)               // #F7F2FF
 val LightLavenderBg = Color(SafeHerDesignTokens.Colors.LIGHT_LAVENDER_HEX)           // #F0E6FF
 val SoftLavender = Color(SafeHerDesignTokens.Colors.SOFT_LAVENDER_HEX)               // #F5EEFF
 val LavenderCardBg = Color(SafeHerDesignTokens.Colors.LAVENDER_CARD_HEX)             // #F3EAFF
+val LavenderHoverBg = Color(SafeHerDesignTokens.Colors.LAVENDER_MIST_HEX)            // #E9DCFC
 
 // C. Official White Surface
 val PureWhite = Color(SafeHerDesignTokens.Colors.PURE_WHITE_HEX)                     // #FFFFFF
@@ -36,16 +39,32 @@ val MutedLavenderText = Color(SafeHerDesignTokens.Colors.MUTED_TEXT_HEX)        
 // E. Official Border & Divider Colors
 val PrimaryBorder = Color(SafeHerDesignTokens.Colors.PRIMARY_BORDER_HEX)             // #E5E1EA
 val LightLavenderBorder = Color(SafeHerDesignTokens.Colors.LIGHT_LAVENDER_BORDER_HEX)// #DCC9F4
+val LavenderBorderStrong = Color(SafeHerDesignTokens.Colors.LAVENDER_BORDER_STRONG_HEX)// #C4A6ED
 val ActivePurpleBorder = Color(SafeHerDesignTokens.Colors.ACTIVE_PURPLE_BORDER_HEX)  // #8B45D8
 
-// Official SafeHer Gradients
-val SafeHerPrimaryGradient = listOf(LightPurple, PrimaryPurple)                      // #A855E8 -> #8B45D8
-val SafeHerDeepGradient = listOf(PurpleAccent, DeepPurple)                           // #9654D8 -> #673AB7
+// Official SafeHer Gradients (bound 1:1 to SafeHerDesignTokens.Gradients)
+val SafeHerPrimaryGradient = listOf(
+    Color(SafeHerDesignTokens.Gradients.PRIMARY_START_HEX),
+    Color(SafeHerDesignTokens.Gradients.PRIMARY_END_HEX)
+)                                                                                    // #A855E8 -> #8B45D8
+val SafeHerDeepGradient = listOf(
+    Color(SafeHerDesignTokens.Gradients.DEEP_START_HEX),
+    Color(SafeHerDesignTokens.Gradients.DEEP_END_HEX)
+)                                                                                    // #9654D8 -> #673AB7
+val SafeHerLavenderAmbientGradient = listOf(
+    Color(SafeHerDesignTokens.Gradients.LAVENDER_AMBIENT_START_HEX),
+    Color(SafeHerDesignTokens.Gradients.LAVENDER_AMBIENT_END_HEX)
+)                                                                                    // #F7F2FF -> #F0E6FF
+val SafeHerSoftCardGradient = listOf(
+    Color(SafeHerDesignTokens.Gradients.SOFT_CARD_START_HEX),
+    Color(SafeHerDesignTokens.Gradients.SOFT_CARD_END_HEX)
+)                                                                                    // #FFFFFF -> #F3EAFF
 
 // Core Brand Aliases (mapped strictly to the Official SafeHer Palette)
 val BrandPrimary = PrimaryPurple                                                     // #8B45D8
 val BrandPrimaryLight = LightPurple                                                  // #A855E8
 val BrandPrimaryDark = DeepPurple                                                    // #673AB7
+val BrandPrimaryPressed = RoyalPurpleDark                                            // #4C1D95
 val BrandPrimarySoft = LavenderCardBg                                                // #F3EAFF
 val BrandPrimaryBorder = LightLavenderBorder                                         // #DCC9F4
 
@@ -93,7 +112,7 @@ val InputBorderLavender = PrimaryBorder
 val RoyalViolet = PrimaryPurple
 val RoyalVioletLight = LightPurple
 val RoyalVioletDark = DeepPurple
-val RoyalVioletDeep = DeepPurple
+val RoyalVioletDeep = RoyalPurpleDark
 val VioletGlow = LightLavenderBg
 
 val MidnightIndigo = PrimaryNavyText

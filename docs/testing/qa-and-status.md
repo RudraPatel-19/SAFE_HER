@@ -8,7 +8,7 @@
 |---|---|---|
 | **`:shared` KMP JVM Unit Tests** | **Pass** | Verified via `./gradlew :shared:jvmTest` (shared schema rules, auth/PIN/guardian/community validation, offline map tile math, emergency rules). |
 | **`:app` Pure-JVM Unit Tests** | **Pass (66 / 66)** | 8 suites (`AuthRepositoryTest`, `DuressPinAndBleRelayTest`, `EmailPasswordAuthTest`, `ExampleUnitTest`, `OfflineMapAndSyncTest`, `PerformanceAndResilienceTest`, `SafeHerQaSuiteTest`, `SecurityHardeningTest`). |
-| **Firestore Security Rules Emulator** | **Pass (10 / 10)** | `scripts/firestore.test.js` executed against local Firestore Emulator (`127.0.0.1:8085`) + deployed live. |
+| **Firestore Security Rules Emulator** | **Pass (10 / 10)** | `scripts/testing/firestore.test.js` executed against local Firestore Emulator (`127.0.0.1:8085`) + deployed live. |
 | **Android Debug APK (`:app:assembleDebug`)** | **Pass** | `com.aistudio.safeher.vxqrmk`, `minSdk 24`, `targetSdk 36`, v2 signed (`apksigner verify` valid), 0 Kotlin warnings in main sources. |
 | **Robolectric UI Test (`ExampleRobolectricTest`)** | **Blocked (Container Network)** | Requires Maven Central download of Robolectric SDK 36 `android-all-*.jar` on a networked machine/CI runner. |
 | **Android Signed Release APK/AAB** | **Blocked (No Keystore)** | Requires external `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`. |

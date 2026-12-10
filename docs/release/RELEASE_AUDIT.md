@@ -21,13 +21,13 @@ Status legend:
 | Release Kotlin & LintVital | `:app:compileReleaseKotlin` & `:app:lintVitalRelease` succeeded | **PASS** | — |
 | Release AAB Packaging | `:app:packageReleaseBundle` succeeded | **PASS** | — |
 | Release Upload Keystore Signing | `:app:signReleaseBundle` failed: `my-upload-key.jks` absent (expected in Git) | **BLOCKED** | Generate permanent upload keystore locally and supply via `KEYSTORE_PATH` or GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS=upload`, `ANDROID_KEY_PASSWORD`). |
-| R8 / Code Shrinking (`isMinifyEnabled`) | Currently `false` in `app/build.gradle.kts`; keep rules added in `app/proguard-rules.pro` | **NEEDS FIX** | After physical release testing, evaluate enabling `isMinifyEnabled = true` and `isShrinkResources = true` (outside AI Studio template constraints) to reduce APK/AAB size and obfuscate code. |
+| R8 / Code Shrinking (`isMinifyEnabled`) | Enabled (`isMinifyEnabled = true`, `isShrinkResources = true`) in `app/build.gradle.kts` with keep & log-stripping rules in `app/proguard-rules.pro` | **PASS** | Test signed release build end-to-end on physical Android hardware. |
 | Debuggable / Cleartext / Backup Flags | `usesCleartextTraffic="false"`, `allowBackup="false"`, `network_security_config.xml` | **PASS** | — |
 | Launch Theme / Cold Start | `values/themes.xml` & `values-v31/themes.xml` set `#F8F7FC` background + shield splash icon | **PASS** | Verify visually on physical Android 12–16 devices. |
 | Play Policy — Storage Permissions | Zero `READ_EXTERNAL_STORAGE` / `READ_MEDIA_*`; uses Photo Picker | **PASS** | — |
 | Play Policy — Foreground Service | `FOREGROUND_SERVICE_LOCATION` & `FOREGROUND_SERVICE_CONNECTED_DEVICE` declared for `EmergencyBackgroundService` | **NEEDS FIX (Declaration)** | Must submit Google Play Foreground Service declaration + demo video in Play Console before production review. |
 | Play Policy — Sensitive Permissions | `ACCESS_FINE_LOCATION`, `CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_*`, `NEARBY_WIFI_DEVICES`, `POST_NOTIFICATIONS` | **PASS (In-App)** | Must document exact user-triggered justification in Play Console Data Safety & Permissions forms. |
-| App Check (Release) | `RecaptchaAppCheckProviderFactory` in `AppCheckHelper.kt` (`R.string.recaptcha_site_key`) | **NEEDS FIX / VERIFY** | Verify `recaptcha_site_key` is populated with a valid reCAPTCHA Enterprise / Play Integrity key and registered in Firebase App Check before enforcing App Check. |
+| App Check (Release) | Release App Check provider configured via resource (`R.string.recaptcha_site_key`) | **NEEDS FIX / VERIFY** | Verify `recaptcha_site_key` is populated with a valid reCAPTCHA Enterprise / Play Integrity key and registered in Firebase App Check before enforcing App Check. |
 
 ---
 
@@ -52,7 +52,7 @@ Status legend:
 
 | Check | Evidence | Status | Action Required |
 |---|---|---|---|
-| Firebase Project & Named DB | `gen-lang-client-0178664543` / `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99` | **PASS** | — |
+| Firebase Project & Named DB | `<FIREBASE_PROJECT_ID>` / `<FIRESTORE_DATABASE_ID>` | **PASS** | — |
 | Email/Password Sign-In Provider | Fails with `PROVIDER_DISABLED` until manually enabled | **BLOCKED** | Enable manually in Firebase Console → Authentication → Sign-in method → Email/Password → Save. |
 | Firestore Security Rules | `firestore.rules` — 11/11 emulator tests passed | **PASS** | Deploy latest rules with `firebase deploy --only firestore:rules,firestore:indexes` before beta. |
 | Account Deletion Compliance | Android & iOS both implement in-app account & cloud data deletion | **PASS (Code)** | Verify end-to-end on real devices (Play & Apple Store mandatory requirement). |

@@ -268,6 +268,16 @@ class SecurityPrefsStore(private val context: Context) {
         }
     }
 
+    suspend fun unmarkReportConfirmed(reportId: String) {
+        if (reportId.isBlank()) return
+        context.securityDataStore.edit { prefs ->
+            val current = prefs[Keys.CONFIRMED_REPORTS]?.toMutableSet() ?: return@edit
+            if (current.remove(reportId)) {
+                prefs[Keys.CONFIRMED_REPORTS] = current
+            }
+        }
+    }
+
     suspend fun setOfflineMapCached(cached: Boolean) {
         context.securityDataStore.edit { it[Keys.OFFLINE_MAP_CACHED] = cached }
     }

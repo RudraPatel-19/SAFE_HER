@@ -125,6 +125,45 @@ final class MapRoutingService {
         )
     }
 
+    func calculateRoutes(
+        from originCoordinate: CLLocationCoordinate2D,
+        toCoordinate: CLLocationCoordinate2D,
+        title: String,
+        transportType: MKDirectionsTransportType = .walking
+    ) async throws -> (destinationTitle: String, destinationCoordinate: CLLocationCoordinate2D, routes: [RouteOption]) {
+        let targetItem = MKMapItem(placemark: MKPlacemark(coordinate: toCoordinate))
+        targetItem.name = title
+
+        let primaryResult = try? await requestDirections(
+            from: originCoordinate,
+            to: targetItem,
+            transportType: transportType,
+            modeLabel: transportType == .walking ? "Walking" : "Driving"
+        )
+
+        let resolvedRoutes: [RouteOption]
+        if let primaryResult, !primaryResult.isEmpty {
+            resolvedRoutes = primaryResult
+        } else if transportType == .walking {
+            let fallback = try await requestDirections(
+                from: originCoordinate,
+                to: targetItem,
+                transportType: .automobile,
+                modeLabel: "Driving (fallback)"
+            )
+            guard !fallback.isEmpty else { throw MapRoutingError.noRouteAvailable }
+            resolvedRoutes = fallback
+        } else {
+            throw MapRoutingError.noRouteAvailable
+        }
+
+        return (
+            destinationTitle: title,
+            destinationCoordinate: toCoordinate,
+            routes: resolvedRoutes
+        )
+    }
+
     private func requestDirections(
         from originCoordinate: CLLocationCoordinate2D,
         to targetItem: MKMapItem,

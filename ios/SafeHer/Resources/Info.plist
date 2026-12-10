@@ -52,7 +52,9 @@
 		<string>location</string>
 		<string>remote-notification</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>SafeHerFirestoreDatabaseID</key>
-	<string>ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99</string>
+	<string>ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c</string>
 </dict>
 </plist>

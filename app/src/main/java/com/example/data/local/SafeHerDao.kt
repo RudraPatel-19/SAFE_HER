@@ -34,6 +34,16 @@ interface SafeHerDao {
     @Query("DELETE FROM offline_sos_packets WHERE packetId = :packetId")
     suspend fun deleteSosPacket(packetId: String)
 
+    @Query("DELETE FROM offline_sos_packets WHERE packetId IN (:packetIds)")
+    suspend fun deleteSosPackets(packetIds: List<String>)
+
+    @Transaction
+    suspend fun deleteSosPacketsBatch(packetIds: List<String>) {
+        packetIds.distinct().chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+            if (chunk.isNotEmpty()) deleteSosPackets(chunk)
+        }
+    }
+
     @Query("DELETE FROM offline_sos_packets WHERE triggerType = :triggerType")
     suspend fun deleteSosPacketsByTriggerType(triggerType: String)
 

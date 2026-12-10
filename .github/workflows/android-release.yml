@@ -23,7 +23,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-production-release
@@ -34,6 +34,8 @@ jobs:
     name: Build, Sign, Verify & Publish SafeHer Release
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository with full tag history
@@ -160,8 +162,12 @@ jobs:
             echo "::error::Security check failed: prohibited auth pattern or hardcoded client ID found."
             exit 1
           fi
-          test -s firestore.rules || { echo "::error::Missing firestore.rules"; exit 1; }
-          test -s storage.rules || { echo "::error::Missing storage.rules"; exit 1; }
+          if git ls-files | grep -E '(\.jks|\.keystore|\.p12|\.p8|\.mobileprovision|service-account.*\.json|firebase-adminsdk.*\.json|google-services\.json|GoogleService-Info\.plist|^\.env)$'; then
+            echo "::error::Security check failed: sensitive credential or signing file tracked in Git."
+            exit 1
+          fi
+          test -s firestore.rules -o -s ../firebase/firestore/firestore.rules || { echo "::error::Missing firestore.rules"; exit 1; }
+          test -s firebase/storage/storage.rules -o -s ../firebase/storage/storage.rules || { echo "::error::Missing storage.rules"; exit 1; }
 
       - name: Run full shared KMP & Android unit test suites before release build
         working-directory: ${{ steps.paths.outputs.root }}

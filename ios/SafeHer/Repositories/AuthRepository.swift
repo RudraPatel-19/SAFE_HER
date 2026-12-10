@@ -46,11 +46,11 @@ enum AuthRepositoryError: LocalizedError, Equatable {
         case .validation(let message):
             return message
         case .invalidCredentials:
-            return "Invalid email or password."
+            return "Incorrect email or password"
         case .emailAlreadyInUse:
-            return "This email is already registered. Try signing in or resetting your password."
+            return "Unable to complete sign-up with the provided details."
         case .accountExistsWithDifferentCredential:
-            return "An account already exists with a different sign-in method. Sign in with your original method first, then link Apple from Profile."
+            return "Unable to complete sign-in with this provider. Try your original sign-in method."
         case .appleCancelled:
             return "Sign in with Apple was cancelled."
         case .appleAuthorizationRevoked:
@@ -75,6 +75,7 @@ final class AuthRepository: ObservableObject {
     @Published private(set) var hasResolvedInitialState: Bool = false
 
     private let firebaseConfig: SafeHerFirebaseConfig
+    private let bruteForceProtector = AuthBruteForceProtector()
     private var authStateHandle: AuthStateDidChangeListenerHandle?
 
     init(firebaseConfig: SafeHerFirebaseConfig = .shared) {
@@ -194,7 +195,11 @@ final class AuthRepository: ObservableObject {
         }
 
         let cleanName = InputValidator.sanitizePlainText(fullName, maxLength: 80)
-        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if case .blocked = bruteForceProtector.checkAllowed(accountKey: cleanEmail) {
+            throw AuthRepositoryError.operationFailed("Unable to complete sign-up with the provided details.")
+        }
 
         do {
             let result = try await Auth.auth().createUser(withEmail: cleanEmail, password: password)
@@ -204,6 +209,7 @@ final class AuthRepository: ObservableObject {
             try? await result.user.sendEmailVerification()
             try? await result.user.reload()
 
+            bruteForceProtector.recordSuccess(accountKey: cleanEmail)
             let session = Self.mapUser(
                 Auth.auth().currentUser ?? result.user,
                 fallbackName: cleanName,
@@ -213,7 +219,11 @@ final class AuthRepository: ObservableObject {
             currentSession = session
             return session
         } catch {
-            throw Self.mapSignUpError(error)
+            let mapped = Self.mapSignUpError(error)
+            if case .emailAlreadyInUse = mapped {
+                _ = bruteForceProtector.recordFailure(accountKey: cleanEmail)
+            }
+            throw mapped
         }
     }
 
@@ -226,10 +236,15 @@ final class AuthRepository: ObservableObject {
             throw AuthRepositoryError.validation("Password is required.")
         }
 
-        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if case .blocked = bruteForceProtector.checkAllowed(accountKey: cleanEmail) {
+            throw AuthRepositoryError.invalidCredentials
+        }
+
         do {
             let result = try await Auth.auth().signIn(withEmail: cleanEmail, password: password)
             try? await result.user.reload()
+            bruteForceProtector.recordSuccess(accountKey: cleanEmail)
             let session = Self.mapUser(
                 Auth.auth().currentUser ?? result.user,
                 fallbackEmail: cleanEmail,
@@ -238,7 +253,11 @@ final class AuthRepository: ObservableObject {
             currentSession = session
             return session
         } catch {
-            throw Self.mapSignInError(error)
+            let mapped = Self.mapSignInError(error)
+            if mapped == .invalidCredentials {
+                _ = bruteForceProtector.recordFailure(accountKey: cleanEmail)
+            }
+            throw mapped
         }
     }
 
@@ -279,7 +298,11 @@ final class AuthRepository: ObservableObject {
         if let err = InputValidator.validateEmail(email) {
             throw AuthRepositoryError.validation(err)
         }
-        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if case .blocked = bruteForceProtector.checkAllowed(accountKey: "reset:\(cleanEmail)") {
+            return
+        }
+        _ = bruteForceProtector.recordFailure(accountKey: "reset:\(cleanEmail)")
         do {
             try await Auth.auth().sendPasswordReset(withEmail: cleanEmail)
         } catch {
@@ -435,12 +458,8 @@ final class AuthRepository: ObservableObject {
         switch code {
         case .operationNotAllowed:
             return .providerDisabled
-        case .emailAlreadyInUse:
+        case .emailAlreadyInUse, .invalidEmail:
             return .emailAlreadyInUse
-        case .weakPassword:
-            return .weakPassword
-        case .invalidEmail:
-            return .validation("Please enter a valid email address.")
         case .networkError:
             return .networkUnavailable
         case .tooManyRequests:

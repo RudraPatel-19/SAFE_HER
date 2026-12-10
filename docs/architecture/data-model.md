@@ -2,7 +2,7 @@
 
 SafeHer shares a single Cloud Firestore database across Android and iOS clients, enforced by zero-trust rules in `firestore.rules`.
 
-- **Named Cloud Firestore Database ID:** `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`
+- **Named Cloud Firestore Database ID:** `<FIRESTORE_DATABASE_ID>` (configured via `firebase_applet_config.xml` / `Info.plist`)
 - **Access Model:** Owner-private collections require an authenticated Firebase Auth user (`request.auth != null`) matching `request.auth.uid`. Newly registered Email/Password users can create and access their own `users/{uid}` profile immediately; optional email verification is exposed in Profile.
 - **Zero Cloud PIN Storage:** Normal and Duress 4-digit PINs are **never** uploaded to Firestore (`firestore.rules` explicitly rejects PIN fields). They exist only locally as salted PBKDF2-HMAC-SHA256 hashes (120,000 iterations) in Android Keystore AES-GCM or iOS Keychain.
 

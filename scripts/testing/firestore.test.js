@@ -21,7 +21,11 @@ const pastTime = (offsetMs = 5000) => new Date(Date.now() - offsetMs);
 const futureTime = () => new Date(Date.now() + 120000);
 
 before(async () => {
-  const rulesPath = path.resolve(__dirname, "../firestore.rules");
+  const candidatePaths = [
+    path.resolve(__dirname, "../../firestore.rules"),
+    path.resolve(__dirname, "../../firebase/firestore/firestore.rules")
+  ];
+  const rulesPath = candidatePaths.find((p) => fs.existsSync(p)) || candidatePaths[0];
   const rules = fs.readFileSync(rulesPath, "utf8");
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,

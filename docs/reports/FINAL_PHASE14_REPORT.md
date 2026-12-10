@@ -2,7 +2,7 @@
 
 **Project:** SafeHer — Women's Personal Safety Platform (Android + iOS + Shared KMP + Firebase)  
 **Tagline:** *Your Safety. Your Journey. Always Protected.*  
-**Shared Firestore Database ID:** `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`  
+**Shared Firestore Database ID:** `<FIRESTORE_DATABASE_ID>`  
 **Audit Environment:** Linux x86_64 container (JDK 21, Gradle 9.3.1, Android SDK 36; no macOS/Xcode or physical hardware attached)
 
 ---

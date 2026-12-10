@@ -6,7 +6,7 @@ import * as logger from "firebase-functions/logger";
 
 export const SAFEHER_DATABASE_ID =
   process.env.SAFEHER_FIRESTORE_DATABASE_ID ||
-  "ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99";
+  "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c";
 
 if (getApps().length === 0) {
   initializeApp();
@@ -213,6 +213,7 @@ export async function dispatchPushToUser(
       notification: {
         channelId: isSos ? "safeher_emergency_alerts" : "safeher_safety_alerts",
         priority: isSos ? "max" : "high",
+        visibility: "private",
         defaultSound: true,
       },
     },
@@ -284,9 +285,9 @@ export async function dispatchPushToUser(
     };
   } catch (err) {
     logger.error("FCM multicast dispatch error", {
-      recipientUid: input.recipientUid,
       category: input.category,
-      error: err instanceof Error ? err.message : String(err),
+      notificationId: notifId,
+      error: err instanceof Error ? err.name : "DispatchError",
     });
     await notifRef.update({
       status: "FAILED",

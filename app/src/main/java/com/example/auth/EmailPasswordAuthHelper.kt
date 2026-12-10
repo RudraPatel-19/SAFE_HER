@@ -2,6 +2,7 @@ package com.example.auth
 
 import android.util.Log
 import com.example.core.AuthBruteForceProtector
+import com.example.core.SafeHerSecurityLogger
 import com.example.core.SecurityInputValidator
 import com.example.core.ThrottleDecision
 import com.example.core.ValidationResult
@@ -39,12 +40,28 @@ fun initializeEmailPasswordAuth(): FirebaseAuth? {
 }
 
 /**
+ * Optional alert dispatch hook invoked when an account hits repeated brute-force failures
+ * (for triggering security notification / audit telemetry without leaking lockout state to attacker).
+ */
+@Volatile
+internal var onEmailAuthLockoutAlert: ((maskedEmail: String, lockedUntilMs: Long) -> Unit)? = null
+
+/**
  * Shared two-layer brute-force protector for email/password authentication.
  * Returns uniform generic error messages so attackers cannot distinguish invalid
  * accounts, wrong passwords, rate limits, or temporary lockouts.
  */
 internal val emailAuthBruteForceProtector = AuthBruteForceProtector(
-    publicFailureMessage = ValidationResult.GENERIC_AUTH_ERROR
+    publicFailureMessage = ValidationResult.GENERIC_AUTH_ERROR,
+    onAccountLocked = { normalizedAccount, lockedUntilMs ->
+        val masked = SafeHerSecurityLogger.maskEmail(normalizedAccount).ifBlank { "account" }
+        SafeHerSecurityLogger.logEvent(
+            category = "AUTH_LOCKOUT",
+            message = "Temporary 15-minute sign-in lockout triggered for $masked after repeated failures.",
+            severity = "WARN"
+        )
+        onEmailAuthLockoutAlert?.invoke(masked, lockedUntilMs)
+    }
 )
 
 sealed interface EmailLoginValidation {
@@ -287,7 +304,8 @@ internal fun classifyFirebaseAuthError(
     ) {
         return ClassifiedAuthError(
             kind = ClassifiedAuthErrorKind.EMAIL_ALREADY_IN_USE,
-            userMessage = "This email is already registered. Please sign in or use Forgot Password.",
+            // Anti-enumeration: never confirm whether an email address is already registered.
+            userMessage = ValidationResult.GENERIC_SIGNUP_ERROR,
             isProviderUnavailable = false,
             shouldCountBruteForceFailure = false
         )
@@ -296,7 +314,7 @@ internal fun classifyFirebaseAuthError(
     if (isRegistration && normalizedCode == "ERROR_INVALID_EMAIL") {
         return ClassifiedAuthError(
             kind = ClassifiedAuthErrorKind.INVALID_EMAIL,
-            userMessage = "Please enter a valid email address.",
+            userMessage = ValidationResult.GENERIC_SIGNUP_ERROR,
             isProviderUnavailable = false,
             shouldCountBruteForceFailure = false
         )

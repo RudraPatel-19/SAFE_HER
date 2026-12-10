@@ -1,6 +1,6 @@
 # SafeHer Unified Authentication Architecture
 
-SafeHer uses a **single Firebase project** and a **single Cloud Firestore named database** (`ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`) across Android and iOS. Users authenticate with native platform identity providers (Google Sign-In on Android, Sign in with Apple on iOS) or Email/Password, and all providers synchronize to the same `users/{uid}` Firestore profile schema without storing passwords or identity tokens in Firestore.
+SafeHer uses a **single Firebase project** and a **single Cloud Firestore named database** (`<FIRESTORE_DATABASE_ID>`) across Android and iOS. Users authenticate with native platform identity providers (Google Sign-In on Android, Sign in with Apple on iOS) or Email/Password, and all providers synchronize to the same `users/{uid}` Firestore profile schema without storing passwords or identity tokens in Firestore.
 
 ---
 

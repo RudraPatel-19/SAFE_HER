@@ -145,6 +145,14 @@ export const onEmergencyAcknowledgmentCreated = onDocumentWritten(
     const ownerUid = typeof incidentData.userId === "string" ? incidentData.userId : "";
     if (!ownerUid || ownerUid === responderUid) return;
 
+    const authorizedRecipients = Array.isArray(incidentData.authorizedRecipientUids)
+      ? incidentData.authorizedRecipientUids.filter((u: unknown): u is string => typeof u === "string")
+      : [];
+    if (!authorizedRecipients.includes(responderUid)) {
+      logger.warn("Blocked unauthorized acknowledgment trigger", { incidentId });
+      return;
+    }
+
     await incidentRef.update({
       lifecycleStatus: responseStatus,
       updatedAt: FieldValue.serverTimestamp(),

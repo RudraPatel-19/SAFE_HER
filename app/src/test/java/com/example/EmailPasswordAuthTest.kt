@@ -134,7 +134,9 @@ class EmailPasswordAuthTest {
             isRegistration = true
         )
         assertEquals(ClassifiedAuthErrorKind.EMAIL_ALREADY_IN_USE, collision.kind)
-        assertTrue(collision.userMessage.contains("already registered", ignoreCase = true))
+        assertEquals(ValidationResult.GENERIC_SIGNUP_ERROR, collision.userMessage)
+        assertFalse(collision.userMessage.contains("already registered", ignoreCase = true))
+        assertFalse(collision.userMessage.contains("already in use", ignoreCase = true))
         assertFalse(collision.shouldCountBruteForceFailure)
     }
 

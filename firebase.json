@@ -1,17 +1,17 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99",
+      "database": "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c",
       "rules": "firestore.rules",
-      "indexes": "firebase/firestore.indexes.json"
+      "indexes": "firebase/firestore/firestore.indexes.json"
     }
   ],
   "storage": {
-    "rules": "storage.rules"
+    "rules": "firebase/storage/storage.rules"
   },
   "functions": [
     {
-      "source": "functions",
+      "source": "firebase/functions",
       "codebase": "default"
     }
   ],
