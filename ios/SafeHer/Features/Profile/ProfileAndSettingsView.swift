@@ -1,10 +1,12 @@
 import SwiftUI
 
 struct ProfileAndSettingsView: View {
+    @ObservedObject var environment: AppEnvironment
     @ObservedObject var profileViewModel: ProfileAndGuardiansViewModel
     @ObservedObject var authViewModel: AuthViewModel
     @ObservedObject var locationService: LocationService
     @ObservedObject var notificationService: NotificationService
+    var onSelectTab: (MainTab) -> Void = { _ in }
 
     @State private var fullName: String = ""
     @State private var phone: String = ""
@@ -32,9 +34,16 @@ struct ProfileAndSettingsView: View {
                     }
 
                     profileSection
+                    quickNavigationSection
                     guardiansSection
                     dualPinSection
+                    OfflineSyncDiagnosticSettingsSection(
+                        networkMonitor: environment.networkMonitor,
+                        offlineSyncCoordinator: environment.offlineSyncCoordinator,
+                        session: authViewModel.session
+                    )
                     permissionsAndAccountSection
+                    supportAndLegalSection
                 }
                 .padding(16)
             }
@@ -112,6 +121,141 @@ struct ProfileAndSettingsView: View {
                 }
             }
         }
+    }
+
+    private var quickNavigationSection: some View {
+        SafeHerCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Safety Hub & Management")
+                    .font(.headline)
+                    .foregroundStyle(SafeHerTheme.primaryText)
+
+                NavigationLink {
+                    EmergencyContactsView(viewModel: profileViewModel)
+                } label: {
+                    settingsNavRow(
+                        icon: "person.2.shield.fill",
+                        title: "Emergency Contacts",
+                        subtitle: "\(profileViewModel.guardians.count) saved contacts"
+                    )
+                }
+                Divider()
+                NavigationLink {
+                    LiveTrackingView(
+                        locationService: locationService,
+                        profileViewModel: profileViewModel,
+                        authRepository: environment.authRepository,
+                        firestoreRepository: environment.firestoreRepository,
+                        onOpenSafeRoutes: { onSelectTab(.routes) }
+                    )
+                } label: {
+                    settingsNavRow(
+                        icon: "location.north.line.fill",
+                        title: "Live Location & Journey History",
+                        subtitle: locationService.permissionSummary
+                    )
+                }
+                Divider()
+                NavigationLink {
+                    NotificationsView(
+                        authRepository: environment.authRepository,
+                        firestoreRepository: environment.firestoreRepository,
+                        notificationService: notificationService
+                    )
+                } label: {
+                    settingsNavRow(
+                        icon: "bell.badge.fill",
+                        title: "Notifications & Alert History",
+                        subtitle: notificationService.isAuthorized ? "Push & local alerts active" : "Tap to enable push alerts"
+                    )
+                }
+            }
+        }
+    }
+
+    private var supportAndLegalSection: some View {
+        SafeHerCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Support & Legal")
+                    .font(.headline)
+                    .foregroundStyle(SafeHerTheme.primaryText)
+
+                NavigationLink {
+                    HelpAndSupportView()
+                } label: {
+                    settingsNavRow(
+                        icon: "lifepreserver.fill",
+                        title: "Help & Support",
+                        subtitle: "Emergency helplines & safety guide"
+                    )
+                }
+                Divider()
+                NavigationLink {
+                    FeedbackAndSupportFormView(
+                        environment: environment,
+                        userId: authViewModel.session?.uid
+                    )
+                } label: {
+                    settingsNavRow(
+                        icon: "bubble.left.and.exclamationmark.bubble.right.fill",
+                        title: "Send Feedback & Report a Bug",
+                        subtitle: "Rate SafeHer, suggest features, or report issues"
+                    )
+                }
+                Divider()
+                NavigationLink {
+                    AboutSafeHerView()
+                } label: {
+                    settingsNavRow(
+                        icon: "info.circle.fill",
+                        title: "About SafeHer",
+                        subtitle: "Security model & platform details"
+                    )
+                }
+                Divider()
+                NavigationLink {
+                    PrivacyPolicyView()
+                } label: {
+                    settingsNavRow(
+                        icon: "hand.raised.fill",
+                        title: "Privacy Policy",
+                        subtitle: "Data handling, Keychain PINs & deletion"
+                    )
+                }
+                Divider()
+                NavigationLink {
+                    TermsAndConditionsView()
+                } label: {
+                    settingsNavRow(
+                        icon: "doc.text.fill",
+                        title: "Terms & Conditions",
+                        subtitle: "Emergency disclaimer & community rules"
+                    )
+                }
+            }
+        }
+    }
+
+    private func settingsNavRow(icon: String, title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.body)
+                .foregroundStyle(SafeHerTheme.darkLavender)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SafeHerTheme.primaryText)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(SafeHerTheme.secondaryText)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(SafeHerTheme.secondaryText)
+        }
+        .padding(.vertical, 4)
     }
 
     private var guardiansSection: some View {
@@ -247,9 +391,19 @@ struct ProfileAndSettingsView: View {
                 if let session = authViewModel.currentSession, !session.isEmailVerified {
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Email Verification Pending (\(session.email))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SafeHerTheme.warningAmber)
+                        NavigationLink {
+                            EmailVerificationView(email: session.email, viewModel: authViewModel)
+                        } label: {
+                            HStack {
+                                Text("Email Verification Pending (\(session.email))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(SafeHerTheme.warningAmber)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(SafeHerTheme.secondaryText)
+                            }
+                        }
                         HStack(spacing: 12) {
                             Button("Resend Verification") {
                                 Task { await authViewModel.resendVerificationEmail() }
@@ -386,3 +540,95 @@ private struct GuardianEditorSheet: View {
         }
     }
 }
+
+private struct OfflineSyncDiagnosticSettingsSection: View {
+    @ObservedObject var networkMonitor: NetworkMonitorService
+    @ObservedObject var offlineSyncCoordinator: OfflineSyncCoordinator
+    let session: AuthSession?
+
+    var body: some View {
+        SafeHerCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offline Sync Diagnostics")
+                            .font(.headline)
+                            .foregroundStyle(SafeHerTheme.primaryText)
+                        Text("Queued emergency events: \(offlineSyncCoordinator.queuedItems.count)")
+                            .font(.caption)
+                            .foregroundStyle(SafeHerTheme.secondaryText)
+                    }
+                    Spacer()
+                    Text(networkMonitor.isSimulatedOffline ? "SIM OFFLINE" : (networkMonitor.isConnected ? "ONLINE" : "OFFLINE"))
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            (networkMonitor.isSimulatedOffline ? SafeHerTheme.emergencyRed : SafeHerTheme.darkLavender).opacity(0.14)
+                        )
+                        .foregroundStyle(networkMonitor.isSimulatedOffline ? SafeHerTheme.emergencyRed : SafeHerTheme.darkLavender)
+                        .clipShape(Capsule())
+                }
+
+                Toggle(
+                    "Simulate Offline Network State",
+                    isOn: Binding(
+                        get: { networkMonitor.isSimulatedOffline },
+                        set: { networkMonitor.setSimulatedOffline($0) }
+                    )
+                )
+                .font(.subheadline)
+                .tint(SafeHerTheme.emergencyRed)
+
+                SafeHerPrimaryButton(
+                    title: "Simulate Offline & Verify Queue Sync",
+                    isLoading: offlineSyncCoordinator.isRunningDiagnostic
+                ) {
+                    Task {
+                        await offlineSyncCoordinator.runOfflineQueueDiagnostic(session: session)
+                    }
+                }
+
+                if let report = offlineSyncCoordinator.diagnosticReport {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(report.passed ? "Diagnostic Passed" : "Diagnostic Warning")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(report.passed ? SafeHerTheme.safeGreen : SafeHerTheme.emergencyRed)
+                            Spacer()
+                            Button("Clear") {
+                                offlineSyncCoordinator.clearDiagnosticReport()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SafeHerTheme.darkLavender)
+                        }
+                        Text(report.summary)
+                            .font(.caption)
+                            .foregroundStyle(SafeHerTheme.primaryText)
+                        Text("Queue depth: Before \(report.queueBefore) -> Offline \(report.queueDuringOffline) -> After \(report.queueAfter)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(SafeHerTheme.secondaryText)
+                        ForEach(report.steps) { step in
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: step.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(step.passed ? SafeHerTheme.safeGreen : SafeHerTheme.emergencyRed)
+                                    .font(.caption)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(step.title)
+                                        .font(.caption.weight(.semibold))
+                                    Text(step.detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(SafeHerTheme.secondaryText)
+                                }
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(SafeHerTheme.softLavender.opacity(0.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+    }
+}
+

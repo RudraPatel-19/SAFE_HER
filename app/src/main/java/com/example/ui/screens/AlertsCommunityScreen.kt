@@ -26,8 +26,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Campaign
@@ -59,9 +61,12 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +75,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.safeher.shared.tracking.SharedOfflineMapMath
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -185,13 +191,27 @@ fun AlertsCommunityScreen(
     onDeleteOwnReport: (String) -> Unit = {},
     onResolveOwnReport: (CommunityReport) -> Unit = {},
     onRegisterVolunteerWithLocation: ((String, Long, String, Boolean, Boolean) -> Unit)? = null,
-    onSubmitReportWithMedia: ((String, String, String, String, Boolean, Double, Double, Boolean, Uri?, Boolean) -> Unit)? = null
+    onSubmitReportWithMedia: ((String, String, String, String, Boolean, Double, Double, Boolean, Uri?, Boolean) -> Unit)? = null,
+    currentLat: Double = 0.0,
+    currentLng: Double = 0.0,
+    hasRealLocation: Boolean = false,
+    pendingSyncCount: Int = 0,
+    onFlagReport: (reportId: String, reason: String, details: String) -> Unit = { _, _, _ -> },
+    onBack: (() -> Unit)? = null,
+    onOpenNotificationSettings: (() -> Unit)? = null,
+    languageCode: String = if (isHindi) "hi" else "en"
 ) {
+    val isGujarati = languageCode == "gu"
     // 0 = Alerts, 1 = Mesh & Helpers, 2 = Reporting Hub (New Report / My Reports)
     var activeSection by remember(initialSection) { mutableIntStateOf(initialSection) }
     var reportSubTab by remember { mutableIntStateOf(0) } // 0 = New Report, 1 = My Reports
     var selectedMeshPeer by remember { mutableStateOf<MeshPeerDevice?>(null) }
     var selectedVolunteer by remember { mutableStateOf<VolunteerProfile?>(null) }
+    var reportToFlag by remember { mutableStateOf<CommunityReport?>(null) }
+    var filterCategory by remember { mutableStateOf("ALL") }
+    var filterDateWindow by remember { mutableStateOf("ALL") } // ALL, 24H, 7D, 30D
+    var filterDistanceKm by remember { mutableIntStateOf(0) } // 0=All, 1, 5, 15
+    var visibleReportLimit by remember { mutableIntStateOf(10) }
     val timeFmt = remember { SimpleDateFormat("dd/MM/yyyy, hh:mm a", Locale.getDefault()) }
 
     // Reporting Hub state
@@ -265,15 +285,77 @@ fun AlertsCommunityScreen(
                         .widthIn(max = 640.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = when (activeSection) {
-                            2 -> if (isHindi) "रिपोर्टिंग हब" else "Reporting Hub"
-                            1 -> if (isHindi) "ऑफ़लाइन मेश और समुदाय" else "Offline Mesh & Helpers"
-                            else -> if (isHindi) "सुरक्षा अलर्ट केंद्र" else "Safety Alerts & Hub"
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        if (onBack != null) {
+                            Surface(
+                                onClick = onBack,
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.18f),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("alerts_community_back_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.size(44.dp))
+                        }
+                        Text(
+                            text = when (activeSection) {
+                                2 -> when {
+                                    isHindi -> "रिपोर्टिंग हब"
+                                    isGujarati -> "રિપોર્ટિંગ હબ"
+                                    else -> "Reporting Hub"
+                                }
+                                1 -> when {
+                                    isHindi -> "ऑफ़लाइन मेश और समुदाय"
+                                    isGujarati -> "ઓફલાઇન મેશ અને સમુદાય"
+                                    else -> "Offline Mesh & Helpers"
+                                }
+                                else -> when {
+                                    isHindi -> "सुरक्षा अलर्ट केंद्र"
+                                    isGujarati -> "સુરક્ષા એલર્ટ કેન્દ્ર"
+                                    else -> "Safety Alerts & Hub"
+                                }
+                            },
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onOpenNotificationSettings != null) {
+                            Surface(
+                                onClick = onOpenNotificationSettings,
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.18f),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("alerts_notification_settings_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = "Notification Settings",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.size(44.dp))
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Map unsafe areas, relay offline SOS & protect the community",
@@ -1323,20 +1405,105 @@ fun AlertsCommunityScreen(
                         }
                     }
 
-                    // Live Community Reports Feed
+                    // Live Community Reports Feed (with Category, Date, Distance Filters + Pagination)
+                    val nowMs = System.currentTimeMillis()
+                    val filteredReports = communityReports.filter { rep ->
+                        val catOk = filterCategory == "ALL" || rep.category.equals(filterCategory, ignoreCase = true)
+                        val createdMs = (rep.createdAt?.seconds ?: 0L) * 1000L
+                        val dateOk = when (filterDateWindow) {
+                            "24H" -> createdMs == 0L || (nowMs - createdMs) <= 24L * 3_600_000L
+                            "7D" -> createdMs == 0L || (nowMs - createdMs) <= 7L * 24L * 3_600_000L
+                            "30D" -> createdMs == 0L || (nowMs - createdMs) <= 30L * 24L * 3_600_000L
+                            else -> true
+                        }
+                        val distOk = if (filterDistanceKm <= 0 || !hasRealLocation) {
+                            true
+                        } else if (!rep.hasRealCoordinates) {
+                            false
+                        } else {
+                            SharedOfflineMapMath.haversineMeters(
+                                currentLat, currentLng, rep.latitude, rep.longitude
+                            ) <= (filterDistanceKm * 1000.0)
+                        }
+                        catOk && dateOk && distOk
+                    }
+                    val pagedReports = filteredReports.take(visibleReportLimit)
+
                     item {
-                        Text(
-                            text = "Community Safety Feed (${communityReports.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 640.dp)
-                                .padding(horizontal = 16.dp)
-                        )
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Community Safety Feed (${filteredReports.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (pendingSyncCount > 0 || !isOnline) {
+                                    StatusPill(
+                                        text = if (!isOnline) "Offline ($pendingSyncCount queued)" else "$pendingSyncCount syncing",
+                                        containerColor = AmberWarnSoft,
+                                        contentColor = AmberWarn
+                                    )
+                                }
+                            }
+                            if (prefs.lastSuccessfulSyncAtMs > 0L) {
+                                Text(
+                                    text = "Last synced: ${timeFmt.format(Date(prefs.lastSuccessfulSyncAtMs))}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val cats = listOf(
+                                    "ALL" to "All",
+                                    "HARASSMENT" to "Harassment",
+                                    "STALKING" to "Stalking",
+                                    "UNSAFE_LOCATION" to "Unsafe Area",
+                                    "POOR_LIGHTING" to "Poor Lighting",
+                                    "SAFE_HAVEN" to "Safe Haven"
+                                )
+                                items(cats, key = { it.first }) { (code, label) ->
+                                    FilterChip(
+                                        selected = filterCategory == code,
+                                        onClick = { filterCategory = code; visibleReportLimit = 10 },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("filter_cat_$code")
+                                    )
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val dates = listOf("ALL" to "Any Time", "24H" to "24h", "7D" to "7 Days", "30D" to "30 Days")
+                                items(dates, key = { it.first }) { (code, label) ->
+                                    FilterChip(
+                                        selected = filterDateWindow == code,
+                                        onClick = { filterDateWindow = code; visibleReportLimit = 10 },
+                                        label = { Text(label) }
+                                    )
+                                }
+                                if (hasRealLocation) {
+                                    val dists = listOf(0 to "Any Dist", 1 to "1 km", 5 to "5 km", 15 to "15 km")
+                                    items(dists, key = { "dist_${it.first}" }) { (km, label) ->
+                                        FilterChip(
+                                            selected = filterDistanceKm == km,
+                                            onClick = { filterDistanceKm = km; visibleReportLimit = 10 },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    items(communityReports, key = { it.id }) { rep ->
+                    items(pagedReports, key = { it.id }) { rep ->
                         val (bg, fg) = when (rep.severity) {
                             "HIGH" -> SosCrimsonSoft to SosCrimson
                             "MEDIUM" -> AmberWarnSoft to AmberWarn
@@ -1403,6 +1570,20 @@ fun AlertsCommunityScreen(
                                                 Text("Withdraw", style = MaterialTheme.typography.labelSmall, color = SosCrimson)
                                             }
                                         } else {
+                                            TextButton(
+                                                onClick = { reportToFlag = rep },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                modifier = Modifier.testTag("flag_report_${rep.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Flag,
+                                                    contentDescription = "Flag report",
+                                                    tint = AmberWarn,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(3.dp))
+                                                Text("Flag", style = MaterialTheme.typography.labelSmall, color = AmberWarn)
+                                            }
                                             Surface(
                                                 onClick = { if (!userConfirmed) onConfirmReport(rep) },
                                                 shape = RoundedCornerShape(999.dp),
@@ -1438,10 +1619,84 @@ fun AlertsCommunityScreen(
                             }
                         }
                     }
+
+                    if (filteredReports.size > visibleReportLimit) {
+                        item {
+                            TextButton(
+                                onClick = { visibleReportLimit += 10 },
+                                modifier = Modifier.testTag("community_load_more_reports_btn")
+                            ) {
+                                Text(
+                                    text = "Load More (${filteredReports.size - visibleReportLimit} remaining)",
+                                    color = RoyalViolet,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
         }
+    }
+
+    reportToFlag?.let { target ->
+        var selectedReason by remember(target.id) { mutableStateOf("INACCURATE") }
+        var flagDetails by remember(target.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { reportToFlag = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Flag Community Report", color = MaterialTheme.colorScheme.onSurface) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Report inaccurate, duplicate, or abusive submissions for moderation review.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val reasons = listOf(
+                        "INACCURATE" to "Inaccurate",
+                        "DUPLICATE" to "Duplicate",
+                        "SPAM" to "Spam",
+                        "ABUSIVE" to "Abusive",
+                        "RESOLVED_ON_SITE" to "Resolved"
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(reasons, key = { it.first }) { (code, label) ->
+                            FilterChip(
+                                selected = selectedReason == code,
+                                onClick = { selectedReason = code },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    SafeHerTextField(
+                        value = flagDetails,
+                        onValueChange = { if (it.length <= 280) flagDetails = it },
+                        label = "Optional Context",
+                        placeholder = "Why should moderators review this report?"
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onFlagReport(target.id, selectedReason, flagDetails.trim())
+                        reportToFlag = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberWarn),
+                    modifier = Modifier.testTag("confirm_flag_report_btn")
+                ) {
+                    Text("Submit Flag", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { reportToFlag = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     selectedMeshPeer?.let { peer ->

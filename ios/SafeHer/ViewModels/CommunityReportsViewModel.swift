@@ -107,4 +107,78 @@ final class CommunityReportsViewModel: ObservableObject {
             return false
         }
     }
+
+    var currentUserUid: String {
+        authRepository.currentSession?.uid ?? ""
+    }
+
+    func confirmReport(reportId: String) async {
+        guard let session = authRepository.currentSession else {
+            errorMessage = FirestoreRepositoryError.unauthenticated.localizedDescription
+            return
+        }
+        errorMessage = nil
+        statusMessage = nil
+        do {
+            try await firestoreRepository.confirmCommunityReport(reportId: reportId, uid: session.uid)
+            statusMessage = "Thank you — your confirmation helps verify this community report."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func flagReport(reportId: String, reason: String, details: String = "") async -> Bool {
+        guard let session = authRepository.currentSession else {
+            errorMessage = FirestoreRepositoryError.unauthenticated.localizedDescription
+            return false
+        }
+        errorMessage = nil
+        statusMessage = nil
+        do {
+            try await firestoreRepository.flagCommunityReport(
+                reportId: reportId,
+                uid: session.uid,
+                reason: reason,
+                details: details
+            )
+            statusMessage = "Report flagged for safety review (\(reason))."
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func resolveOwnReport(reportId: String) async {
+        guard let session = authRepository.currentSession else { return }
+        errorMessage = nil
+        statusMessage = nil
+        do {
+            try await firestoreRepository.updateCommunityReportStatus(
+                reportId: reportId,
+                status: .resolved,
+                isEmailVerified: session.isEmailVerified
+            )
+            reports = try await firestoreRepository.fetchCommunityReports(limit: 40)
+            statusMessage = "Report marked as resolved."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteOwnReport(reportId: String) async {
+        guard let session = authRepository.currentSession else { return }
+        errorMessage = nil
+        statusMessage = nil
+        do {
+            try await firestoreRepository.deleteCommunityReport(
+                reportId: reportId,
+                isEmailVerified: session.isEmailVerified
+            )
+            reports.removeAll { $0.id == reportId }
+            statusMessage = "Report deleted."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 }

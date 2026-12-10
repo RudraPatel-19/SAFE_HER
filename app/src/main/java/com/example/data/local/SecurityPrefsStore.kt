@@ -3,6 +3,8 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -45,7 +47,12 @@ data class SecurityPreferences(
     // Opt-in SafeHer-to-SafeHer BLE emergency relay participation
     val bleRelayOptIn: Boolean = false,
     // Persisted active emergency session across app restarts (encrypted via Keystore)
-    val activeEmergencySnapshot: String = ""
+    val activeEmergencySnapshot: String = "",
+    // Configurable SOS countdown protection (3, 5, or 10 seconds)
+    val sosCountdownSeconds: Int = 3,
+    // Offline synchronization telemetry (honest last-synced timestamp & error)
+    val lastSuccessfulSyncAtMs: Long = 0L,
+    val lastSyncError: String = ""
 ) {
     val hasPinConfigured: Boolean get() = pinHash.isNotBlank()
     val hasFourDigitDualPinConfigured: Boolean get() = normalPinHash4.isNotBlank() && duressPinHash4.isNotBlank()
@@ -83,6 +90,9 @@ class SecurityPrefsStore(private val context: Context) {
         val DURESS_PIN_HASH_4 = stringPreferencesKey("duress_pin_hash_4_enc")
         val BLE_RELAY_OPT_IN = booleanPreferencesKey("ble_relay_opt_in")
         val ACTIVE_EMERGENCY_SNAPSHOT = stringPreferencesKey("active_emergency_snapshot_enc")
+        val SOS_COUNTDOWN_SECONDS = intPreferencesKey("sos_countdown_seconds")
+        val LAST_SUCCESSFUL_SYNC_AT_MS = longPreferencesKey("last_successful_sync_at_ms")
+        val LAST_SYNC_ERROR = stringPreferencesKey("last_sync_error")
     }
 
     val prefsFlow: Flow<SecurityPreferences> = context.securityDataStore.data.map { p ->
@@ -136,7 +146,12 @@ class SecurityPrefsStore(private val context: Context) {
             activeEmergencySnapshot = KeystoreFieldEncryptor.decryptOrLegacy(
                 p[Keys.ACTIVE_EMERGENCY_SNAPSHOT].orEmpty(),
                 fallback = ""
-            )
+            ),
+            sosCountdownSeconds = (p[Keys.SOS_COUNTDOWN_SECONDS] ?: 3).let {
+                if (it in setOf(3, 5, 10)) it else 3
+            },
+            lastSuccessfulSyncAtMs = p[Keys.LAST_SUCCESSFUL_SYNC_AT_MS] ?: 0L,
+            lastSyncError = p[Keys.LAST_SYNC_ERROR].orEmpty()
         )
     }
 
@@ -305,6 +320,31 @@ class SecurityPrefsStore(private val context: Context) {
             } else {
                 KeystoreFieldEncryptor.encrypt(serializedSnapshot)
             }
+        }
+    }
+
+    suspend fun setSosCountdownSeconds(seconds: Int) {
+        val safe = if (seconds in setOf(3, 5, 10)) seconds else 3
+        context.securityDataStore.edit { it[Keys.SOS_COUNTDOWN_SECONDS] = safe }
+    }
+
+    suspend fun recordSyncStatus(successAtMs: Long? = null, errorMessage: String = "") {
+        context.securityDataStore.edit {
+            if (successAtMs != null && successAtMs > 0L) {
+                it[Keys.LAST_SUCCESSFUL_SYNC_AT_MS] = successAtMs
+            }
+            it[Keys.LAST_SYNC_ERROR] = errorMessage.take(200)
+        }
+    }
+
+    /**
+     * Authenticated PIN recovery reset: clears local 4-digit PIN hashes after user re-authenticates
+     * via Google Sign-In / biometric verification so they can configure fresh PINs safely.
+     */
+    suspend fun clearFourDigitPinsForRecovery() {
+        context.securityDataStore.edit {
+            it[Keys.NORMAL_PIN_HASH_4] = ""
+            it[Keys.DURESS_PIN_HASH_4] = ""
         }
     }
 

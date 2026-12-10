@@ -256,8 +256,13 @@ class OfflineMeshController(
                 val filter = ScanFilter.Builder()
                     .setServiceUuid(ParcelUuid(SAFEHER_SERVICE_UUID))
                     .build()
+                val scanMode = if (_state.value.broadcastingSos) {
+                    ScanSettings.SCAN_MODE_LOW_LATENCY
+                } else {
+                    ScanSettings.SCAN_MODE_BALANCED
+                }
                 val settings = ScanSettings.Builder()
-                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .setScanMode(scanMode)
                     .build()
                 adapter.bluetoothLeScanner?.startScan(listOf(filter), settings, bleScanCallback)
                 hardwareStarted = true

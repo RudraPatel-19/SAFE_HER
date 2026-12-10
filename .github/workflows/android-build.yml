@@ -91,15 +91,6 @@ jobs:
           set -o pipefail
           mkdir -p build/ci-logs
           ./gradlew :shared:jvmTest :app:testDebugUnitTest \
-            --tests "com.example.ExampleUnitTest" \
-            --tests "com.example.AuthRepositoryTest" \
-            --tests "com.example.EmailPasswordAuthTest" \
-            --tests "com.example.SecurityHardeningTest" \
-            --tests "com.example.PerformanceAndResilienceTest" \
-            --tests "com.example.SafeHerQaSuiteTest" \
-            --tests "com.example.SafeHerSecurityAuditTest" \
-            --tests "com.example.DuressPinAndBleRelayTest" \
-            --tests "com.example.OfflineMapAndSyncTest" \
             --stacktrace 2>&1 | tee build/ci-logs/unit-tests.log
 
       - name: Build Android Debug APK

@@ -5,8 +5,11 @@ import Network
 @MainActor
 final class NetworkMonitorService: ObservableObject {
     @Published private(set) var isConnected: Bool = true
+    @Published private(set) var isSimulatedOffline: Bool = false
     @Published private(set) var connectionDescription: String = "Online"
 
+    private var realIsConnected: Bool = true
+    private var realConnectionDescription: String = "Online"
     private let monitor: NWPathMonitor
     private let queue = DispatchQueue(label: "com.safeher.ios.networkmonitor")
 
@@ -25,11 +28,27 @@ final class NetworkMonitorService: ObservableObject {
                 description = "Online"
             }
             Task { @MainActor [weak self] in
-                self?.isConnected = online
-                self?.connectionDescription = description
+                guard let self else { return }
+                self.realIsConnected = online
+                self.realConnectionDescription = description
+                if !self.isSimulatedOffline {
+                    self.isConnected = online
+                    self.connectionDescription = description
+                }
             }
         }
         monitor.start(queue: queue)
+    }
+
+    func setSimulatedOffline(_ simulated: Bool) {
+        isSimulatedOffline = simulated
+        if simulated {
+            isConnected = false
+            connectionDescription = "Simulated Offline (Diagnostic)"
+        } else {
+            isConnected = realIsConnected
+            connectionDescription = realConnectionDescription
+        }
     }
 
     deinit {

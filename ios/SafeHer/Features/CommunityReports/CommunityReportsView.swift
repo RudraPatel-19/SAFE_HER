@@ -4,6 +4,17 @@ struct CommunityReportsView: View {
     @ObservedObject var viewModel: CommunityReportsViewModel
     @State private var isShowingSubmitSheet: Bool = false
     @State private var selectedTab: Int = 0
+    @State private var selectedCategoryFilter: CommunityReportCategory? = nil
+    @State private var showMyReportsOnly: Bool = false
+    @State private var flaggingReport: CommunityReportRecord?
+
+    private var filteredReports: [CommunityReportRecord] {
+        viewModel.reports.filter { report in
+            let matchesCat = selectedCategoryFilter == nil || report.category == selectedCategoryFilter
+            let matchesOwner = !showMyReportsOnly || report.authorUid == viewModel.currentUserUid
+            return matchesCat && matchesOwner
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -52,6 +63,11 @@ struct CommunityReportsView: View {
                     isShowingSubmitSheet = false
                 }
             }
+            .sheet(item: $flaggingReport) { report in
+                FlagReportSheet(report: report, viewModel: viewModel) {
+                    flaggingReport = nil
+                }
+            }
             .task {
                 await viewModel.loadCommunityData()
             }
@@ -62,14 +78,31 @@ struct CommunityReportsView: View {
     }
 
     private var reportsList: some View {
-        Group {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    filterChip(title: "All", isSelected: selectedCategoryFilter == nil && !showMyReportsOnly) {
+                        selectedCategoryFilter = nil
+                        showMyReportsOnly = false
+                    }
+                    filterChip(title: "My Reports", isSelected: showMyReportsOnly) {
+                        showMyReportsOnly.toggle()
+                    }
+                    ForEach(CommunityReportCategory.allCases) { category in
+                        filterChip(title: category.displayName, isSelected: selectedCategoryFilter == category) {
+                            selectedCategoryFilter = (selectedCategoryFilter == category) ? nil : category
+                        }
+                    }
+                }
+            }
+
             if viewModel.isLoading && viewModel.reports.isEmpty {
                 ProgressView("Loading community reports...")
                     .padding(.top, 24)
-            } else if viewModel.reports.isEmpty {
+            } else if filteredReports.isEmpty {
                 SafeHerCard {
                     VStack(spacing: 8) {
-                        Text("No community reports yet")
+                        Text(viewModel.reports.isEmpty ? "No community reports yet" : "No matching reports")
                             .font(.headline)
                         Text("Tap + to share a safety observation or safe haven with nearby SafeHer members.")
                             .font(.footnote)
@@ -79,7 +112,8 @@ struct CommunityReportsView: View {
                     .frame(maxWidth: .infinity)
                 }
             } else {
-                ForEach(viewModel.reports) { report in
+                ForEach(filteredReports) { report in
+                    let isOwner = !viewModel.currentUserUid.isEmpty && report.authorUid == viewModel.currentUserUid
                     SafeHerCard {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -95,17 +129,74 @@ struct CommunityReportsView: View {
                             }
                             Text(report.locationLabel)
                                 .font(.headline)
+                                .foregroundStyle(SafeHerTheme.primaryText)
                             Text(report.description)
                                 .font(.subheadline)
                                 .foregroundStyle(SafeHerTheme.primaryText)
                             Text("Reported by \(report.anonymous ? "Anonymous" : report.reporterLabel)")
                                 .font(.caption)
                                 .foregroundStyle(SafeHerTheme.secondaryText)
+
+                            Divider()
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    Task { await viewModel.confirmReport(reportId: report.id) }
+                                } label: {
+                                    Label("Confirm", systemImage: "hand.thumbsup")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(SafeHerTheme.darkLavender)
+
+                                if !isOwner {
+                                    Button {
+                                        flaggingReport = report
+                                    } label: {
+                                        Label("Flag", systemImage: "flag")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(SafeHerTheme.warningAmber)
+                                } else {
+                                    if report.status != .resolved {
+                                        Button("Resolve") {
+                                            Task { await viewModel.resolveOwnReport(reportId: report.id) }
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .buttonStyle(.bordered)
+                                        .tint(SafeHerTheme.safeGreen)
+                                    }
+                                    Button(role: .destructive) {
+                                        Task { await viewModel.deleteOwnReport(reportId: report.id) }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(isSelected ? SafeHerTheme.darkLavender : SafeHerTheme.surface)
+                .foregroundStyle(isSelected ? Color.white : SafeHerTheme.primaryText)
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule().stroke(isSelected ? SafeHerTheme.darkLavender : SafeHerTheme.outline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var volunteersList: some View {
@@ -206,6 +297,63 @@ private struct SubmitCommunityReportSheet: View {
                 }
             }
             .navigationTitle("New Community Report")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onDismiss)
+                }
+            }
+        }
+    }
+}
+
+private struct FlagReportSheet: View {
+    let report: CommunityReportRecord
+    @ObservedObject var viewModel: CommunityReportsViewModel
+    let onDismiss: () -> Void
+
+    @State private var selectedReason: String = "INACCURATE"
+    @State private var details: String = ""
+
+    private let reasons = ["INACCURATE", "SPAM", "ABUSIVE", "DUPLICATE", "RESOLVED_ON_SITE"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Report Being Flagged") {
+                    Text(report.locationLabel)
+                        .font(.subheadline.weight(.semibold))
+                    Text(report.description)
+                        .font(.caption)
+                        .foregroundStyle(SafeHerTheme.secondaryText)
+                }
+
+                Section("Reason") {
+                    Picker("Reason", selection: $selectedReason) {
+                        ForEach(reasons, id: \.self) { reason in
+                            Text(reason.replacingOccurrences(of: "_", with: " ").capitalized).tag(reason)
+                        }
+                    }
+                    TextField("Additional details (optional)", text: $details, axis: .vertical)
+                        .lineLimit(2...4)
+                }
+
+                Section {
+                    SafeHerPrimaryButton(title: "Submit Flag", tint: SafeHerTheme.warningAmber) {
+                        Task {
+                            let ok = await viewModel.flagReport(
+                                reportId: report.id,
+                                reason: selectedReason,
+                                details: details
+                            )
+                            if ok { onDismiss() }
+                        }
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+            }
+            .navigationTitle("Flag Report")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

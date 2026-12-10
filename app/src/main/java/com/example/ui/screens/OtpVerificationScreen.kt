@@ -83,6 +83,7 @@ import com.example.ui.components.SafeHerOutlinedButton
 import com.example.ui.components.SafeHerSoftBackdrop
 import com.example.ui.components.VioletGradientButton
 import com.example.ui.theme.BrandEmergency
+import com.example.ui.theme.BrandEmergencyDark
 import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.PoppinsFont
 import androidx.core.net.toUri
@@ -277,7 +278,7 @@ fun IdentityPinVerificationScreen(
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
-                                        colors = listOf(BrandEmergency, Color(0xFFEF4444))
+                                        colors = listOf(BrandEmergency, BrandEmergencyDark)
                                     )
                                 ),
                             contentAlignment = Alignment.Center

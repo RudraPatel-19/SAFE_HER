@@ -74,6 +74,11 @@ service cloud.firestore {
         (!('silentSosDefault' in data) || data.silentSosDefault is bool) &&
         (!('autoAudioRecord' in data) || data.autoAudioRecord is bool) &&
         (!('trustedDevicesCount' in data) || (data.trustedDevicesCount is int && data.trustedDevicesCount >= 0 && data.trustedDevicesCount <= 20)) &&
+        (!('authProvider' in data) || (data.authProvider is string && data.authProvider in ['google.com', 'apple.com', 'password', 'multi'])) &&
+        (!('linkedProviders' in data) || (data.linkedProviders is list && data.linkedProviders.size() <= 5)) &&
+        (!('profileCompleted' in data) || data.profileCompleted is bool) &&
+        (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['ACTIVE', 'PENDING_VERIFICATION', 'DEACTIVATED'])) &&
+        (!('isPrivateRelayEmail' in data) || data.isPrivateRelayEmail is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -212,6 +217,7 @@ service cloud.firestore {
         data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
         data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
         data.status is string && data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'RESOLVED', 'CANCELLED'] &&
+        (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -245,6 +251,8 @@ service cloud.firestore {
         data.userId == expectedUid &&
         data.emergencyType is string && data.emergencyType in ['NORMAL', 'DURESS'] &&
         data.status is string && data.status in ['ACTIVE', 'RESOLVED', 'CANCELLED'] &&
+        (!('lifecycleStatus' in data) || (data.lifecycleStatus is string && data.lifecycleStatus in ['CREATED', 'PROCESSING', 'NOTIFICATION_SENT', 'ACKNOWLEDGED', 'RESPONDING', 'RESOLVED', 'CANCELLED', 'FAILED'])) &&
+        (!('authorizedRecipientUids' in data) || (data.authorizedRecipientUids is list && data.authorizedRecipientUids.size() <= 10)) &&
         data.location is map &&
         data.location.keys().hasAll(['latitude', 'longitude', 'label', 'available']) &&
         data.location.keys().hasOnly(['latitude', 'longitude', 'label', 'available']) &&
@@ -269,6 +277,17 @@ service cloud.firestore {
         (!('forwardedAt' in data) || isValidTimestamp(data.forwardedAt));
     }
 
+    function isValidUserFeedback(data, expectedUid) {
+      return data.userId == expectedUid &&
+        data.type is string && data.type in ['FEEDBACK', 'BUG_REPORT', 'FEATURE_REQUEST'] &&
+        data.category is string && data.category in ['UI_UX', 'LOGIN', 'SOS', 'LOCATION', 'NOTIFICATION', 'PERFORMANCE', 'OTHER'] &&
+        data.rating is int && data.rating >= 0 && data.rating <= 5 &&
+        hasNoMarkup(data.message) && data.message.size() >= 10 && data.message.size() <= 1200 &&
+        data.platform is string && data.platform in ['ANDROID', 'IOS'] &&
+        hasNoMarkup(data.appVersion) && data.appVersion.size() >= 1 && data.appVersion.size() <= 24 &&
+        isValidTimestamp(data.createdAt);
+    }
+
     // --- 1. OWNER-PRIVATE USER PROFILE & SUBCOLLECTIONS ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -281,7 +300,8 @@ service cloud.firestore {
           'userId', 'fullName', 'email', 'phone', 'dob', 'address', 'bloodGroup',
           'medicalNotes', 'photoUri', 'language', 'twoFactorEnabled', 'volunteerMode',
           'shakeSosEnabled', 'silentSosDefault', 'autoAudioRecord', 'trustedDevicesCount',
-          'createdAt', 'updatedAt'
+          'authProvider', 'linkedProviders', 'profileCompleted', 'accountStatus',
+          'isPrivateRelayEmail', 'createdAt', 'updatedAt'
         ]) &&
         isValidUserProfile(incoming(), userId);
 
@@ -294,7 +314,8 @@ service cloud.firestore {
           'fullName', 'email', 'phone', 'dob', 'address', 'bloodGroup',
           'medicalNotes', 'photoUri', 'language', 'twoFactorEnabled', 'volunteerMode',
           'shakeSosEnabled', 'silentSosDefault', 'autoAudioRecord', 'trustedDevicesCount',
-          'updatedAt'
+          'authProvider', 'linkedProviders', 'profileCompleted', 'accountStatus',
+          'isPrivateRelayEmail', 'updatedAt'
         ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -497,6 +518,26 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(deviceId);
       }
+
+      // 1h. Owner-Private In-App User Feedback, Bug Reports & Feature Suggestions (No unnecessary PII)
+      match /feedback/{feedbackId} {
+        allow get: if isOwner(userId) && isValidId(feedbackId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(feedbackId) &&
+          incoming().keys().hasAll([
+            'userId', 'type', 'category', 'rating', 'message', 'platform', 'appVersion', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'type', 'category', 'rating', 'message', 'platform', 'appVersion', 'createdAt'
+          ]) &&
+          isValidUserFeedback(incoming(), userId);
+
+        // Feedback entries are immutable once submitted; owners may delete during account deletion
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(feedbackId);
+      }
     }
 
     // --- 2. COMMUNITY SAFETY REPORTS (Non-PII, Geo-Tagged for Crime/Safety Heatmap) ---
@@ -524,14 +565,19 @@ service cloud.firestore {
 
       allow update: if hasVerifiedIdentity() &&
         isValidId(reportId) &&
-        existing().authorUid == request.auth.uid &&
-        existing().status != 'RESOLVED' &&
-        isValidCommunityReport(incoming(), request.auth.uid) &&
         incoming().authorUid == existing().authorUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['description', 'severity', 'status', 'updatedAt']);
+        incoming().createdAt == existing().createdAt && (
+          (existing().authorUid == request.auth.uid &&
+           existing().status != 'RESOLVED' &&
+           isValidCommunityReport(incoming(), request.auth.uid) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['description', 'severity', 'status', 'updatedAt'])) ||
+          (('moderator' in request.auth.token && request.auth.token.moderator == true) &&
+           isValidCommunityReport(incoming(), existing().authorUid) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
 
-      allow delete: if hasVerifiedIdentity() && isValidId(reportId) && existing().authorUid == request.auth.uid;
+      allow delete: if hasVerifiedIdentity() && isValidId(reportId) &&
+        (existing().authorUid == request.auth.uid || ('moderator' in request.auth.token && request.auth.token.moderator == true));
 
       // 2a. One-Per-User Community Report Confirmations (Non-forgable UID doc ID)
       match /confirmations/{confirmUid} {
@@ -550,6 +596,29 @@ service cloud.firestore {
         allow update: if false;
 
         allow delete: if hasVerifiedIdentity() && confirmUid == request.auth.uid;
+      }
+
+      // 2b. One-Per-User Community Report Abuse / Inaccuracy Flags
+      match /flags/{flaggerUid} {
+        allow get: if isSignedIn() && isValidId(reportId) && isValidId(flaggerUid) &&
+          (flaggerUid == request.auth.uid || ('moderator' in request.auth.token && request.auth.token.moderator == true));
+        allow list: if isSignedIn() && isValidId(reportId) && ('moderator' in request.auth.token && request.auth.token.moderator == true);
+
+        allow create: if hasVerifiedIdentity() &&
+          isValidId(reportId) &&
+          flaggerUid == request.auth.uid &&
+          incoming().keys().hasAll(['flaggerUid', 'reason', 'createdAt']) &&
+          incoming().keys().hasOnly(['flaggerUid', 'reportId', 'reason', 'details', 'createdAt']) &&
+          incoming().flaggerUid == request.auth.uid &&
+          (!('reportId' in incoming()) || incoming().reportId == reportId) &&
+          incoming().reason is string &&
+          incoming().reason in ['INACCURATE', 'SPAM', 'ABUSIVE', 'DUPLICATE', 'RESOLVED_ON_SITE'] &&
+          (!('details' in incoming()) || (hasNoMarkup(incoming().details) && incoming().details.size() <= 300)) &&
+          isValidTimestamp(incoming().createdAt);
+
+        allow update: if false;
+
+        allow delete: if hasVerifiedIdentity() && flaggerUid == request.auth.uid;
       }
     }
 
@@ -588,10 +657,20 @@ service cloud.firestore {
       allow delete: if isOwner(volunteerId) && isValidId(volunteerId);
     }
 
-    // --- 4. EMERGENCY EVENTS (Owner-Private Normal & Duress SOS Sync — Never Stores PINs) ---
+    // --- 4. EMERGENCY EVENTS (Owner + Authorized Recipients While Active — Never Stores PINs) ---
     match /emergency_events/{incidentId} {
-      allow get: if hasVerifiedIdentity() && isValidId(incidentId) && existing().userId == request.auth.uid;
-      allow list: if hasVerifiedIdentity() && existing().userId == request.auth.uid;
+      allow get: if hasVerifiedIdentity() && isValidId(incidentId) && (
+        existing().userId == request.auth.uid ||
+        (existing().status == 'ACTIVE' &&
+         ('authorizedRecipientUids' in existing()) &&
+         request.auth.uid in existing().authorizedRecipientUids)
+      );
+
+      allow list: if hasVerifiedIdentity() && (
+        existing().userId == request.auth.uid ||
+        (existing().status == 'ACTIVE' &&
+         request.auth.uid in existing().authorizedRecipientUids)
+      );
 
       allow create: if hasVerifiedIdentity() &&
         isValidId(incidentId) &&
@@ -601,7 +680,8 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'incidentId', 'userId', 'createdAt', 'updatedAt', 'emergencyType',
-          'status', 'location', 'locationAccuracy', 'relayStatus', 'incidentToken'
+          'status', 'lifecycleStatus', 'authorizedRecipientUids',
+          'location', 'locationAccuracy', 'relayStatus', 'incidentToken'
         ]) &&
         isValidEmergencyEvent(incoming(), request.auth.uid, incidentId);
 
@@ -615,10 +695,42 @@ service cloud.firestore {
         incoming().emergencyType == existing().emergencyType &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'location', 'locationAccuracy', 'relayStatus', 'updatedAt'
+          'status', 'lifecycleStatus', 'authorizedRecipientUids',
+          'location', 'locationAccuracy', 'relayStatus', 'updatedAt'
         ]);
 
       allow delete: if hasVerifiedIdentity() && isValidId(incidentId) && existing().userId == request.auth.uid;
+
+      // 4a. Emergency Recipient Acknowledgments (Authorized Recipients Only while Incident Active)
+      match /acknowledgments/{responderUid} {
+        function parentEvent() {
+          return get(/databases/$(database)/documents/emergency_events/$(incidentId));
+        }
+
+        allow get, list: if hasVerifiedIdentity() && isValidId(incidentId) && (
+          parentEvent().data.userId == request.auth.uid ||
+          (('authorizedRecipientUids' in parentEvent().data) &&
+           request.auth.uid in parentEvent().data.authorizedRecipientUids)
+        );
+
+        allow create, update: if hasVerifiedIdentity() &&
+          isValidId(incidentId) &&
+          responderUid == request.auth.uid &&
+          parentEvent().data.status == 'ACTIVE' &&
+          ('authorizedRecipientUids' in parentEvent().data) &&
+          request.auth.uid in parentEvent().data.authorizedRecipientUids &&
+          incoming().keys().hasAll(['incidentId', 'responderUid', 'responderName', 'responseStatus', 'acknowledgedAt']) &&
+          incoming().keys().hasOnly(['incidentId', 'responderUid', 'responderName', 'responseStatus', 'note', 'acknowledgedAt']) &&
+          incoming().incidentId == incidentId &&
+          incoming().responderUid == request.auth.uid &&
+          hasNoMarkup(incoming().responderName) && incoming().responderName.size() >= 1 && incoming().responderName.size() <= 80 &&
+          incoming().responseStatus is string && incoming().responseStatus in ['ACKNOWLEDGED', 'RESPONDING'] &&
+          (!('note' in incoming()) || (hasNoMarkup(incoming().note) && incoming().note.size() <= 240)) &&
+          isValidTimestamp(incoming().acknowledgedAt);
+
+        allow delete: if hasVerifiedIdentity() &&
+          (responderUid == request.auth.uid || parentEvent().data.userId == request.auth.uid);
+      }
     }
 
     // --- 5. EMERGENCY RELAY LOGS (Authenticated BLE Relay Participation Audit — No Sender PII) ---
@@ -706,7 +818,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'requesterUid', 'requesterName', 'volunteerUid', 'volunteerName',
-          'message', 'locationLabel', 'latitude', 'longitude', 'status', 'createdAt', 'updatedAt'
+          'message', 'locationLabel', 'latitude', 'longitude', 'status', 'expiresAtMs', 'createdAt', 'updatedAt'
         ]) &&
         incoming().status == 'PENDING' &&
         isValidAssistanceRequest(incoming(), request.auth.uid);

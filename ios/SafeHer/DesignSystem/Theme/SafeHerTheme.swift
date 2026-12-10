@@ -1,26 +1,130 @@
 import SwiftUI
+import UIKit
 
+/// SafeHer Official Purple-Lavender-White iOS Design System Theme.
+/// Mirrors `shared/src/commonMain/kotlin/com/safeher/shared/design/SafeHerDesignTokens.kt`
+/// and Android `app/src/main/java/com/example/ui/theme/Color.kt` 1:1 (exact HEX values).
+///
+/// Enforces the single unified light Purple-Lavender-White visual identity across every screen.
 enum SafeHerTheme {
-    // Primary SafeHer brand palette
-    static let primaryLavender = Color(hex: 0xB57EDC)
-    static let lightLavender = Color(hex: 0xDCC6F5)
-    static let darkLavender = Color(hex: 0x8E5BBE)
-    static let emergencyRed = Color(hex: 0xE53935)
-    static let emergencyRedDark = Color(hex: 0xB71C1C)
-    static let safeGreen = Color(hex: 0x4CAF50)
-    static let safeGreenDark = Color(hex: 0x2E7D32)
-    static let warningAmber = Color(hex: 0xED6C02)
+    // MARK: - Canonical HEX Values (1:1 Android & KMP Reference)
+    enum Hex {
+        // A. Primary Purple Colors
+        static let primaryPurple: UInt = 0x8B45D8        // #8B45D8 Primary Purple
+        static let lightPurple: UInt = 0xA855E8          // #A855E8 Light Purple
+        static let deepPurple: UInt = 0x673AB7           // #673AB7 Deep Purple
+        static let purpleAccent: UInt = 0x9654D8         // #9654D8 Purple Accent
 
-    // Adaptive surfaces supporting Light and Dark Mode
-    static let background = Color(uiColor: .systemGroupedBackground)
-    static let cardSurface = Color(uiColor: .secondarySystemGroupedBackground)
-    static let subtleBorder = Color(uiColor: .separator).opacity(0.35)
-    static let primaryText = Color(uiColor: .label)
-    static let secondaryText = Color(uiColor: .secondaryLabel)
+        // B. Lavender Background Colors
+        static let mainLavender: UInt = 0xF7F2FF         // #F7F2FF Main Lavender
+        static let lightLavender: UInt = 0xF0E6FF        // #F0E6FF Light Lavender
+        static let softLavender: UInt = 0xF5EEFF         // #F5EEFF Soft Lavender
+        static let lavenderCard: UInt = 0xF3EAFF         // #F3EAFF Lavender Card Background
 
+        // C. White Surface
+        static let pureWhite: UInt = 0xFFFFFF            // #FFFFFF Pure White
+
+        // D. Text Colors
+        static let primaryText: UInt = 0x241B4B          // #241B4B Primary Text (Dark Navy)
+        static let secondaryText: UInt = 0x777783        // #777783 Secondary Text
+        static let mutedText: UInt = 0xA09BAA            // #A09BAA Muted Text
+
+        // E. Border & Divider Colors
+        static let primaryBorder: UInt = 0xE5E1EA        // #E5E1EA Primary Border
+        static let lightLavenderBorder: UInt = 0xDCC9F4  // #DCC9F4 Light Lavender Border
+        static let activePurpleBorder: UInt = 0x8B45D8   // #8B45D8 Active Purple Border
+
+        // Functional-Only Emergency SOS Red (strictly for SOS & critical errors)
+        static let emergencySos: UInt = 0xE53935         // #E53935
+        static let emergencySosDark: UInt = 0xC62828     // #C62828
+        static let emergencySosSoft: UInt = 0xFDEDED     // #FDEDED
+    }
+
+    // MARK: - Official Primary Purple Palette
+    static let primaryPurple = Color(hex: Hex.primaryPurple)               // #8B45D8
+    static let lightPurple = Color(hex: Hex.lightPurple)                   // #A855E8
+    static let deepPurple = Color(hex: Hex.deepPurple)                     // #673AB7
+    static let purpleAccent = Color(hex: Hex.purpleAccent)                 // #9654D8
+
+    // MARK: - Official Lavender Backgrounds & White Surface
+    static let mainLavender = Color(hex: Hex.mainLavender)                 // #F7F2FF
+    static let lightLavenderBg = Color(hex: Hex.lightLavender)             // #F0E6FF
+    static let softLavender = Color(hex: Hex.softLavender)                 // #F5EEFF
+    static let lavenderCard = Color(hex: Hex.lavenderCard)                 // #F3EAFF
+    static let pureWhite = Color(hex: Hex.pureWhite)                       // #FFFFFF
+
+    // MARK: - Official Text Colors
+    static let primaryText = Color(hex: Hex.primaryText)                   // #241B4B
+    static let secondaryText = Color(hex: Hex.secondaryText)               // #777783
+    static let mutedText = Color(hex: Hex.mutedText)                       // #A09BAA
+
+    // MARK: - Official Border & Divider Colors
+    static let primaryBorder = Color(hex: Hex.primaryBorder)               // #E5E1EA
+    static let lightLavenderBorder = Color(hex: Hex.lightLavenderBorder)   // #DCC9F4
+    static let activePurpleBorder = Color(hex: Hex.activePurpleBorder)     // #8B45D8
+
+    // MARK: - Official SafeHer Gradients
+    /// Primary Button & Emblem Gradient (#A855E8 -> #8B45D8)
+    static let primaryGradient = LinearGradient(
+        colors: [lightPurple, primaryPurple],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+
+    /// Deep Purple Emphasis Gradient (#9654D8 -> #673AB7)
+    static let deepGradient = LinearGradient(
+        colors: [purpleAccent, deepPurple],
+        startPoint: .leading,
+        endPoint: .trailing
+    )
+
+    // MARK: - Brand Compatibility Aliases (100% mapped to Official Palette)
+    static let primaryLavender = primaryPurple
+    static let lightLavender = lightLavenderBg
+    static let darkLavender = primaryPurple
+    static let secondaryDark = deepPurple
+    static let primarySoft = lavenderCard
+
+    // MARK: - Semantic Safety Status Colors (Purple-Lavender Hierarchy + Functional SOS Red)
+    static let emergencyRed = Color(hex: Hex.emergencySos)
+    static let emergencyRedDark = Color(hex: Hex.emergencySosDark)
+    static let emergencyRedSoft = Color(hex: Hex.emergencySosSoft)
+
+    static let safeGreen = primaryPurple
+    static let safeGreenDark = deepPurple
+    static let safeGreenSoft = lavenderCard
+
+    static let warningAmber = purpleAccent
+    static let warningAmberDark = deepPurple
+    static let warningAmberSoft = softLavender
+
+    static let infoBlue = deepPurple
+
+    // MARK: - Unified Light Purple-Lavender-White Surfaces (Matches Android SafeHerTheme)
+    static let background = mainLavender
+    static let surface = softLavender
+    static let surfaceVariant = lavenderCard
+    static let cardSurface = pureWhite
+    static let subtleBorder = primaryBorder
+    static let outline = lightLavenderBorder
+
+    // MARK: - Soft Brand Shadow
+    static let purpleShadowColor = primaryPurple.opacity(0.18)
+    static let cardShadowColor = primaryPurple.opacity(0.08)
+
+    // MARK: - Shared Corner Radii & Spacing (Matching Android SafeHerShapes)
+    static let radiusSmall: CGFloat = 12
     static let cornerRadius: CGFloat = 16
+    static let radiusLarge: CGFloat = 22
+    static let radiusExtraLarge: CGFloat = 28
+
+    static let spacingXS: CGFloat = 4
+    static let spacingSM: CGFloat = 8
+    static let spacingMD: CGFloat = 12
     static let cardPadding: CGFloat = 16
     static let sectionSpacing: CGFloat = 16
+    static let spacingXL: CGFloat = 20
+    static let spacingXXL: CGFloat = 24
 }
 
 extension Color {

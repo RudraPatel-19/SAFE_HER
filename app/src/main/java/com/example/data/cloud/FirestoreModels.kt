@@ -27,6 +27,11 @@ data class UserProfile(
     val silentSosDefault: Boolean = false,
     val autoAudioRecord: Boolean = true,
     val trustedDevicesCount: Long = 1L,
+    val authProvider: String = "password",
+    val linkedProviders: List<String> = emptyList(),
+    val profileCompleted: Boolean = false,
+    val accountStatus: String = "ACTIVE",
+    val isPrivateRelayEmail: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -190,8 +195,20 @@ data class CommunityAssistanceRequest(
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
     val status: String = "PENDING", // PENDING | ACCEPTED | DECLINED | RESOLVED | CANCELLED
+    val expiresAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CommunityReportFlagRecord(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val reportId: String = "",
+    val reason: String = "INACCURATE", // INACCURATE | SPAM | ABUSIVE | DUPLICATE | RESOLVED_ON_SITE
+    val details: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep
@@ -237,13 +254,26 @@ data class EmergencyEventRecord(
     val incidentId: String = "",
     val incidentToken: String = "",
     val userId: String = "",
-    val emergencyType: String = "NORMAL", // NORMAL | DURESS
-    val status: String = "ACTIVE",        // ACTIVE | RESOLVED | CANCELLED
+    val emergencyType: String = "NORMAL",      // NORMAL | DURESS
+    val status: String = "ACTIVE",             // ACTIVE | RESOLVED | CANCELLED
+    val lifecycleStatus: String = "CREATED",   // CREATED | PROCESSING | NOTIFICATION_SENT | ACKNOWLEDGED | RESPONDING | RESOLVED | CANCELLED | FAILED
+    val authorizedRecipientUids: List<String> = emptyList(),
     val location: EmergencyLocationPayload = EmergencyLocationPayload(),
     val locationAccuracy: Double = -1.0,
-    val relayStatus: String = "NONE",     // NONE | QUEUED_OFFLINE | ADVERTISING_BLE | RELAYED | SYNCED
+    val relayStatus: String = "NONE",          // NONE | QUEUED_OFFLINE | ADVERTISING_BLE | RELAYED | SYNCED
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EmergencyAcknowledgmentRecord(
+    @DocumentId val id: String = "",
+    val responderUid: String = "",
+    val responderName: String = "",
+    val responseStatus: String = "ACKNOWLEDGED", // ACKNOWLEDGED | RESPONDING
+    val note: String = "",
+    @ServerTimestamp val acknowledgedAt: Timestamp? = null
 )
 
 @Keep

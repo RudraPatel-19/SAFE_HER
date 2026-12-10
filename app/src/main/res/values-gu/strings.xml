@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">SafeHer</string>
+    <string name="app_tagline">તમારી સુરક્ષા. તમારી મુસાફરી. હંમેશા સુરક્ષિત.</string>
+    <string name="tab_home">હોમ</string>
+    <string name="tab_safe_routes">સુરક્ષિત માર્ગ</string>
+    <string name="tab_sos">SOS</string>
+    <string name="tab_safe_places">સુરક્ષિત સ્થળો</string>
+    <string name="tab_profile">પ્રોફાઇલ</string>
+    <string name="home_protected_title">તમે સુરક્ષિત છો</string>
+    <string name="home_emergency_active_title">કટોકટી એલર્ટ સક્રિય</string>
+    <string name="home_sos_button">કટોકટી SOS</string>
+    <string name="home_sos_open_active">સક્રિય કટોકટી SOS ખોલો</string>
+    <string name="home_search_placeholder">તમે ક્યાં જઈ રહ્યા છો? સુરક્ષિત માર્ગ શોધો</string>
+    <string name="home_safety_tools_heading">સુરક્ષા સાધનો</string>
+    <string name="sos_screen_title">કટોકટી SOS કેન્દ્ર</string>
+    <string name="sos_hands_free_heading">હેન્ડ્સ-ફ્રી SOS સેટિંગ્સ</string>
+    <string name="guides_screen_title">સુરક્ષા માર્ગદર્શિકા અને હેલ્પલાઇન</string>
+    <string name="ai_assistant_title">AI સુરક્ષા સહાયક</string>
+</resources>

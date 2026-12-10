@@ -1015,5 +1015,387 @@ test("Community Report Confirmations, Guardian Email & Cancelled Journey Termina
   );
 });
 
+test("Phase 5 Emergency Acknowledgments: authorized guardian reads active incident & acknowledges; stranger and post-RESOLVED denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const guardianDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext("stranger_sos_99").firestore();
+  const ts = pastTime(4000);
+
+  const eventRef = aliceDb.collection("emergency_events").doc("SOS-ACK-1");
+  await assertSucceeds(
+    eventRef.set({
+      incidentId: "SOS-ACK-1",
+      userId: ALICE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+      emergencyType: "NORMAL",
+      status: "ACTIVE",
+      lifecycleStatus: "CREATED",
+      authorizedRecipientUids: [BOB_UID],
+      location: {
+        latitude: 19.1136,
+        longitude: 72.8697,
+        label: "Andheri East",
+        available: true,
+      },
+      locationAccuracy: 10.0,
+      relayStatus: "SYNCED",
+    })
+  );
+
+  // Authorized guardian can get, list active incidents, and write own acknowledgment
+  await assertSucceeds(guardianDb.collection("emergency_events").doc("SOS-ACK-1").get());
+  await assertSucceeds(
+    guardianDb
+      .collection("emergency_events")
+      .where("status", "==", "ACTIVE")
+      .where("authorizedRecipientUids", "array-contains", BOB_UID)
+      .get()
+  );
+  await assertSucceeds(
+    guardianDb
+      .collection("emergency_events")
+      .doc("SOS-ACK-1")
+      .collection("acknowledgments")
+      .doc(BOB_UID)
+      .set({
+        incidentId: "SOS-ACK-1",
+        responderUid: BOB_UID,
+        responderName: "Bob Guardian",
+        responseStatus: "ACKNOWLEDGED",
+        note: "Calling you now and heading over.",
+        acknowledgedAt: pastTime(2000),
+      })
+  );
+
+  // Owner can read guardian acknowledgments
+  await assertSucceeds(eventRef.collection("acknowledgments").get());
+
+  // Stranger cannot read active incident or write an acknowledgment
+  await assertFails(strangerDb.collection("emergency_events").doc("SOS-ACK-1").get());
+  await assertFails(
+    strangerDb
+      .collection("emergency_events")
+      .doc("SOS-ACK-1")
+      .collection("acknowledgments")
+      .doc("stranger_sos_99")
+      .set({
+        incidentId: "SOS-ACK-1",
+        responderUid: "stranger_sos_99",
+        responderName: "Stranger",
+        responseStatus: "ACKNOWLEDGED",
+        acknowledgedAt: pastTime(1500),
+      })
+  );
+
+  // Resolve emergency -> further acknowledgments & reopening must be denied
+  await assertSucceeds(
+    eventRef.update({
+      status: "RESOLVED",
+      lifecycleStatus: "RESOLVED",
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertFails(
+    guardianDb
+      .collection("emergency_events")
+      .doc("SOS-ACK-1")
+      .collection("acknowledgments")
+      .doc(BOB_UID)
+      .set({
+        incidentId: "SOS-ACK-1",
+        responderUid: BOB_UID,
+        responderName: "Bob Guardian",
+        responseStatus: "RESPONDING",
+        acknowledgedAt: pastTime(500),
+      })
+  );
+  await assertFails(
+    eventRef.update({
+      status: "ACTIVE",
+      lifecycleStatus: "CREATED",
+      updatedAt: pastTime(200),
+    })
+  );
+});
+
+test("Phase 6 Community Flags, Custom-Claim Moderator Review & Assistance Request Expiry", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const modDb = testEnv.authenticatedContext("mod_uid_1", { moderator: true }).firestore();
+  const ts = pastTime(5000);
+
+  const reportRef = aliceDb.collection("community_reports").doc("rep_mod_1");
+  await assertSucceeds(
+    reportRef.set({
+      authorUid: ALICE_UID,
+      visibility: "COMMUNITY",
+      anonymous: true,
+      reporterLabel: "Anonymous",
+      category: "SUSPICIOUS_ACTIVITY",
+      severity: "MEDIUM",
+      locationLabel: "Bus Stand Gate 3",
+      mapX: 0.5,
+      mapY: 0.5,
+      description: "Unattended vehicle blocking pedestrian path.",
+      hasEvidencePhoto: false,
+      status: "OPEN",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Authenticated user can flag with valid reason; invalid reason or spoofed UID denied
+  await assertSucceeds(
+    bobDb
+      .collection("community_reports")
+      .doc("rep_mod_1")
+      .collection("flags")
+      .doc(BOB_UID)
+      .set({
+        flaggerUid: BOB_UID,
+        reportId: "rep_mod_1",
+        reason: "INACCURATE",
+        details: "Area is clear now.",
+        createdAt: pastTime(3000),
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection("community_reports")
+      .doc("rep_mod_1")
+      .collection("flags")
+      .doc(BOB_UID)
+      .set({
+        flaggerUid: BOB_UID,
+        reportId: "rep_mod_1",
+        reason: "BOGUS_REASON",
+        createdAt: pastTime(2500),
+      })
+  );
+  await assertFails(
+    bobDb
+      .collection("community_reports")
+      .doc("rep_mod_1")
+      .collection("flags")
+      .doc(ALICE_UID)
+      .set({
+        flaggerUid: ALICE_UID,
+        reportId: "rep_mod_1",
+        reason: "SPAM",
+        createdAt: pastTime(2500),
+      })
+  );
+
+  // Only moderators can list flags & update status on others' reports
+  await assertFails(bobDb.collection("community_reports").doc("rep_mod_1").collection("flags").get());
+  await assertSucceeds(modDb.collection("community_reports").doc("rep_mod_1").collection("flags").get());
+  await assertFails(
+    bobDb.collection("community_reports").doc("rep_mod_1").update({
+      status: "REVIEWED",
+      updatedAt: pastTime(2000),
+    })
+  );
+  await assertSucceeds(
+    modDb.collection("community_reports").doc("rep_mod_1").update({
+      status: "REVIEWED",
+      updatedAt: pastTime(2000),
+    })
+  );
+  await assertSucceeds(
+    modDb.collection("community_reports").doc("rep_mod_1").update({
+      status: "RESOLVED",
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Assistance request with valid expiresAtMs succeeds; negative expiresAtMs rejected
+  await assertSucceeds(
+    aliceDb.collection("assistance_requests").doc("req_exp_1").set({
+      requesterUid: ALICE_UID,
+      requesterName: "Alice",
+      volunteerUid: BOB_UID,
+      volunteerName: "Bob",
+      message: "Need safe walk escort to taxi stand.",
+      locationLabel: "North Exit",
+      latitude: 19.1136,
+      longitude: 72.8697,
+      status: "PENDING",
+      expiresAtMs: Date.now() + 7200000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("assistance_requests").doc("req_exp_bad").set({
+      requesterUid: ALICE_UID,
+      requesterName: "Alice",
+      volunteerUid: BOB_UID,
+      volunteerName: "Bob",
+      message: "Negative expiry should fail",
+      locationLabel: "North Exit",
+      latitude: 19.1136,
+      longitude: 72.8697,
+      status: "PENDING",
+      expiresAtMs: -500,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Phase 10 Unified Auth Profile: Google & Apple private relay profiles succeed; forbidden credentials and invalid providers fail", async () => {
+  const googleUid = "google_user_phase10";
+  const appleUid = "apple_user_phase10";
+  const googleDb = testEnv
+    .authenticatedContext(googleUid, { email: "riya@gmail.com", email_verified: true })
+    .firestore();
+  const appleDb = testEnv
+    .authenticatedContext(appleUid, { email: "kx92@privaterelay.appleid.com", email_verified: true })
+    .firestore();
+  const ts = pastTime(5000);
+
+  // 1. Valid Google profile creation
+  await assertSucceeds(
+    googleDb.collection("users").doc(googleUid).set({
+      userId: googleUid,
+      fullName: "Riya Sharma",
+      email: "riya@gmail.com",
+      phone: "",
+      photoUri: "https://lh3.googleusercontent.com/avatar.png",
+      language: "en",
+      twoFactorEnabled: false,
+      volunteerMode: false,
+      shakeSosEnabled: true,
+      silentSosDefault: false,
+      autoAudioRecord: false,
+      trustedDevicesCount: 1,
+      authProvider: "google.com",
+      linkedProviders: ["google.com"],
+      profileCompleted: true,
+      accountStatus: "ACTIVE",
+      isPrivateRelayEmail: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 2. Valid Apple private relay profile creation + returning update
+  await assertSucceeds(
+    appleDb.collection("users").doc(appleUid).set({
+      userId: appleUid,
+      fullName: "Priya Nair",
+      email: "kx92@privaterelay.appleid.com",
+      phone: "",
+      photoUri: "",
+      language: "en",
+      twoFactorEnabled: false,
+      volunteerMode: false,
+      shakeSosEnabled: true,
+      silentSosDefault: false,
+      autoAudioRecord: false,
+      trustedDevicesCount: 1,
+      authProvider: "apple.com",
+      linkedProviders: ["apple.com"],
+      profileCompleted: true,
+      accountStatus: "ACTIVE",
+      isPrivateRelayEmail: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    appleDb.collection("users").doc(appleUid).update({
+      authProvider: "multi",
+      linkedProviders: ["apple.com", "password"],
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // 3. Reject invalid authProvider enum
+  await assertFails(
+    googleDb.collection("users").doc(googleUid).update({
+      authProvider: "anonymous",
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // 4. Reject sensitive credential fields (password, idToken, rawNonce)
+  await assertFails(
+    googleDb.collection("users").doc(googleUid).update({
+      idToken: "eyJhbGciOiJSUzI1NiJ9.secret",
+      updatedAt: pastTime(400),
+    })
+  );
+  await assertFails(
+    appleDb.collection("users").doc(appleUid).update({
+      rawNonce: "secret-nonce-value",
+      updatedAt: pastTime(400),
+    })
+  );
+});
+
+test("Phase 13 User Feedback: owner create/read/delete succeeds; updates, cross-user access, HTML injection, and invalid category fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastTime(4000);
+  const fbRef = aliceDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_phase13_1");
+
+  // 1. Valid owner feedback submission succeeds
+  await assertSucceeds(
+    fbRef.set({
+      userId: ALICE_UID,
+      type: "BUG_REPORT",
+      category: "SOS",
+      rating: 5,
+      message: "SOS countdown worked cleanly offline and synced upon reconnect.",
+      platform: "ANDROID",
+      appVersion: "1.0.0",
+      createdAt: ts,
+    })
+  );
+
+  // 2. Owner can read; cross-user read denied
+  await assertSucceeds(fbRef.get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_phase13_1").get());
+
+  // 3. Feedback entries are immutable (update denied)
+  await assertFails(fbRef.update({ message: "Tampered feedback message" }));
+
+  // 4. Reject invalid category and HTML injection
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_bad_cat").set({
+      userId: ALICE_UID,
+      type: "FEEDBACK",
+      category: "UNKNOWN_CATEGORY",
+      rating: 4,
+      message: "This category is not in the Phase 13 allow-list.",
+      platform: "IOS",
+      appVersion: "1.0.0",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_xss").set({
+      userId: ALICE_UID,
+      type: "BUG_REPORT",
+      category: "UI_UX",
+      rating: 3,
+      message: "<script>alert(1)</script> injection attempt",
+      platform: "ANDROID",
+      appVersion: "1.0.0",
+      createdAt: ts,
+    })
+  );
+
+  // 5. Cross-user delete denied; owner delete (for account deletion) succeeds
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("feedback").doc("fb_phase13_1").delete());
+  await assertSucceeds(fbRef.delete());
+});
+
+
+
+
 
 

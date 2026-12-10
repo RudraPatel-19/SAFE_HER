@@ -128,8 +128,61 @@ data class OfflineCommunityReportEntity(
     val mapY: Double,
     val description: String,
     val hasEvidencePhoto: Boolean,
+    val localMediaUri: String = "",
+    val mediaIsVideo: Boolean = false,
+    val retryCount: Int = 0,
+    val lastAttemptAtMs: Long = 0L,
     val syncedToCloud: Boolean = false,
     val syncError: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "cached_guardians",
+    indices = [
+        Index(value = ["priority"]),
+        Index(value = ["cachedAtMs"])
+    ]
+)
+data class CachedGuardianEntity(
+    @PrimaryKey val guardianId: String,
+    val name: String,
+    val phone: String,
+    val email: String,
+    val relation: String,
+    val priority: Long,
+    val verified: Boolean,
+    val liveShareEnabled: Boolean,
+    val inviteStatus: String,
+    val cachedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "cached_community_reports",
+    indices = [
+        Index(value = ["createdAtMs"]),
+        Index(value = ["category"])
+    ]
+)
+data class CachedCommunityReportEntity(
+    @PrimaryKey val reportId: String,
+    val authorUid: String,
+    val anonymous: Boolean,
+    val reporterLabel: String,
+    val category: String,
+    val severity: String,
+    val locationLabel: String,
+    val latitude: Double,
+    val longitude: Double,
+    val hasRealCoordinates: Boolean,
+    val mapX: Double,
+    val mapY: Double,
+    val description: String,
+    val hasEvidencePhoto: Boolean,
+    val mediaUrl: String,
+    val status: String,
+    val createdAtMs: Long,
+    val cachedAtMs: Long = System.currentTimeMillis()
+)
+
 

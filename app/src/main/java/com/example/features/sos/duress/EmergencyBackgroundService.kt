@@ -36,9 +36,11 @@ class EmergencyBackgroundService : Service() {
 
     companion object {
         const val ACTION_START = "com.example.action.START_EMERGENCY_SERVICE"
+        const val ACTION_START_LIVE_SHARE = "com.example.action.START_LIVE_SHARE_SERVICE"
         const val ACTION_STOP = "com.example.action.STOP_EMERGENCY_SERVICE"
         const val EXTRA_DISCREET_MODE = "extra_discreet_mode"
         const val EXTRA_INCIDENT_ID = "extra_incident_id"
+        const val EXTRA_RECIPIENT_COUNT = "extra_recipient_count"
 
         private const val CHANNEL_ACTIVE_SOS = "safeher_fgs_sos"
         private const val CHANNEL_DISCREET_STANDBY = "safeher_fgs_standby"
@@ -55,6 +57,18 @@ class EmergencyBackgroundService : Service() {
             } catch (e: Exception) {
                 // Gracefully degrade on Android 12+ background start restrictions without crashing
                 Log.w(BG_TAG, "Unable to promote emergency foreground service: ${e.message}")
+            }
+        }
+
+        fun startForLiveLocationShare(context: Context, recipientCount: Int) {
+            val intent = Intent(context, EmergencyBackgroundService::class.java).apply {
+                action = ACTION_START_LIVE_SHARE
+                putExtra(EXTRA_RECIPIENT_COUNT, recipientCount.coerceAtLeast(1))
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                Log.w(BG_TAG, "Unable to promote live location share foreground service: ${e.message}")
             }
         }
 
@@ -79,11 +93,18 @@ class EmergencyBackgroundService : Service() {
             return START_NOT_STICKY
         }
 
+        val isLiveShareOnly = intent?.action == ACTION_START_LIVE_SHARE
         val discreetMode = intent?.getBooleanExtra(EXTRA_DISCREET_MODE, false) ?: false
         val incidentId = intent?.getStringExtra(EXTRA_INCIDENT_ID).orEmpty()
+        val recipientCount = intent?.getIntExtra(EXTRA_RECIPIENT_COUNT, 1) ?: 1
 
         ensureChannels()
-        val notification = buildNotification(discreetMode = discreetMode, incidentId = incidentId)
+        val notification = buildNotification(
+            discreetMode = discreetMode,
+            incidentId = incidentId,
+            liveShareOnly = isLiveShareOnly,
+            recipientCount = recipientCount
+        )
 
         val promoted = startForegroundSafely(notification)
         if (!promoted) {
@@ -181,7 +202,12 @@ class EmergencyBackgroundService : Service() {
         manager.createNotificationChannel(discreetChannel)
     }
 
-    private fun buildNotification(discreetMode: Boolean, incidentId: String): Notification {
+    private fun buildNotification(
+        discreetMode: Boolean,
+        incidentId: String,
+        liveShareOnly: Boolean = false,
+        recipientCount: Int = 1
+    ): Notification {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -193,16 +219,18 @@ class EmergencyBackgroundService : Service() {
         )
 
         val channelId = if (discreetMode) CHANNEL_DISCREET_STANDBY else CHANNEL_ACTIVE_SOS
-        val title = if (discreetMode) {
-            "SafeHer Standby Protection"
-        } else {
-            "SafeHer Emergency SOS Active"
+        val title = when {
+            discreetMode -> "SafeHer Standby Protection"
+            liveShareOnly -> "SafeHer Live Location Sharing Active"
+            else -> "SafeHer Emergency SOS Active"
         }
-        val body = if (discreetMode) {
-            "Safety monitoring is running quietly in the background."
-        } else {
-            val tag = if (incidentId.isNotBlank()) " ($incidentId)" else ""
-            "Background location & BLE relay active$tag. Open SafeHer to verify PIN or dial 112."
+        val body = when {
+            discreetMode -> "Safety monitoring is running quietly in the background."
+            liveShareOnly -> "Sharing live GPS updates with $recipientCount authorized contact(s). Open SafeHer to stop sharing."
+            else -> {
+                val tag = if (incidentId.isNotBlank()) " ($incidentId)" else ""
+                "Background location & BLE relay active$tag. Open SafeHer to verify PIN or manually dial emergency services."
+            }
         }
 
         return NotificationCompat.Builder(this, channelId)

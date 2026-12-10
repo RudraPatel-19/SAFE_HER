@@ -579,10 +579,12 @@ suspend fun resendEmailVerificationSafe(user: FirebaseUser): EmailVerificationRe
 }
 
 /**
- * Signs out of Firebase Email/Password Auth and clears local offline session state cleanly inside [NonCancellable].
+ * Signs out of Firebase Auth, clears Jetpack Credential Manager state when [context] is provided,
+ * and cleans up local offline session state cleanly inside [NonCancellable].
  */
 fun performSafeSignOut(
     scope: CoroutineScope,
+    context: android.content.Context? = null,
     beforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
@@ -592,13 +594,15 @@ fun performSafeSignOut(
                 beforeSignOut()
             } catch (e: Exception) {
                 Log.w(EMAIL_AUTH_TAG, "Sign-out pre-cleanup warning: ${e::class.java.simpleName}")
-            } finally {
-                runCatching { Firebase.auth.signOut() }
-                    .onFailure { err ->
-                        Log.w(EMAIL_AUTH_TAG, "Firebase sign-out skipped: ${err::class.java.simpleName}")
-                    }
-                onSignOutComplete()
             }
+            if (context != null) {
+                clearGoogleCredentialState(context)
+            }
+            runCatching { Firebase.auth.signOut() }
+                .onFailure { err ->
+                    Log.w(EMAIL_AUTH_TAG, "Firebase sign-out skipped: ${err::class.java.simpleName}")
+                }
+            onSignOutComplete()
         }
     }
 }

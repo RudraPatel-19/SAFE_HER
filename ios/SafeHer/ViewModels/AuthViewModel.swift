@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Foundation
 
 @MainActor
@@ -15,11 +16,79 @@ final class AuthViewModel: ObservableObject {
 
     private let authRepository: AuthRepository
     private let firestoreRepository: FirestoreRepository
+    private let appleSignInHelper: AppleSignInHelper
 
-    init(authRepository: AuthRepository, firestoreRepository: FirestoreRepository) {
+    init(
+        authRepository: AuthRepository,
+        firestoreRepository: FirestoreRepository,
+        appleSignInHelper: AppleSignInHelper = AppleSignInHelper()
+    ) {
         self.authRepository = authRepository
         self.firestoreRepository = firestoreRepository
+        self.appleSignInHelper = appleSignInHelper
     }
+
+    // MARK: - Sign in with Apple
+
+    func prepareAppleSignInRequest(_ request: ASAuthorizationAppleIDRequest) {
+        errorMessage = nil
+        infoMessage = nil
+        isProviderOrNetworkUnavailable = false
+        appleSignInHelper.prepareRequest(request)
+    }
+
+    func handleAppleSignInCompletion(_ result: Result<ASAuthorization, Error>) async {
+        errorMessage = nil
+        infoMessage = nil
+        isProviderOrNetworkUnavailable = false
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let payload = try appleSignInHelper.handleAuthorizationResult(result)
+            let session = try await authRepository.signInWithApple(payload: payload)
+            await syncUserProfileNonDestructively(session: session)
+            infoMessage = session.isPrivateRelayEmail
+                ? "Signed in with Apple (Private Relay email protected)."
+                : "Signed in with Apple."
+        } catch let appleError as AppleSignInError {
+            switch appleError {
+            case .cancelled:
+                // Silent clean reset on user cancellation
+                errorMessage = nil
+            case .networkUnavailable:
+                isProviderOrNetworkUnavailable = true
+                errorMessage = appleError.localizedDescription
+            default:
+                errorMessage = appleError.localizedDescription
+            }
+        } catch let authError as AuthRepositoryError {
+            if authError == .appleCancelled {
+                errorMessage = nil
+            } else {
+                isProviderOrNetworkUnavailable = authError.isProviderOrNetworkUnavailable
+                errorMessage = authError.localizedDescription
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Checks whether a persisted Sign in with Apple session was revoked in iOS Settings.
+    func verifyAppleSessionOnLaunch() async {
+        guard let session = authRepository.currentSession,
+              session.linkedProviders.contains("apple.com") || session.authProvider == "apple.com" else {
+            return
+        }
+        guard let state = await appleSignInHelper.checkRevocationStatus() else { return }
+        if state == .revoked || state == .notFound {
+            appleSignInHelper.clearActiveAppleSessionMarker()
+            try? authRepository.signOut()
+            errorMessage = AuthRepositoryError.appleAuthorizationRevoked.localizedDescription
+        }
+    }
+
+    // MARK: - Email / Password Authentication
 
     func submit() async {
         errorMessage = nil
@@ -50,7 +119,7 @@ final class AuthViewModel: ObservableObject {
             password = ""
             confirmPassword = ""
             isProviderOrNetworkUnavailable = false
-            await ensureUserProfileExists(session: session)
+            await syncUserProfileNonDestructively(session: session)
             infoMessage = "Account created for \(session.email). A verification email was sent — you can continue using SafeHer now."
         } catch let authError as AuthRepositoryError {
             isProviderOrNetworkUnavailable = authError.isProviderOrNetworkUnavailable
@@ -68,7 +137,7 @@ final class AuthViewModel: ObservableObject {
             let session = try await authRepository.signIn(email: email, password: password)
             password = ""
             isProviderOrNetworkUnavailable = false
-            await ensureUserProfileExists(session: session)
+            await syncUserProfileNonDestructively(session: session)
         } catch let authError as AuthRepositoryError {
             isProviderOrNetworkUnavailable = authError.isProviderOrNetworkUnavailable
             errorMessage = authError.localizedDescription
@@ -114,7 +183,7 @@ final class AuthViewModel: ObservableObject {
         do {
             if let session = try await authRepository.reloadAndRefreshVerificationStatus() {
                 if session.isEmailVerified {
-                    await ensureUserProfileExists(session: session)
+                    await syncUserProfileNonDestructively(session: session)
                     infoMessage = "Email verified. SafeHer cloud sync is active."
                 } else {
                     infoMessage = "Email is still unverified. Check your spam folder or resend the link."
@@ -132,6 +201,7 @@ final class AuthViewModel: ObservableObject {
     func signOut() {
         errorMessage = nil
         infoMessage = nil
+        appleSignInHelper.clearActiveAppleSessionMarker()
         let uid = authRepository.currentSession?.uid
         Task {
             if let uid, !uid.isEmpty {
@@ -159,6 +229,7 @@ final class AuthViewModel: ObservableObject {
             await PushMessagingService.shared.removeTokenBeforeSignOut(uid: session.uid)
             try await firestoreRepository.deleteAccountData(uid: session.uid)
             try await authRepository.deleteAccount()
+            appleSignInHelper.clearActiveAppleSessionMarker()
             infoMessage = "Account and cloud records permanently deleted."
             return true
         } catch {
@@ -167,22 +238,9 @@ final class AuthViewModel: ObservableObject {
         }
     }
 
-    private func ensureUserProfileExists(session: AuthSession) async {
+    private func syncUserProfileNonDestructively(session: AuthSession) async {
         do {
-            if try await firestoreRepository.fetchUserProfile(uid: session.uid) == nil {
-                let fallbackName = session.displayName.isEmpty
-                    ? (fullName.isEmpty ? "SafeHer Member" : fullName)
-                    : session.displayName
-                let profile = UserProfileRecord(
-                    userId: session.uid,
-                    fullName: fallbackName,
-                    email: session.email
-                )
-                try await firestoreRepository.upsertUserProfile(
-                    profile,
-                    isEmailVerified: session.isEmailVerified
-                )
-            }
+            _ = try await firestoreRepository.syncUserProfileAfterAuth(session: session)
         } catch {
             // Non-fatal: user can still complete profile later from ProfileView.
         }

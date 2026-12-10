@@ -18,6 +18,9 @@ enum SafeHerCollection {
     static let notifications = "notifications"
     static let fcmTokens = "fcm_tokens"
     static let confirmations = "confirmations"
+    static let flags = "flags"
+    static let acknowledgments = "acknowledgments"
+    static let feedback = "feedback"
 }
 
 // MARK: - Enums (Exact wire strings validated by firestore.rules)
@@ -199,6 +202,43 @@ enum RelayLogStatus: String, Codable, CaseIterable {
     case syncedCloud = "SYNCED_CLOUD"
 }
 
+enum EmergencyLifecycleStatus: String, Codable, CaseIterable {
+    case created = "CREATED"
+    case processing = "PROCESSING"
+    case notificationSent = "NOTIFICATION_SENT"
+    case acknowledged = "ACKNOWLEDGED"
+    case responding = "RESPONDING"
+    case resolved = "RESOLVED"
+    case cancelled = "CANCELLED"
+    case failed = "FAILED"
+
+    var isTerminal: Bool {
+        self == .resolved || self == .cancelled
+    }
+}
+
+struct EmergencyAcknowledgmentRecord: Identifiable, Equatable {
+    var id: String { responderUid }
+    var incidentId: String
+    var responderUid: String
+    var responderName: String
+    var responseStatus: String
+    var note: String = ""
+    var acknowledgedAt: Date?
+
+    static func fromDocument(_ doc: DocumentSnapshot) -> EmergencyAcknowledgmentRecord? {
+        guard let data = doc.data() else { return nil }
+        return EmergencyAcknowledgmentRecord(
+            incidentId: (data["incidentId"] as? String) ?? "",
+            responderUid: (data["responderUid"] as? String) ?? doc.documentID,
+            responderName: (data["responderName"] as? String) ?? "Trusted Contact",
+            responseStatus: (data["responseStatus"] as? String) ?? "ACKNOWLEDGED",
+            note: (data["note"] as? String) ?? "",
+            acknowledgedAt: (data["acknowledgedAt"] as? Timestamp)?.dateValue()
+        )
+    }
+}
+
 // MARK: - 1. users/{uid}
 
 struct UserProfileRecord: Identifiable, Equatable {
@@ -219,20 +259,133 @@ struct UserProfileRecord: Identifiable, Equatable {
     var silentSosDefault: Bool = false
     var autoAudioRecord: Bool = false
     var trustedDevicesCount: Int = 1
+    var authProvider: String = "password"
+    var linkedProviders: [String] = []
+    var profileCompleted: Bool = false
+    var accountStatus: String = "ACTIVE"
+    var isPrivateRelayEmail: Bool = false
     var createdAt: Date?
     var updatedAt: Date?
 
+    static let defaultMemberName = "SafeHer Member"
+
+    /// Merges incoming authentication metadata into an existing `users/{uid}` document
+    /// without ever overwriting non-empty existing fields with blank returning Apple login values.
+    static func mergedNonDestructively(
+        existing: UserProfileRecord?,
+        uid: String,
+        incomingName: String,
+        incomingEmail: String,
+        incomingPhotoUri: String = "",
+        incomingPhone: String = "",
+        providerId: String,
+        providerIds: [String] = [],
+        emailVerified: Bool = true
+    ) -> UserProfileRecord {
+        let cleanName = InputValidator.sanitizePlainText(incomingName, maxLength: 80)
+        let cleanEmail = InputValidator.sanitizePlainText(incomingEmail, maxLength: 120)
+        let cleanPhoto = InputValidator.sanitizePlainText(incomingPhotoUri, maxLength: 500)
+        let cleanPhone = InputValidator.sanitizePlainText(incomingPhone, maxLength: 24)
+
+        let resolvedName: String
+        if let existing, !existing.fullName.isEmpty, existing.fullName != defaultMemberName {
+            resolvedName = existing.fullName
+        } else if !cleanName.isEmpty {
+            resolvedName = cleanName
+        } else if let existing, !existing.fullName.isEmpty {
+            resolvedName = existing.fullName
+        } else {
+            resolvedName = defaultMemberName
+        }
+
+        let resolvedEmail: String
+        if let existing, !existing.email.isEmpty {
+            resolvedEmail = existing.email
+        } else {
+            resolvedEmail = cleanEmail
+        }
+
+        let resolvedPhoto: String
+        if let existing, !existing.photoUri.isEmpty {
+            resolvedPhoto = existing.photoUri
+        } else {
+            resolvedPhoto = cleanPhoto
+        }
+
+        let resolvedPhone: String
+        if let existing, !existing.phone.isEmpty {
+            resolvedPhone = existing.phone
+        } else {
+            resolvedPhone = cleanPhone
+        }
+
+        var mergedProviders: [String] = []
+        let candidates = (existing?.linkedProviders ?? []) + providerIds + [providerId]
+        for raw in candidates {
+            let p = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !p.isEmpty && p != "firebase" && !mergedProviders.contains(p) {
+                mergedProviders.append(p)
+            }
+        }
+        if mergedProviders.count > 5 {
+            mergedProviders = Array(mergedProviders.prefix(5))
+        }
+
+        let normalizedProvider: String
+        if mergedProviders.count > 1 {
+            normalizedProvider = "multi"
+        } else if let only = mergedProviders.first,
+                  ["google.com", "apple.com", "password", "multi"].contains(only) {
+            normalizedProvider = only
+        } else {
+            normalizedProvider = "password"
+        }
+
+        let isRelay = AppleSignInHelper.isPrivateRelayEmail(resolvedEmail)
+            || (existing?.isPrivateRelayEmail ?? false)
+        let completed = !resolvedName.isEmpty
+            && resolvedName != defaultMemberName
+            && (!resolvedEmail.isEmpty || !resolvedPhone.isEmpty)
+        let status: String
+        if existing?.accountStatus == "DEACTIVATED" {
+            status = "DEACTIVATED"
+        } else if emailVerified || normalizedProvider == "apple.com" || normalizedProvider == "google.com" || normalizedProvider == "multi" {
+            status = "ACTIVE"
+        } else {
+            status = "PENDING_VERIFICATION"
+        }
+
+        var base = existing ?? UserProfileRecord(userId: uid, fullName: resolvedName, email: resolvedEmail)
+        base.userId = uid
+        base.fullName = resolvedName
+        base.email = resolvedEmail
+        base.phone = resolvedPhone
+        base.photoUri = resolvedPhoto
+        base.authProvider = normalizedProvider
+        base.linkedProviders = mergedProviders
+        base.profileCompleted = completed
+        base.accountStatus = status
+        base.isPrivateRelayEmail = isRelay
+        return base
+    }
+
     func toFirestoreData(isCreate: Bool) -> [String: Any] {
+        let allowedProviders = ["google.com", "apple.com", "password", "multi"]
+        let safeProvider = allowedProviders.contains(authProvider) ? authProvider : "password"
+        let allowedStatuses = ["ACTIVE", "PENDING_VERIFICATION", "DEACTIVATED"]
+        let safeStatus = allowedStatuses.contains(accountStatus) ? accountStatus : "ACTIVE"
+        let safeLinked = Array(linkedProviders.prefix(5))
+
         var data: [String: Any] = [
             "userId": userId,
-            "fullName": InputValidator.sanitizePlainText(fullName, maxLength: 100),
-            "email": InputValidator.sanitizePlainText(email, maxLength: 160),
-            "phone": InputValidator.sanitizePlainText(phone, maxLength: 30),
-            "dob": InputValidator.sanitizePlainText(dob, maxLength: 30),
-            "address": InputValidator.sanitizePlainText(address, maxLength: 240),
-            "bloodGroup": InputValidator.sanitizePlainText(bloodGroup, maxLength: 12),
-            "medicalNotes": InputValidator.sanitizePlainText(medicalNotes, maxLength: 500),
-            "photoUri": InputValidator.sanitizePlainText(photoUri, maxLength: 400),
+            "fullName": InputValidator.sanitizePlainText(fullName.isEmpty ? Self.defaultMemberName : fullName, maxLength: 80),
+            "email": InputValidator.sanitizePlainText(email, maxLength: 120),
+            "phone": InputValidator.sanitizePlainText(phone, maxLength: 24),
+            "dob": InputValidator.sanitizePlainText(dob, maxLength: 32),
+            "address": InputValidator.sanitizePlainText(address, maxLength: 200),
+            "bloodGroup": InputValidator.sanitizePlainText(bloodGroup, maxLength: 16),
+            "medicalNotes": InputValidator.sanitizePlainText(medicalNotes, maxLength: 300),
+            "photoUri": InputValidator.sanitizePlainText(photoUri, maxLength: 500),
             "language": language.rawValue,
             "twoFactorEnabled": twoFactorEnabled,
             "volunteerMode": volunteerMode,
@@ -240,6 +393,11 @@ struct UserProfileRecord: Identifiable, Equatable {
             "silentSosDefault": silentSosDefault,
             "autoAudioRecord": autoAudioRecord,
             "trustedDevicesCount": min(20, max(0, trustedDevicesCount)),
+            "authProvider": safeProvider,
+            "linkedProviders": safeLinked,
+            "profileCompleted": profileCompleted,
+            "accountStatus": safeStatus,
+            "isPrivateRelayEmail": isPrivateRelayEmail,
             "updatedAt": FieldValue.serverTimestamp()
         ]
         if isCreate {
@@ -267,6 +425,11 @@ struct UserProfileRecord: Identifiable, Equatable {
             silentSosDefault: (data["silentSosDefault"] as? Bool) ?? false,
             autoAudioRecord: (data["autoAudioRecord"] as? Bool) ?? false,
             trustedDevicesCount: (data["trustedDevicesCount"] as? Int) ?? 1,
+            authProvider: (data["authProvider"] as? String) ?? "password",
+            linkedProviders: (data["linkedProviders"] as? [String]) ?? [],
+            profileCompleted: (data["profileCompleted"] as? Bool) ?? false,
+            accountStatus: (data["accountStatus"] as? String) ?? "ACTIVE",
+            isPrivateRelayEmail: (data["isPrivateRelayEmail"] as? Bool) ?? false,
             createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
             updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
         )
@@ -658,6 +821,8 @@ struct EmergencyEventWritePayload: Equatable {
     var userId: String
     var emergencyType: EmergencyEventType
     var status: IncidentStatus
+    var lifecycleStatus: EmergencyLifecycleStatus = .created
+    var authorizedRecipientUids: [String] = []
     var location: EmergencyLocationPayload
     var locationAccuracy: Double
     var relayStatus: EmergencyRelayStatus
@@ -670,19 +835,19 @@ struct EmergencyEventWritePayload: Equatable {
             "updatedAt": FieldValue.serverTimestamp(),
             "emergencyType": emergencyType.rawValue,
             "status": status.rawValue,
+            "lifecycleStatus": lifecycleStatus.rawValue,
+            "authorizedRecipientUids": Array(Set(authorizedRecipientUids.filter { !$0.isEmpty && $0 != userId })).prefix(10).map { $0 },
             "location": location.toFirestoreMap(),
             "locationAccuracy": min(50_000.0, max(-1.0, locationAccuracy)),
             "relayStatus": relayStatus.rawValue
         ]
     }
 
-    /// Only includes the 5 mutable keys allowed by `firestore.rules` line 477:
-    /// `['status', 'location', 'locationAccuracy', 'relayStatus', 'updatedAt']`.
-    /// `emergencyType` is immutable on update by rule; duress escalation creates a dedicated DURESS event.
     func toFirestoreUpdateData() -> [String: Any] {
         [
             "updatedAt": FieldValue.serverTimestamp(),
             "status": status.rawValue,
+            "lifecycleStatus": lifecycleStatus.rawValue,
             "location": location.toFirestoreMap(),
             "locationAccuracy": min(50_000.0, max(-1.0, locationAccuracy)),
             "relayStatus": relayStatus.rawValue
@@ -783,10 +948,14 @@ struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
     var latitude: Double
     var longitude: Double
     var status: String
+    var expiresAtMs: Int64 = 0
     var createdAt: Date?
 
     func toFirestoreCreateData() -> [String: Any] {
-        [
+        let computedExpiry = expiresAtMs > 0
+            ? expiresAtMs
+            : Int64((Date().timeIntervalSince1970 + 3600) * 1000)
+        return [
             "requesterUid": requesterUid,
             "requesterName": InputValidator.sanitizePlainText(requesterName, maxLength: 80),
             "volunteerUid": volunteerUid,
@@ -796,6 +965,7 @@ struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
             "latitude": latitude,
             "longitude": longitude,
             "status": "PENDING",
+            "expiresAtMs": computedExpiry,
             "createdAt": FieldValue.serverTimestamp(),
             "updatedAt": FieldValue.serverTimestamp()
         ]
@@ -814,6 +984,7 @@ struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
             latitude: (data["latitude"] as? Double) ?? 0.0,
             longitude: (data["longitude"] as? Double) ?? 0.0,
             status: (data["status"] as? String) ?? "PENDING",
+            expiresAtMs: (data["expiresAtMs"] as? Int64) ?? 0,
             createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
         )
     }

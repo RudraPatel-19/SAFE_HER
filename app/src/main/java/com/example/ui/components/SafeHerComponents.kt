@@ -80,18 +80,32 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.ActivePurpleBorder
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.BrandEmergencyDark
 import com.example.ui.theme.BrandPrimary
-import com.example.ui.theme.BrandSecondary
+import com.example.ui.theme.LightLavenderBorder
+import com.example.ui.theme.MutedLavenderText
+import com.example.ui.theme.PrimaryBorder
 import com.example.ui.theme.SafeHerPrimaryGradient
 
-enum class SafeHerTab(val labelEn: String, val labelHi: String, val tag: String) {
-    HOME("Home", "होम", "tab_home"),
-    SAFE_ROUTES("Safe Routes", "सुरक्षित मार्ग", "tab_safe_routes"),
-    SOS("SOS", "SOS", "tab_sos"),
-    SAFE_PLACES("Safe Places", "सुरक्षित स्थान", "tab_safe_places"),
-    PROFILE("Profile", "प्रोफ़ाइल", "tab_profile")
+enum class SafeHerTab(
+    val labelEn: String,
+    val labelHi: String,
+    val labelGu: String,
+    val tag: String
+) {
+    HOME("Home", "होम", "હોમ", "tab_home"),
+    SAFE_ROUTES("Safe Routes", "सुरक्षित मार्ग", "સુરક્ષિત માર્ગ", "tab_safe_routes"),
+    SOS("SOS", "SOS", "SOS", "tab_sos"),
+    SAFE_PLACES("Safe Places", "सुरक्षित स्थान", "સુરક્ષિત સ્થળો", "tab_safe_places"),
+    PROFILE("Profile", "प्रोफ़ाइल", "પ્રોફાઇલ", "tab_profile");
+
+    fun labelFor(languageCode: String): String = when (languageCode.trim().lowercase()) {
+        "hi" -> labelHi
+        "gu" -> labelGu
+        else -> labelEn
+    }
 }
 
 /**
@@ -166,7 +180,7 @@ fun SafeHerSoftBackdrop(
 fun SafeHerCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
-    borderColor: Color = MaterialTheme.colorScheme.outline,
+    borderColor: Color = LightLavenderBorder,
     cornerRadius: Dp = 20.dp,
     elevation: Dp = 4.dp,
     content: @Composable ColumnScope.() -> Unit
@@ -337,7 +351,7 @@ fun SafeHerOutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    borderColor: Color = MaterialTheme.colorScheme.outline,
+    borderColor: Color = LightLavenderBorder,
     contentColor: Color = MaterialTheme.colorScheme.primary,
     iconTint: Color = contentColor,
     enabled: Boolean = true
@@ -483,7 +497,7 @@ fun SafeHerTextField(
             Text(
                 text = placeholder,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                color = MutedLavenderText
             )
         },
         leadingIcon = leadingIcon?.let {
@@ -502,13 +516,13 @@ fun SafeHerTextField(
         maxLines = maxLines,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            focusedBorderColor = ActivePurpleBorder,
+            unfocusedBorderColor = PrimaryBorder,
             focusedContainerColor = MaterialTheme.colorScheme.surface,
             unfocusedContainerColor = MaterialTheme.colorScheme.surface,
             focusedTextColor = MaterialTheme.colorScheme.onSurface,
             unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-            cursorColor = MaterialTheme.colorScheme.primary
+            cursorColor = ActivePurpleBorder
         ),
         modifier = modifier.fillMaxWidth()
     )
@@ -640,7 +654,8 @@ fun SafeHerBottomBar(
     isHindi: Boolean,
     sosActive: Boolean,
     unreadAlertsCount: Int,
-    onSelectTab: (SafeHerTab) -> Unit
+    onSelectTab: (SafeHerTab) -> Unit,
+    languageCode: String = if (isHindi) "hi" else "en"
 ) {
     val surfaceColor = MaterialTheme.colorScheme.surface
     val borderColor = MaterialTheme.colorScheme.outline
@@ -670,7 +685,7 @@ fun SafeHerBottomBar(
                 BottomBarItem(
                     tab = SafeHerTab.HOME,
                     selected = selectedTab == SafeHerTab.HOME,
-                    isHindi = isHindi,
+                    languageCode = languageCode,
                     activeIcon = Icons.Filled.Home,
                     inactiveIcon = Icons.Outlined.Home,
                     onClick = { onSelectTab(SafeHerTab.HOME) }
@@ -678,7 +693,7 @@ fun SafeHerBottomBar(
                 BottomBarItem(
                     tab = SafeHerTab.SAFE_ROUTES,
                     selected = selectedTab == SafeHerTab.SAFE_ROUTES,
-                    isHindi = isHindi,
+                    languageCode = languageCode,
                     activeIcon = Icons.Filled.Map,
                     inactiveIcon = Icons.Outlined.Map,
                     onClick = { onSelectTab(SafeHerTab.SAFE_ROUTES) }
@@ -709,7 +724,7 @@ fun SafeHerBottomBar(
                 BottomBarItem(
                     tab = SafeHerTab.SAFE_PLACES,
                     selected = selectedTab == SafeHerTab.SAFE_PLACES,
-                    isHindi = isHindi,
+                    languageCode = languageCode,
                     activeIcon = Icons.Filled.Place,
                     inactiveIcon = Icons.Outlined.Place,
                     badgeCount = unreadAlertsCount,
@@ -718,7 +733,7 @@ fun SafeHerBottomBar(
                 BottomBarItem(
                     tab = SafeHerTab.PROFILE,
                     selected = selectedTab == SafeHerTab.PROFILE,
-                    isHindi = isHindi,
+                    languageCode = languageCode,
                     activeIcon = Icons.Filled.Person,
                     inactiveIcon = Icons.Outlined.Person,
                     onClick = { onSelectTab(SafeHerTab.PROFILE) }
@@ -748,8 +763,8 @@ fun SafeHerBottomBar(
                 .clip(CircleShape)
                 .background(
                     Brush.verticalGradient(
-                        if (sosActive) listOf(BrandEmergencyDark, Color(0xFF991B1B))
-                        else listOf(Color(0xFFEF4444), BrandEmergency)
+                        if (sosActive) listOf(BrandEmergencyDark, BrandEmergencyDark)
+                        else listOf(BrandEmergency, BrandEmergencyDark)
                     )
                 )
                 .clickable(
@@ -778,7 +793,7 @@ fun SafeHerBottomBar(
 private fun BottomBarItem(
     tab: SafeHerTab,
     selected: Boolean,
-    isHindi: Boolean,
+    languageCode: String,
     activeIcon: ImageVector,
     inactiveIcon: ImageVector,
     badgeCount: Int = 0,
@@ -840,10 +855,12 @@ private fun BottomBarItem(
         }
         Spacer(Modifier.height(2.dp))
         Text(
-            text = if (isHindi) tab.labelHi else tab.labelEn,
+            text = tab.labelFor(languageCode),
             style = MaterialTheme.typography.labelSmall,
             color = contentTint,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -853,7 +870,8 @@ fun SafeHerNavigationRail(
     selectedTab: SafeHerTab,
     isHindi: Boolean,
     sosActive: Boolean,
-    onSelectTab: (SafeHerTab) -> Unit
+    onSelectTab: (SafeHerTab) -> Unit,
+    languageCode: String = if (isHindi) "hi" else "en"
 ) {
     NavigationRail(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -892,7 +910,7 @@ fun SafeHerNavigationRail(
                     selected = selectedTab == tab,
                     onClick = { onSelectTab(tab) },
                     icon = { Icon(icon, contentDescription = tab.labelEn) },
-                    label = { Text(if (isHindi) tab.labelHi else tab.labelEn) },
+                    label = { Text(tab.labelFor(languageCode), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     colors = NavigationRailItemDefaults.colors(
                         selectedIconColor = MaterialTheme.colorScheme.primary,
                         selectedTextColor = MaterialTheme.colorScheme.primary,

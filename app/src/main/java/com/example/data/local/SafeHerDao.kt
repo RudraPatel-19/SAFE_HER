@@ -31,6 +31,12 @@ interface SafeHerDao {
     @Query("UPDATE offline_sos_packets SET syncedToCloud = 1, deliveryStatus = 'SYNCED_CLOUD' WHERE packetId IN (:packetIds)")
     suspend fun markPacketsSynced(packetIds: List<String>)
 
+    @Query("DELETE FROM offline_sos_packets WHERE packetId = :packetId")
+    suspend fun deleteSosPacket(packetId: String)
+
+    @Query("DELETE FROM offline_sos_packets WHERE triggerType = :triggerType")
+    suspend fun deleteSosPacketsByTriggerType(triggerType: String)
+
     // Encrypted Local Evidence Vault
     @Query("SELECT * FROM local_evidence_items ORDER BY createdAtMs DESC")
     fun observeLocalEvidence(): Flow<List<LocalEvidenceEntity>>
@@ -138,11 +144,51 @@ interface SafeHerDao {
     @Query("UPDATE offline_community_reports SET syncedToCloud = 1, syncError = NULL WHERE reportId = :reportId")
     suspend fun markCommunityReportSynced(reportId: String)
 
-    @Query("UPDATE offline_community_reports SET syncError = :error WHERE reportId = :reportId")
-    suspend fun markCommunityReportSyncError(reportId: String, error: String)
+    @Query("UPDATE offline_community_reports SET syncError = :error, retryCount = retryCount + 1, lastAttemptAtMs = :attemptAtMs WHERE reportId = :reportId")
+    suspend fun markCommunityReportSyncError(
+        reportId: String,
+        error: String,
+        attemptAtMs: Long = System.currentTimeMillis()
+    )
 
     @Query("DELETE FROM offline_community_reports")
     suspend fun clearOfflineCommunityReports()
+
+    // Cached Trusted Guardians (read-only offline snapshot)
+    @Query("SELECT * FROM cached_guardians ORDER BY priority ASC")
+    fun observeCachedGuardians(): Flow<List<CachedGuardianEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedGuardians(guardians: List<CachedGuardianEntity>)
+
+    @Query("DELETE FROM cached_guardians")
+    suspend fun clearCachedGuardians()
+
+    @Transaction
+    suspend fun replaceCachedGuardians(guardians: List<CachedGuardianEntity>) {
+        clearCachedGuardians()
+        if (guardians.isNotEmpty()) {
+            upsertCachedGuardians(guardians)
+        }
+    }
+
+    // Cached Community Reports (read-only offline snapshot)
+    @Query("SELECT * FROM cached_community_reports ORDER BY createdAtMs DESC LIMIT 100")
+    fun observeCachedCommunityReports(): Flow<List<CachedCommunityReportEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedCommunityReports(reports: List<CachedCommunityReportEntity>)
+
+    @Query("DELETE FROM cached_community_reports")
+    suspend fun clearCachedCommunityReports()
+
+    @Transaction
+    suspend fun replaceCachedCommunityReports(reports: List<CachedCommunityReportEntity>) {
+        clearCachedCommunityReports()
+        if (reports.isNotEmpty()) {
+            upsertCachedCommunityReports(reports)
+        }
+    }
 
     /**
      * Batches synced-flag updates for both offline SOS packets and evidence items in a single
@@ -162,7 +208,8 @@ interface SafeHerDao {
     }
 
     /**
-     * Atomically clears user operational tables inside one Room transaction (preserves downloaded maps).
+     * Atomically clears user operational tables and sensitive offline caches inside one Room
+     * transaction on sign-out or account deletion (preserves downloaded map tiles).
      */
     @Transaction
     suspend fun clearAllTablesInTransaction() {
@@ -171,6 +218,8 @@ interface SafeHerDao {
         clearBreadcrumbs()
         clearAlerts()
         clearOfflineCommunityReports()
+        clearCachedGuardians()
+        clearCachedCommunityReports()
     }
 
     companion object {

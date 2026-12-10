@@ -1,82 +1,102 @@
 package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.safeher.shared.design.SafeHerDesignTokens
 
 // =============================================================================
-// SafeHer Lavender Personal Safety Design System Palette
-// Primary: #B57EDC | Secondary: #DCC6F5 | Accent: #8E5BBE
-// Background: #FFFFFF | Surface: #F8F6FA | Emergency: #E53935
+// Official SafeHer Purple-Lavender-White Design System Palette
+// Bound 1:1 to shared SafeHerDesignTokens (Single Source of Truth for Android & iOS)
+//
+// Primary Purple: #8B45D8 | Light Purple: #A855E8 | Deep Purple: #673AB7 | Accent: #9654D8
+// Lavender Canvas: #F7F2FF | Light Lavender: #F0E6FF | Soft: #F5EEFF | Card: #F3EAFF
+// Pure White: #FFFFFF | Primary Text: #241B4B | Secondary: #777783 | Muted: #A09BAA
+// Borders: #E5E1EA (Primary) | #DCC9F4 (Light Lavender) | #8B45D8 (Active)
 // =============================================================================
 
-// Core Brand Lavender Accents
-val BrandPrimary = Color(0xFFB57EDC)          // Primary Lavender (#B57EDC)
-val BrandPrimaryLight = Color(0xFFDCC6F5)     // Secondary Soft Lavender (#DCC6F5)
-val BrandPrimaryDark = Color(0xFF8E5BBE)      // Accent Deep Lavender (#8E5BBE)
-val BrandPrimarySoft = Color(0xFFF5EEFC)      // Ultra-soft Lavender Container
-val BrandPrimaryBorder = Color(0xFFE6DAF5)    // Hairline Lavender Border
+// A. Official Primary Purple Colors
+val PrimaryPurple = Color(SafeHerDesignTokens.Colors.PRIMARY_PURPLE_HEX)             // #8B45D8
+val LightPurple = Color(SafeHerDesignTokens.Colors.LIGHT_PURPLE_HEX)                 // #A855E8
+val DeepPurple = Color(SafeHerDesignTokens.Colors.DEEP_PURPLE_HEX)                   // #673AB7
+val PurpleAccent = Color(SafeHerDesignTokens.Colors.PURPLE_ACCENT_HEX)               // #9654D8
 
-val BrandSecondary = Color(0xFFDCC6F5)        // Secondary Lavender (#DCC6F5)
-val BrandSecondaryDark = Color(0xFF70419E)    // High-contrast Pressed Accent
-val BrandSecondarySoft = Color(0xFFF8F6FA)    // Soft Lavender Surface (#F8F6FA)
+// B. Official Lavender Background Colors
+val MainLavender = Color(SafeHerDesignTokens.Colors.MAIN_LAVENDER_HEX)               // #F7F2FF
+val LightLavenderBg = Color(SafeHerDesignTokens.Colors.LIGHT_LAVENDER_HEX)           // #F0E6FF
+val SoftLavender = Color(SafeHerDesignTokens.Colors.SOFT_LAVENDER_HEX)               // #F5EEFF
+val LavenderCardBg = Color(SafeHerDesignTokens.Colors.LAVENDER_CARD_HEX)             // #F3EAFF
 
-// Semantic Safety Status Colors
-val BrandSuccess = Color(0xFF4CAF50)          // SafeHer Success Green (#4CAF50)
-val BrandSuccessDark = Color(0xFF2E7D32)      // Accessible Success text
-val BrandSuccessSoft = Color(0xFFE8F5E9)      // Soft Success Tint
+// C. Official White Surface
+val PureWhite = Color(SafeHerDesignTokens.Colors.PURE_WHITE_HEX)                     // #FFFFFF
 
-val BrandWarning = Color(0xFFF59E0B)          // Amber (#F59E0B)
-val BrandWarningDark = Color(0xFFB45309)      // Accessible Amber text
-val BrandWarningSoft = Color(0xFFFFFBEB)      // Soft Amber Tint
+// D. Official Text Colors
+val PrimaryNavyText = Color(SafeHerDesignTokens.Colors.PRIMARY_TEXT_HEX)             // #241B4B
+val SecondaryGrayText = Color(SafeHerDesignTokens.Colors.SECONDARY_TEXT_HEX)         // #777783
+val MutedLavenderText = Color(SafeHerDesignTokens.Colors.MUTED_TEXT_HEX)             // #A09BAA
 
-val BrandEmergency = Color(0xFFE53935)        // Emergency Red (#E53935)
-val BrandEmergencyDark = Color(0xFFC62828)    // Deep Emergency Red
-val BrandEmergencySoft = Color(0xFFFDEDED)    // Soft Emergency Tint
+// E. Official Border & Divider Colors
+val PrimaryBorder = Color(SafeHerDesignTokens.Colors.PRIMARY_BORDER_HEX)             // #E5E1EA
+val LightLavenderBorder = Color(SafeHerDesignTokens.Colors.LIGHT_LAVENDER_BORDER_HEX)// #DCC9F4
+val ActivePurpleBorder = Color(SafeHerDesignTokens.Colors.ACTIVE_PURPLE_BORDER_HEX)  // #8B45D8
 
-// Light Mode Surfaces & Typography Neutrals
-val LavenderCanvas = Color(0xFFFFFFFF)        // Clean White Background (#FFFFFF)
-val LightLavender = Color(0xFFF8F6FA)         // Soft Lavender Surface (#F8F6FA)
-val SurfaceWhite = Color(0xFFFFFFFF)          // Crisp White Card Surface (#FFFFFF)
-val LavenderSurfaceMuted = Color(0xFFF8F6FA)  // Soft Lavender Surface (#F8F6FA)
-val LavenderHairlineBorder = Color(0xFFECE6F2)// Soft Neutral Lavender Border
-val DarkNavyText = Color(0xFF1F1633)          // High-contrast Deep Plum-Navy Text
-val SecondaryGrayText = Color(0xFF6B657A)     // Muted Lavender-Slate Secondary Text
-val MutedLavenderText = Color(0xFF9790A6)     // Placeholder / Muted Text
+// Official SafeHer Gradients
+val SafeHerPrimaryGradient = listOf(LightPurple, PrimaryPurple)                      // #A855E8 -> #8B45D8
+val SafeHerDeepGradient = listOf(PurpleAccent, DeepPurple)                           // #9654D8 -> #673AB7
 
-// Dark Mode Surfaces & Typography Neutrals (Deep Plum-Indigo Harmony)
-val DarkSlateCanvas = Color(0xFF130E1F)       // Deep Plum Canvas
-val DarkSlateSurface = Color(0xFF1C152B)      // Elevated Plum Surface
-val DarkSlateCard = Color(0xFF261D38)         // Card Surface
-val DarkSlateBorder = Color(0xFF3C2F54)       // Subtle Violet Border
-val DarkSlateTextPrimary = Color(0xFFF8F6FA)  // High-contrast Soft Lavender White
-val DarkSlateTextSecondary = Color(0xFFB8AFC9)// Muted Lavender-Gray Secondary Text
+// Core Brand Aliases (mapped strictly to the Official SafeHer Palette)
+val BrandPrimary = PrimaryPurple                                                     // #8B45D8
+val BrandPrimaryLight = LightPurple                                                  // #A855E8
+val BrandPrimaryDark = DeepPurple                                                    // #673AB7
+val BrandPrimarySoft = LavenderCardBg                                                // #F3EAFF
+val BrandPrimaryBorder = LightLavenderBorder                                         // #DCC9F4
 
-// Primary Signature Brand Gradient (#B57EDC -> #8E5BBE)
-val SafeHerPrimaryGradient = listOf(BrandPrimary, BrandPrimaryDark)
+val BrandSecondary = PurpleAccent                                                    // #9654D8
+val BrandSecondaryDark = DeepPurple                                                  // #673AB7
+val BrandSecondarySoft = MainLavender                                                // #F7F2FF
 
-// =============================================================================
-// Semantic Aliases (100% consistent across all screens & legacy references)
-// =============================================================================
-val SlateCanvas = LavenderCanvas
-val SlateSurfaceMuted = LavenderSurfaceMuted
-val SlateBorder = LavenderHairlineBorder
-val SlateTextPrimary = DarkNavyText
+// Unified Purple-Lavender Status Tokens (no off-brand green/amber decorative themes)
+val BrandSuccess = PrimaryPurple                                                     // #8B45D8
+val BrandSuccessDark = DeepPurple                                                    // #673AB7
+val BrandSuccessSoft = LavenderCardBg                                                // #F3EAFF
+
+val BrandWarning = PurpleAccent                                                      // #9654D8
+val BrandWarningDark = DeepPurple                                                    // #673AB7
+val BrandWarningSoft = SoftLavender                                                  // #F5EEFF
+
+// Functional-Only Emergency SOS Red (strictly for SOS actions & critical error states)
+val BrandEmergency = Color(SafeHerDesignTokens.Colors.EMERGENCY_SOS_HEX)             // #E53935
+val BrandEmergencyDark = Color(SafeHerDesignTokens.Colors.EMERGENCY_SOS_DARK_HEX)    // #C62828
+val BrandEmergencySoft = Color(SafeHerDesignTokens.Colors.EMERGENCY_SOS_SOFT_HEX)    // #FDEDED
+
+// Unified Surface & Typography Aliases
+val LavenderCanvas = MainLavender                                                    // #F7F2FF
+val LightLavender = LightLavenderBg                                                  // #F0E6FF
+val SurfaceWhite = PureWhite                                                         // #FFFFFF
+val LavenderSurfaceMuted = SoftLavender                                              // #F5EEFF
+val LavenderHairlineBorder = PrimaryBorder                                           // #E5E1EA
+val DarkNavyText = PrimaryNavyText                                                   // #241B4B
+
+// Screen Semantic Aliases (100% consistent across all screens)
+val SlateCanvas = MainLavender
+val SlateSurfaceMuted = SoftLavender
+val SlateBorder = PrimaryBorder
+val SlateTextPrimary = PrimaryNavyText
 val SlateTextSecondary = SecondaryGrayText
 val SlateTextMuted = MutedLavenderText
 
-val LavenderMist = LightLavender
-val LavenderSurfaceTint = BrandPrimarySoft
-val LavenderChipBg = BrandPrimarySoft
-val CardWhite = SurfaceWhite
-val CardBorderLavender = LavenderHairlineBorder
-val InputBorderLavender = LavenderHairlineBorder
+val LavenderMist = LightLavenderBg
+val LavenderSurfaceTint = LavenderCardBg
+val LavenderChipBg = LavenderCardBg
+val CardWhite = PureWhite
+val CardBorderLavender = LightLavenderBorder
+val InputBorderLavender = PrimaryBorder
 
-val RoyalViolet = BrandPrimaryDark
-val RoyalVioletLight = BrandPrimary
-val RoyalVioletDark = BrandPrimaryDark
-val RoyalVioletDeep = BrandSecondaryDark
-val VioletGlow = BrandSecondary
+val RoyalViolet = PrimaryPurple
+val RoyalVioletLight = LightPurple
+val RoyalVioletDark = DeepPurple
+val RoyalVioletDeep = DeepPurple
+val VioletGlow = LightLavenderBg
 
-val MidnightIndigo = DarkNavyText
+val MidnightIndigo = PrimaryNavyText
 val SlateLavender = SecondaryGrayText
 val MutedLilacText = MutedLavenderText
 
@@ -84,25 +104,17 @@ val SosCrimson = BrandEmergency
 val SosCrimsonDark = BrandEmergencyDark
 val SosCrimsonSoft = BrandEmergencySoft
 
-val SafeEmerald = BrandSuccess
-val SafeEmeraldSoft = BrandSuccessSoft
+val SafeEmerald = PrimaryPurple
+val SafeEmeraldSoft = LavenderCardBg
 
-val AmberWarn = BrandWarning
-val AmberWarnSoft = BrandWarningSoft
+val AmberWarn = PurpleAccent
+val AmberWarnSoft = SoftLavender
 
-val CommunityBlue = BrandPrimaryDark
-val CommunityBlueSoft = BrandPrimarySoft
+val CommunityBlue = DeepPurple
+val CommunityBlueSoft = LavenderCardBg
 
 // Map Vector Surface Colors (Soft Lavender-Neutral Cartography)
-val MapBaseBg = Color(0xFFF8F6FA)
-val MapParkSage = Color(0xFFDCFCE7)
-val MapWaterMist = Color(0xFFEBE0FA)
-val MapBlockNeutral = Color(0xFFEEE8F6)
-
-// Dark Theme Legacy Aliases
-val DarkLavenderBg = DarkSlateCanvas
-val DarkLavenderSurface = DarkSlateSurface
-val DarkLavenderCard = DarkSlateCard
-val DarkBorderViolet = DarkSlateBorder
-val DarkTextPrimary = DarkSlateTextPrimary
-val DarkTextSecondary = DarkSlateTextSecondary
+val MapBaseBg = MainLavender
+val MapParkSage = LightLavenderBg
+val MapWaterMist = LavenderCardBg
+val MapBlockNeutral = SoftLavender

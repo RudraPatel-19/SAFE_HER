@@ -21,6 +21,11 @@
         "silentSosDefault": { "type": "boolean", "description": "Whether silent SOS mode is preferred." },
         "autoAudioRecord": { "type": "boolean", "description": "Consent flag for automatic SOS audio recording." },
         "trustedDevicesCount": { "type": "integer", "description": "Number of trusted devices." },
+        "authProvider": { "type": "string", "enum": ["google.com", "apple.com", "password", "multi"], "description": "Primary or multi-provider Firebase Auth identifier." },
+        "linkedProviders": { "type": "array", "items": { "type": "string" }, "description": "Deduplicated list of linked Firebase provider IDs." },
+        "profileCompleted": { "type": "boolean", "description": "True when display name and primary contact identifier are populated." },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "PENDING_VERIFICATION", "DEACTIVATED"], "description": "Lifecycle state of the SafeHer account." },
+        "isPrivateRelayEmail": { "type": "boolean", "description": "True when authenticated via Apple Hide My Email private relay." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },

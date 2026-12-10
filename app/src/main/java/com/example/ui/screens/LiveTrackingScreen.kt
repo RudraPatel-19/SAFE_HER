@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
@@ -47,12 +48,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.HardwareStatus
 import com.example.data.cloud.LiveLocationShare
+import com.example.data.cloud.SafeJourneyRecord
 import com.example.data.cloud.TrustedGuardian
 import com.example.ui.components.SafeHerCard
 import com.example.ui.theme.BrandPrimaryDark
 import com.example.ui.theme.BrandSuccess
 import com.example.ui.theme.BrandSuccessDark
 import com.example.ui.theme.BrandSuccessSoft
+import com.example.ui.theme.BrandWarningDark
+import com.example.ui.theme.BrandWarningSoft
 import com.example.ui.theme.SosCrimson
 import com.example.viewmodel.ActiveJourneyUiState
 import java.text.SimpleDateFormat
@@ -71,7 +75,13 @@ fun LiveTrackingScreen(
     onToggleGuardianLiveShare: (TrustedGuardian, Boolean) -> Unit,
     onShareLiveLocationIntent: () -> Unit,
     onOpenEmergencyContacts: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onRevokeRecipientEmail: (String) -> Unit = {},
+    journeyHistory: List<SafeJourneyRecord> = emptyList(),
+    onRequestLocationPermission: () -> Unit = {},
+    onOpenLocationSettings: () -> Unit = {},
+    onOpenSafeRoutes: () -> Unit = {},
+    onEndActiveJourney: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -178,6 +188,32 @@ fun LiveTrackingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    if (!hardwareStatus.locationAvailable) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onRequestLocationPermission,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_tracking_request_permission_btn")
+                            ) {
+                                Text("Grant Location")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenLocationSettings,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_tracking_location_settings_btn")
+                            ) {
+                                Text("GPS Settings")
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -267,11 +303,31 @@ fun LiveTrackingScreen(
                     }
 
                     if (myLocationShare != null && myLocationShare.active && myLocationShare.expiresAtMs > 0L) {
+                        val remainingMins = ((myLocationShare.expiresAtMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
                         Text(
-                            text = "Expires at ${timeFmt.format(Date(myLocationShare.expiresAtMs))} • Shared with ${myLocationShare.sharedWithEmails.size} email(s)",
+                            text = "Expires at ${timeFmt.format(Date(myLocationShare.expiresAtMs))} (${remainingMins}m left) • Shared with ${myLocationShare.sharedWithEmails.size} email(s)",
                             style = MaterialTheme.typography.labelSmall,
                             color = BrandSuccessDark
                         )
+                        if (myLocationShare.sharedWithEmails.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(myLocationShare.sharedWithEmails, key = { it }) { email ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { onRevokeRecipientEmail(email) },
+                                        label = { Text(email) },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Revoke $email",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("revoke_share_$email")
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -393,6 +449,127 @@ fun LiveTrackingScreen(
                             onCheckedChange = { enabled -> onToggleGuardianLiveShare(guardian, enabled) },
                             modifier = Modifier.testTag("live_share_switch_${guardian.id}")
                         )
+                    }
+                }
+            }
+        }
+
+        // Active Journey & Tracking History (Firestore users/{uid}/journeys)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Journey Tracking & History (${journeyHistory.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedButton(
+                    onClick = onOpenSafeRoutes,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("live_tracking_start_journey_btn")
+                ) {
+                    Text(if (activeJourney.active) "View Map" else "Start Journey")
+                }
+            }
+        }
+
+        if (activeJourney.active) {
+            item {
+                SafeHerCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Active Journey: ${activeJourney.destinationLabel.ifBlank { "In Progress" }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(color = BrandSuccessSoft, shape = RoundedCornerShape(999.dp)) {
+                                Text(
+                                    text = "ACTIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BrandSuccessDark,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Route: ${activeJourney.selectedRoute?.label ?: "Safe Route"} • ETA ${activeJourney.etaRemainingMin} min • Missed check-ins: ${activeJourney.missedCheckIns}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Button(
+                            onClick = onEndActiveJourney,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandPrimaryDark),
+                            modifier = Modifier.testTag("live_tracking_end_journey_btn")
+                        ) {
+                            Text("Mark Arrived & End Journey")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (journeyHistory.isEmpty()) {
+            item {
+                SafeHerCard {
+                    Text(
+                        text = "No past journeys recorded yet. Start a Safe Route from the Map tab to track ETA and check-ins.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(journeyHistory.take(12), key = { it.id }) { journey ->
+                val dateLabel = journey.createdAt?.toDate()?.let { timeFmt.format(it) } ?: "Recorded"
+                val statusColors = when (journey.status.uppercase()) {
+                    "COMPLETED" -> BrandSuccessSoft to BrandSuccessDark
+                    "ACTIVE" -> MaterialTheme.colorScheme.primaryContainer to BrandPrimaryDark
+                    else -> BrandWarningSoft to BrandWarningDark
+                }
+                SafeHerCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "${journey.originLabel.ifBlank { "Origin" }} -> ${journey.destinationLabel.ifBlank { "Destination" }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${journey.routeType} • ${journey.etaMinutes} min • $dateLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(color = statusColors.first, shape = RoundedCornerShape(999.dp)) {
+                            Text(
+                                text = journey.status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColors.second,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

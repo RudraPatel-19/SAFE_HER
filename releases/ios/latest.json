@@ -1,0 +1,23 @@
+{
+  "platform": "ios",
+  "appName": "SafeHer",
+  "bundleId": "com.safeher.ios.app",
+  "versionName": "1.0.0",
+  "buildNumber": "1",
+  "minIosVersion": "iOS 17.0",
+  "releaseDate": "2026-12-10",
+  "distributionChannel": "pending",
+  "appStoreUrl": null,
+  "testFlightUrl": null,
+  "releaseNotes": [
+    "Standardized Purple-Lavender-White branding and login screen matching Android.",
+    "Official Sign in with Apple authentication + Email/Password synchronized to shared Firebase backend.",
+    "Emergency SOS with Keychain-stored 4-digit Normal & Duress PINs, MapKit Safe Routes, and CoreBluetooth relay.",
+    "English, Hindi, and Gujarati localization support."
+  ],
+  "requirementsSummary": [
+    "Distributed exclusively via the Apple App Store or official Apple TestFlight invitations.",
+    "Direct raw IPA downloads are not offered for general installation.",
+    "No developer tools (Xcode or CocoaPods) are required to install from App Store or TestFlight."
+  ]
+}

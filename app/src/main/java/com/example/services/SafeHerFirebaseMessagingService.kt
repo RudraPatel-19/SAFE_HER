@@ -100,7 +100,7 @@ class SafeHerFirebaseMessagingService : FirebaseMessagingService() {
                     platform = "ANDROID"
                 )
             }.onFailure { err ->
-                Log.w(TAG, "Failed syncing refreshed FCM token for $uid: ${err.message}")
+                Log.w(TAG, "Failed syncing refreshed FCM token (${err::class.java.simpleName})")
             }
         }
     }

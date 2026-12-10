@@ -46,11 +46,10 @@ final class FirestoreRepository {
     }
 
     func upsertUserProfile(_ profile: UserProfileRecord, isEmailVerified: Bool) async throws {
-        guard isEmailVerified else { throw FirestoreRepositoryError.emailNotVerified }
         if let err = InputValidator.validateFullName(profile.fullName) {
             throw FirestoreRepositoryError.validation(err)
         }
-        if let err = InputValidator.validateEmail(profile.email) {
+        if !profile.email.isEmpty, let err = InputValidator.validateEmail(profile.email) {
             throw FirestoreRepositoryError.validation(err)
         }
         if let err = InputValidator.validatePhone(profile.phone, required: false) {
@@ -60,7 +59,42 @@ final class FirestoreRepository {
         let docRef = db.collection(SafeHerCollection.users).document(profile.userId)
         let existing = try? await docRef.getDocument()
         let isCreate = !(existing?.exists ?? false)
-        try await docRef.setData(profile.toFirestoreData(isCreate: isCreate), merge: !isCreate)
+        var payload = profile.toFirestoreData(isCreate: isCreate)
+        if !isCreate {
+            payload.removeValue(forKey: "userId")
+            payload.removeValue(forKey: "createdAt")
+            try await docRef.updateData(payload)
+        } else {
+            try await docRef.setData(payload, merge: false)
+        }
+    }
+
+    /// Synchronizes `users/{uid}` non-destructively after Sign in with Apple or Email/Password auth.
+    /// Guarantees returning Apple logins (which omit name/email) never overwrite existing non-empty fields.
+    func syncUserProfileAfterAuth(session: AuthSession) async throws -> UserProfileRecord {
+        let db = try firebaseConfig.firestore()
+        let docRef = db.collection(SafeHerCollection.users).document(session.uid)
+        let snapshot = try? await docRef.getDocument()
+        let existing = snapshot.flatMap(UserProfileRecord.fromDocument)
+        let merged = UserProfileRecord.mergedNonDestructively(
+            existing: existing,
+            uid: session.uid,
+            incomingName: session.displayName,
+            incomingEmail: session.email,
+            incomingPhotoUri: session.photoUrl,
+            providerId: session.authProvider,
+            providerIds: session.linkedProviders,
+            emailVerified: session.isEmailVerified
+        )
+        if existing == nil {
+            try await docRef.setData(merged.toFirestoreData(isCreate: true), merge: false)
+        } else {
+            var updatePayload = merged.toFirestoreData(isCreate: false)
+            updatePayload.removeValue(forKey: "userId")
+            updatePayload.removeValue(forKey: "createdAt")
+            try await docRef.updateData(updatePayload)
+        }
+        return merged
     }
 
     // MARK: - 2. Guardians / Emergency Contacts (users/{uid}/guardians/{guardianId})
@@ -428,6 +462,26 @@ final class FirestoreRepository {
             .document(uid)
             .setData([
                 "uid": uid,
+                "reportId": reportId,
+                "createdAt": FieldValue.serverTimestamp()
+            ], merge: false)
+    }
+
+    func flagCommunityReport(reportId: String, uid: String, reason: String, details: String = "") async throws {
+        guard !reportId.isEmpty, !uid.isEmpty else { return }
+        let allowed = Set(["INACCURATE", "SPAM", "ABUSIVE", "DUPLICATE", "RESOLVED_ON_SITE"])
+        let cleanReason = allowed.contains(reason.uppercased()) ? reason.uppercased() : "INACCURATE"
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.communityReports)
+            .document(reportId)
+            .collection(SafeHerCollection.flags)
+            .document(uid)
+            .setData([
+                "flaggerUid": uid,
+                "reportId": reportId,
+                "reason": cleanReason,
+                "details": InputValidator.sanitizePlainText(details, maxLength: 300),
                 "createdAt": FieldValue.serverTimestamp()
             ], merge: false)
     }
@@ -489,6 +543,43 @@ final class FirestoreRepository {
             .updateData(payload.toFirestoreUpdateData())
     }
 
+    func getEmergencyEventStatus(incidentId: String) async -> IncidentStatus? {
+        guard !incidentId.isEmpty, let db = try? firebaseConfig.firestore() else { return nil }
+        guard let snap = try? await db
+            .collection(SafeHerCollection.emergencyEvents)
+            .document(incidentId)
+            .getDocument(),
+            snap.exists,
+            let raw = snap.data()?["status"] as? String
+        else { return nil }
+        return IncidentStatus(rawValue: raw)
+    }
+
+    func acknowledgeEmergencyIncident(
+        incidentId: String,
+        responderUid: String,
+        responderName: String,
+        responseStatus: String = "ACKNOWLEDGED",
+        note: String = ""
+    ) async throws {
+        guard !incidentId.isEmpty, !responderUid.isEmpty else { return }
+        let normalized = responseStatus.uppercased() == "RESPONDING" ? "RESPONDING" : "ACKNOWLEDGED"
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.emergencyEvents)
+            .document(incidentId)
+            .collection(SafeHerCollection.acknowledgments)
+            .document(responderUid)
+            .setData([
+                "incidentId": incidentId,
+                "responderUid": responderUid,
+                "responderName": InputValidator.sanitizePlainText(responderName, maxLength: 80),
+                "responseStatus": normalized,
+                "note": InputValidator.sanitizePlainText(note, maxLength: 240),
+                "acknowledgedAt": FieldValue.serverTimestamp()
+            ], merge: true)
+    }
+
     // MARK: - 10. Emergency Relay Logs (emergency_relay_logs/{relayLogId})
 
     func createRelayLog(_ record: EmergencyRelayLogRecord, isEmailVerified: Bool) async throws {
@@ -503,6 +594,7 @@ final class FirestoreRepository {
     // MARK: - 11. Complete Owner Account Data Deletion
 
     /// Deletes all user-owned Firestore documents across subcollections and top-level owner collections.
+    /// Intentionally excludes `usage` because `firestore.rules` forbids client deletion to prevent AI quota resets.
     func deleteAccountData(uid: String) async throws {
         let db = try firebaseConfig.firestore()
         let userDoc = db.collection(SafeHerCollection.users).document(uid)
@@ -514,8 +606,8 @@ final class FirestoreRepository {
             SafeHerCollection.journeys,
             SafeHerCollection.notifications,
             SafeHerCollection.fcmTokens,
-            SafeHerCollection.usage,
-            SafeHerCollection.evidence
+            SafeHerCollection.evidence,
+            SafeHerCollection.feedback
         ] {
             let snap = try await userDoc.collection(sub).getDocuments()
             refs.append(contentsOf: snap.documents.map(\.reference))
@@ -551,5 +643,49 @@ final class FirestoreRepository {
             }
             try await batch.commit()
         }
+    }
+
+    // MARK: - 12. Owner-Private In-App User Feedback (users/{uid}/feedback/{feedbackId})
+
+    func submitUserFeedback(
+        uid: String,
+        type: String,
+        category: String,
+        rating: Int,
+        message: String,
+        appVersion: String
+    ) async throws -> String {
+        let allowedTypes = Set(["FEEDBACK", "BUG_REPORT", "FEATURE_REQUEST"])
+        let allowedCategories = Set(["UI_UX", "LOGIN", "SOS", "LOCATION", "NOTIFICATION", "PERFORMANCE", "OTHER"])
+        let cleanType = allowedTypes.contains(type.uppercased()) ? type.uppercased() : "FEEDBACK"
+        let cleanCategory = allowedCategories.contains(category.uppercased()) ? category.uppercased() : "OTHER"
+        let clampedRating = max(0, min(5, rating))
+        let cleanMessage = InputValidator.sanitizePlainText(message, maxLength: 1200)
+        guard cleanMessage.count >= 10 else {
+            throw NSError(
+                domain: "SafeHerFeedback",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "Please provide at least 10 characters so our team can investigate."]
+            )
+        }
+        let cleanVersion = InputValidator.sanitizePlainText(appVersion, maxLength: 24)
+        let feedbackId = "fb_\(Int(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(8))"
+        let db = try firebaseConfig.firestore()
+        try await db
+            .collection(SafeHerCollection.users)
+            .document(uid)
+            .collection(SafeHerCollection.feedback)
+            .document(feedbackId)
+            .setData([
+                "userId": uid,
+                "type": cleanType,
+                "category": cleanCategory,
+                "rating": clampedRating,
+                "message": cleanMessage,
+                "platform": "IOS",
+                "appVersion": cleanVersion.isEmpty ? "1.0.0" : cleanVersion,
+                "createdAt": FieldValue.serverTimestamp()
+            ], merge: false)
+        return feedbackId
     }
 }

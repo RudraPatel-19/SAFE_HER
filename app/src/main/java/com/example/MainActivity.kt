@@ -6,6 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -94,12 +95,17 @@ import com.example.features.sos.pin.FourDigitEmergencyPinDialog
 import com.example.ui.components.SafeHerBottomBar
 import com.example.ui.components.SafeHerNavigationRail
 import com.example.ui.components.SafeHerTab
+import com.example.ui.navigation.SafeHerNavState
+import com.example.ui.navigation.SubOverlayScreen
 import com.example.ui.screens.AiSafetyAssistantScreen
 import com.example.ui.screens.AlertsCommunityScreen
 import com.example.ui.screens.EmailVerificationRequiredScreen
 import com.example.ui.screens.EvidenceVaultScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.IdentityPinVerificationScreen
+import com.example.ui.screens.FeedbackSupportScreen
+import com.example.ui.screens.LegalAndPrivacyScreen
+import com.example.ui.screens.LegalDocumentTab
 import com.example.ui.screens.LiveTrackingScreen
 import com.example.ui.screens.OfflineEmergencyScreen
 import com.example.ui.screens.OfflineMapsScreen
@@ -124,20 +130,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
-
-private enum class SubOverlayScreen {
-    NONE,
-    GUARDIANS,
-    VAULT,
-    GUIDES,
-    AI_ASSISTANT,
-    ONBOARDING_TOUR,
-    SAFETY_SCORE,
-    LIVE_TRACKING,
-    OFFLINE_EMERGENCY,
-    OFFLINE_MAPS,
-    INCIDENT_REPORTING
-}
 
 class MainActivity : FragmentActivity() {
     private val pendingDeepLink = mutableStateOf<SafeDeepLinkTarget?>(null)
@@ -277,14 +269,10 @@ private fun SafeHerRootApp(
     var authInFlight by remember { mutableStateOf(false) }
     val isSignedIn = currentUser != null || rootPrefs.hasLocalSession
 
-    DisposableEffect(rootPrefs.darkModeEnabled) {
+    DisposableEffect(Unit) {
         val activity = context as? androidx.activity.ComponentActivity
         if (activity != null) {
-            val barStyle = if (rootPrefs.darkModeEnabled) {
-                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-            } else {
-                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-            }
+            val barStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
             activity.enableEdgeToEdge(
                 statusBarStyle = barStyle,
                 navigationBarStyle = barStyle
@@ -294,7 +282,7 @@ private fun SafeHerRootApp(
     }
 
     SafeHerTheme(
-        darkTheme = rootPrefs.darkModeEnabled,
+        darkTheme = false,
         highContrast = rootPrefs.highContrastEnabled
     ) {
         when {
@@ -542,6 +530,11 @@ private fun AuthenticatedSafeHerShell(
     val myLocationShare by viewModel.myLocationShare.collectAsStateWithLifecycle()
     val incomingLocationShares by viewModel.incomingLocationShares.collectAsStateWithLifecycle()
     val assistanceRequests by viewModel.assistanceRequests.collectAsStateWithLifecycle()
+    val incomingEmergencyAlerts by viewModel.incomingEmergencyAlerts.collectAsStateWithLifecycle()
+    val activeIncidentAcknowledgments by viewModel.activeIncidentAcknowledgments.collectAsStateWithLifecycle()
+    val pendingOfflineSosCount by viewModel.pendingOfflineSosCount.collectAsStateWithLifecycle()
+    val pendingOfflineSyncCount by viewModel.pendingOfflineSyncCount.collectAsStateWithLifecycle()
+    val offlineSyncDiagnosticState by viewModel.offlineSyncDiagnosticState.collectAsStateWithLifecycle()
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -578,10 +571,24 @@ private fun AuthenticatedSafeHerShell(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var selectedTab by remember { mutableStateOf(SafeHerTab.HOME) }
-    var alertsInitialSection by remember { mutableIntStateOf(0) }
-    var reportPrefillCoords by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    var subScreen by remember { mutableStateOf(SubOverlayScreen.NONE) }
+    var navState by remember { mutableStateOf(SafeHerNavState()) }
+    val selectedTab = navState.selectedTab
+    val subScreen = navState.currentOverlay
+    val alertsInitialSection = navState.alertsInitialSection
+    val reportPrefillCoords = navState.reportPrefillCoords
+
+    val pushOverlay: (SubOverlayScreen) -> Unit = { target ->
+        navState = navState.openOverlay(target)
+    }
+    val pushAlertsOverlay: (Int) -> Unit = { section ->
+        navState = navState.openOverlay(SubOverlayScreen.INCIDENT_REPORTING, alertsSection = section)
+    }
+    val popOverlayOrBack: () -> Unit = {
+        navState = navState.navigateBack().first
+    }
+    val switchTab: (SafeHerTab) -> Unit = { tab ->
+        navState = navState.selectTab(tab)
+    }
 
     // 6-digit Vault PIN modal state
     var pinModalMode by remember { mutableStateOf<PinVerificationMode?>(null) }
@@ -594,52 +601,27 @@ private fun AuthenticatedSafeHerShell(
     var showDualPinSetupDialog by remember { mutableStateOf(false) }
     var dualPinSetupError by remember { mutableStateOf<String?>(null) }
 
+    // System Back pops nested overlays first, then returns non-Home tabs to Home cleanly
+    BackHandler(
+        enabled = navState.canNavigateBack &&
+            pinModalMode == null &&
+            !showFourDigitPinDialog &&
+            !showDualPinSetupDialog
+    ) {
+        popOverlayOrBack()
+    }
+
     // Apply validated read-only deep link target ONLY after auth + email verification succeeded
     LaunchedEffect(pendingDeepLink, currentUserId) {
         val target = pendingDeepLink ?: return@LaunchedEffect
-        when (target) {
-            SafeDeepLinkTarget.HOME -> {
-                subScreen = SubOverlayScreen.NONE
-                selectedTab = SafeHerTab.HOME
-            }
-            SafeDeepLinkTarget.MAP -> {
-                subScreen = SubOverlayScreen.NONE
-                selectedTab = SafeHerTab.SAFE_ROUTES
-            }
-            SafeDeepLinkTarget.ALERTS -> {
-                subScreen = SubOverlayScreen.INCIDENT_REPORTING
-            }
-            SafeDeepLinkTarget.PROFILE -> {
-                subScreen = SubOverlayScreen.NONE
-                selectedTab = SafeHerTab.PROFILE
-            }
-            SafeDeepLinkTarget.GUARDIANS -> {
-                subScreen = SubOverlayScreen.GUARDIANS
-            }
-        }
+        navState = navState.applyDeepLink(target)
         onDeepLinkConsumed()
     }
 
     LaunchedEffect(pendingNotificationRoute, pendingNotificationId, currentUserId) {
         val route = pendingNotificationRoute ?: return@LaunchedEffect
         pendingNotificationId?.let { viewModel.acknowledgeCloudNotification(it) }
-        when (route.uppercase()) {
-            "SOS" -> {
-                subScreen = SubOverlayScreen.NONE
-                selectedTab = SafeHerTab.SOS
-            }
-            "LIVE_TRACKING" -> {
-                subScreen = SubOverlayScreen.LIVE_TRACKING
-            }
-            "ALERTS" -> {
-                alertsInitialSection = 0
-                subScreen = SubOverlayScreen.INCIDENT_REPORTING
-            }
-            else -> {
-                subScreen = SubOverlayScreen.NONE
-                selectedTab = SafeHerTab.HOME
-            }
-        }
+        navState = navState.applyNotificationRoute(route)
         onNotificationRouteConsumed()
     }
 
@@ -696,7 +678,7 @@ private fun AuthenticatedSafeHerShell(
                         val err = viewModel.verifySafetyPinWithThrottle(enteredPin)
                         if (err == null) {
                             vaultUnlockedSession = true
-                            subScreen = SubOverlayScreen.VAULT
+                            pushOverlay(SubOverlayScreen.VAULT)
                             pinErrorText = null
                             pinModalMode = null
                         } else {
@@ -750,7 +732,7 @@ private fun AuthenticatedSafeHerShell(
                                             }
                                             if (activePinMode == PinVerificationMode.VAULT_UNLOCK) {
                                                 vaultUnlockedSession = true
-                                                subScreen = SubOverlayScreen.VAULT
+                                                pushOverlay(SubOverlayScreen.VAULT)
                                             }
                                             pinErrorText = null
                                             pinModalMode = null
@@ -795,7 +777,7 @@ private fun AuthenticatedSafeHerShell(
                 Box(Modifier.padding(inner)) {
                     TrustedGuardiansScreen(
                         guardians = guardians,
-                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onBack = popOverlayOrBack,
                         onAddGuardian = viewModel::addGuardian,
                         onToggleVerified = viewModel::toggleGuardianVerified,
                         onToggleLiveShare = viewModel::toggleGuardianLiveShare,
@@ -819,7 +801,7 @@ private fun AuthenticatedSafeHerShell(
                     EvidenceVaultScreen(
                         hardware = hardware,
                         localEvidence = localEvidence,
-                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onBack = popOverlayOrBack,
                         onToggleAudioRecord = viewModel::toggleManualAudioCapture,
                         onCaptureEncryptedMedia = { type, title, bytes ->
                             viewModel.saveEncryptedMediaEvidence(type, title, bytes)
@@ -849,17 +831,14 @@ private fun AuthenticatedSafeHerShell(
                 Box(Modifier.padding(inner)) {
                     SafetyGuidesAndHelplinesScreen(
                         isHindi = isHindi,
+                        languageCode = prefs.language,
                         realNearbyPlaces = nearbyPlaces,
-                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onBack = popOverlayOrBack,
                         onDialNumber = viewModel::dialEmergency,
-                        onOpenLiveSafePlaces = {
-                            subScreen = SubOverlayScreen.NONE
-                            selectedTab = SafeHerTab.SAFE_PLACES
-                        },
+                        onOpenLiveSafePlaces = { switchTab(SafeHerTab.SAFE_PLACES) },
                         onNavigateToRealPlace = { place ->
                             viewModel.calculateRealRouteTo(place.latitude, place.longitude, place.name)
-                            subScreen = SubOverlayScreen.NONE
-                            selectedTab = SafeHerTab.SAFE_ROUTES
+                            switchTab(SafeHerTab.SAFE_ROUTES)
                         }
                     )
                 }
@@ -876,10 +855,11 @@ private fun AuthenticatedSafeHerShell(
                 Box(Modifier.padding(inner)) {
                     AiSafetyAssistantScreen(
                         isHindi = isHindi,
+                        languageCode = prefs.language,
                         hardware = hardware,
                         messages = aiAssistantMessages,
                         isLoading = aiAssistantLoading,
-                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onBack = popOverlayOrBack,
                         onSendQuestion = viewModel::askAiSafetyAssistant,
                         onClearChat = viewModel::clearAiAssistantHistory,
                         onSpeakText = viewModel::speakGuidance,
@@ -900,7 +880,7 @@ private fun AuthenticatedSafeHerShell(
                     SafeHerOnboardingScreen(
                         selectedLanguage = prefs.language,
                         onSelectLanguage = viewModel::setLanguage,
-                        onFinishOnboarding = { subScreen = SubOverlayScreen.NONE },
+                        onFinishOnboarding = popOverlayOrBack,
                         onEmergency112Click = { viewModel.dialEmergency("112") },
                         isReplay = true
                     )
@@ -932,11 +912,8 @@ private fun AuthenticatedSafeHerShell(
                         communityReports = communityReports,
                         aiState = aiState,
                         onRunAiCheck = { viewModel.runAiSafetyAssessment() },
-                        onOpenSafeRoutes = {
-                            subScreen = SubOverlayScreen.NONE
-                            selectedTab = SafeHerTab.SAFE_ROUTES
-                        },
-                        onBack = { subScreen = SubOverlayScreen.NONE }
+                        onOpenSafeRoutes = { switchTab(SafeHerTab.SAFE_ROUTES) },
+                        onBack = popOverlayOrBack
                     )
                 }
             }
@@ -969,8 +946,14 @@ private fun AuthenticatedSafeHerShell(
                                 )
                             )
                         },
-                        onOpenEmergencyContacts = { subScreen = SubOverlayScreen.GUARDIANS },
-                        onBack = { subScreen = SubOverlayScreen.NONE }
+                        onOpenEmergencyContacts = { pushOverlay(SubOverlayScreen.GUARDIANS) },
+                        onBack = popOverlayOrBack,
+                        onRevokeRecipientEmail = viewModel::revokeLiveShareRecipient,
+                        journeyHistory = journeys,
+                        onRequestLocationPermission = requestLocationPermission,
+                        onOpenLocationSettings = openLocationSettings,
+                        onOpenSafeRoutes = { switchTab(SafeHerTab.SAFE_ROUTES) },
+                        onEndActiveJourney = viewModel::completeSafeJourneyArrived
                     )
                 }
             }
@@ -996,10 +979,10 @@ private fun AuthenticatedSafeHerShell(
                         onAcceptAndForwardRelay = viewModel::acceptAndForwardBleRelay,
                         onDismissRelay = viewModel::dismissBleRelay,
                         onSyncOfflineQueue = viewModel::syncPendingOfflineData,
-                        onOpenEmergencyContacts = { subScreen = SubOverlayScreen.GUARDIANS },
-                        onBack = { subScreen = SubOverlayScreen.NONE },
+                        onOpenEmergencyContacts = { pushOverlay(SubOverlayScreen.GUARDIANS) },
+                        onBack = popOverlayOrBack,
                         downloadedMapsCount = offlineMapRegions.size,
-                        onOpenOfflineMaps = { subScreen = SubOverlayScreen.OFFLINE_MAPS }
+                        onOpenOfflineMaps = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) }
                     )
                 }
             }
@@ -1027,7 +1010,7 @@ private fun AuthenticatedSafeHerShell(
                         onDeleteRegion = viewModel::deleteOfflineMapRegion,
                         onResolveTileFile = viewModel::resolveOfflineMapTileFile,
                         onRefreshLocation = viewModel::refreshLiveLocation,
-                        onBack = { subScreen = SubOverlayScreen.NONE }
+                        onBack = popOverlayOrBack
                     )
                 }
             }
@@ -1035,7 +1018,7 @@ private fun AuthenticatedSafeHerShell(
         }
 
         SubOverlayScreen.INCIDENT_REPORTING -> {
-            androidx.activity.compose.BackHandler { subScreen = SubOverlayScreen.NONE }
+            BackHandler { popOverlayOrBack() }
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -1047,6 +1030,7 @@ private fun AuthenticatedSafeHerShell(
                         prefillPinCoords = reportPrefillCoords,
                         currentLocationLabel = hardware.locationLabel,
                         isHindi = isHindi,
+                        languageCode = prefs.language,
                         prefs = prefs,
                         meshState = meshState,
                         alerts = alerts,
@@ -1065,12 +1049,9 @@ private fun AuthenticatedSafeHerShell(
                         onSubmitReportWithMedia = { cat, sev, loc, desc, anon, px, py, hasPhoto, uri, isVid ->
                             viewModel.submitCommunityReport(cat, sev, loc, desc, anon, px, py, hasPhoto, uri, isVid)
                         },
-                        onOpenMapForLocation = {
-                            subScreen = SubOverlayScreen.NONE
-                            selectedTab = SafeHerTab.SAFE_ROUTES
-                        },
+                        onOpenMapForLocation = { switchTab(SafeHerTab.SAFE_ROUTES) },
                         onRefreshCurrentLocation = viewModel::refreshLiveLocation,
-                        onClearPrefillPin = { reportPrefillCoords = null },
+                        onClearPrefillPin = { navState = navState.clearPrefillPin() },
                         confirmedReportIds = prefs.confirmedReportIds,
                         onConfirmReport = viewModel::confirmCommunityReport,
                         isOnline = hardware.online,
@@ -1084,10 +1065,137 @@ private fun AuthenticatedSafeHerShell(
                         onRespondAssistanceRequest = viewModel::respondToAssistanceRequest,
                         onDeleteOwnReport = viewModel::deleteOwnCommunityReport,
                         onResolveOwnReport = viewModel::resolveOwnCommunityReport,
-                        onRegisterVolunteerWithLocation = viewModel::registerAsVolunteer
+                        onRegisterVolunteerWithLocation = viewModel::registerAsVolunteer,
+                        currentLat = hardware.latitude,
+                        currentLng = hardware.longitude,
+                        hasRealLocation = hardware.locationAvailable,
+                        pendingSyncCount = pendingOfflineSyncCount,
+                        onFlagReport = viewModel::flagCommunityReport,
+                        onBack = popOverlayOrBack,
+                        onOpenNotificationSettings = { switchTab(SafeHerTab.PROFILE) }
                     )
                 }
             }
+            return
+        }
+
+        SubOverlayScreen.PRIVACY_POLICY -> {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    LegalAndPrivacyScreen(
+                        initialTab = LegalDocumentTab.PRIVACY_POLICY,
+                        onBack = popOverlayOrBack
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.TERMS_AND_CONDITIONS -> {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    LegalAndPrivacyScreen(
+                        initialTab = LegalDocumentTab.TERMS_AND_CONDITIONS,
+                        onBack = popOverlayOrBack
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.FEEDBACK_AND_SUPPORT -> {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { inner ->
+                Box(Modifier.padding(inner)) {
+                    FeedbackSupportScreen(
+                        isSignedIn = safeFirebaseAuthOrNull(context)?.currentUser != null,
+                        onSubmitFeedback = viewModel::submitUserFeedback,
+                        onBack = popOverlayOrBack
+                    )
+                }
+            }
+            return
+        }
+
+        SubOverlayScreen.EMAIL_VERIFICATION -> {
+            var verifyStatusMsg by remember { mutableStateOf<String?>(null) }
+            var verifyStatusErr by remember { mutableStateOf(false) }
+            var isRefreshingVerify by remember { mutableStateOf(false) }
+            var isResendingVerify by remember { mutableStateOf(false) }
+            val firebaseUser = safeFirebaseAuthOrNull(context)?.currentUser
+            EmailVerificationRequiredScreen(
+                emailDisplay = firebaseUser?.email ?: profile?.email.orEmpty(),
+                statusMessage = verifyStatusMsg,
+                statusIsError = verifyStatusErr,
+                isRefreshing = isRefreshingVerify,
+                isResending = isResendingVerify,
+                onResendVerificationEmail = {
+                    val user = safeFirebaseAuthOrNull(context)?.currentUser
+                    if (user != null) {
+                        scope.launch {
+                            isResendingVerify = true
+                            when (val res = resendEmailVerificationSafe(user)) {
+                                is EmailVerificationResendResult.Sent -> {
+                                    verifyStatusErr = false
+                                    verifyStatusMsg = res.message
+                                }
+                                is EmailVerificationResendResult.Failed -> {
+                                    verifyStatusErr = true
+                                    verifyStatusMsg = res.message
+                                }
+                            }
+                            isResendingVerify = false
+                        }
+                    }
+                },
+                onRefreshVerificationStatus = {
+                    val user = safeFirebaseAuthOrNull(context)?.currentUser
+                    if (user != null) {
+                        scope.launch {
+                            isRefreshingVerify = true
+                            when (val res = refreshEmailVerificationStatus(user)) {
+                                is EmailVerificationRefreshResult.Verified -> {
+                                    verifyStatusErr = false
+                                    verifyStatusMsg = "Email verified! Cloud sync is active."
+                                    popOverlayOrBack()
+                                }
+                                is EmailVerificationRefreshResult.StillUnverified -> {
+                                    verifyStatusErr = false
+                                    verifyStatusMsg = res.message
+                                }
+                                is EmailVerificationRefreshResult.Failed -> {
+                                    verifyStatusErr = true
+                                    verifyStatusMsg = res.message
+                                }
+                            }
+                            isRefreshingVerify = false
+                        }
+                    }
+                },
+                onSignOut = {
+                    navState = navState.clearOverlays()
+                    performSafeSignOut(
+                        scope = scope,
+                        context = context,
+                        beforeSignOut = {
+                            viewModel.clearFcmTokenBeforeSignOut()
+                            localPrefsStore.setLocalSessionPhone("")
+                        }
+                    )
+                },
+                onBack = popOverlayOrBack
+            )
             return
         }
 
@@ -1099,7 +1207,7 @@ private fun AuthenticatedSafeHerShell(
             pinErrorText = null
             pinModalMode = PinVerificationMode.VAULT_UNLOCK
         } else {
-            subScreen = SubOverlayScreen.VAULT
+            pushOverlay(SubOverlayScreen.VAULT)
         }
     }
 
@@ -1174,6 +1282,15 @@ private fun AuthenticatedSafeHerShell(
             onDismiss = {
                 dualPinSetupError = null
                 showDualPinSetupDialog = false
+            },
+            onRecoverPins = {
+                val err = viewModel.recoverFourDigitPinsAfterReauth()
+                if (err == null) {
+                    dualPinSetupError = null
+                    showDualPinSetupDialog = false
+                } else {
+                    dualPinSetupError = err
+                }
             }
         )
     }
@@ -1187,8 +1304,9 @@ private fun AuthenticatedSafeHerShell(
                 SafeHerNavigationRail(
                     selectedTab = selectedTab,
                     isHindi = isHindi,
+                    languageCode = prefs.language,
                     sosActive = showVisibleSosIndicator,
-                    onSelectTab = { selectedTab = it }
+                    onSelectTab = switchTab
                 )
             }
 
@@ -1202,9 +1320,10 @@ private fun AuthenticatedSafeHerShell(
                         SafeHerBottomBar(
                             selectedTab = selectedTab,
                             isHindi = isHindi,
+                            languageCode = prefs.language,
                             sosActive = showVisibleSosIndicator,
                             unreadAlertsCount = if (activeSos.discreetMode) 0 else unreadAlerts,
-                            onSelectTab = { selectedTab = it }
+                            onSelectTab = switchTab
                         )
                     }
                 }
@@ -1265,6 +1384,53 @@ private fun AuthenticatedSafeHerShell(
                         }
                     }
 
+                    if (hardware.simulatedOffline && !activeSos.discreetMode) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("simulated_offline_diagnostic_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudOff,
+                                        contentDescription = "Simulated Offline Mode Active",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Diagnostic: Simulated Offline Active · $pendingOfflineSosCount SOS queued",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.toggleSimulatedOffline(false) },
+                                    modifier = Modifier.testTag("simulated_offline_restore_button")
+                                ) {
+                                    Text(
+                                        text = "Restore",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Crossfade(
                         targetState = selectedTab,
@@ -1283,30 +1449,25 @@ private fun AuthenticatedSafeHerShell(
                                 safetyScore = homeSafetyScore,
                                 onTriggerSos = {
                                     viewModel.triggerSos("HOME_BUTTON", prefs.silentSosDefault)
-                                    selectedTab = SafeHerTab.SOS
+                                    switchTab(SafeHerTab.SOS)
                                 },
-                                onOpenSosScreen = { selectedTab = SafeHerTab.SOS },
+                                onOpenSosScreen = { switchTab(SafeHerTab.SOS) },
                                 onSearchDestination = { query ->
                                     viewModel.searchMapArea(query)
-                                    selectedTab = SafeHerTab.SAFE_ROUTES
+                                    switchTab(SafeHerTab.SAFE_ROUTES)
                                 },
-                                onOpenSafeRoutes = { selectedTab = SafeHerTab.SAFE_ROUTES },
-                                onOpenSafetyScore = { subScreen = SubOverlayScreen.SAFETY_SCORE },
-                                onOpenLiveTracking = { subScreen = SubOverlayScreen.LIVE_TRACKING },
-                                onOpenEmergencyContacts = { subScreen = SubOverlayScreen.GUARDIANS },
-                                onOpenIncidentReporting = {
-                                    alertsInitialSection = 2
-                                    subScreen = SubOverlayScreen.INCIDENT_REPORTING
-                                },
-                                onOpenOfflineEmergency = { subScreen = SubOverlayScreen.OFFLINE_EMERGENCY },
-                                onOpenNearbySafePlaces = { selectedTab = SafeHerTab.SAFE_PLACES },
-                                onOpenProfile = { selectedTab = SafeHerTab.PROFILE },
-                                onOpenNotifications = {
-                                    alertsInitialSection = 0
-                                    subScreen = SubOverlayScreen.INCIDENT_REPORTING
-                                },
+                                onOpenSafeRoutes = { switchTab(SafeHerTab.SAFE_ROUTES) },
+                                onOpenSafetyScore = { pushOverlay(SubOverlayScreen.SAFETY_SCORE) },
+                                onOpenLiveTracking = { pushOverlay(SubOverlayScreen.LIVE_TRACKING) },
+                                onOpenEmergencyContacts = { pushOverlay(SubOverlayScreen.GUARDIANS) },
+                                onOpenIncidentReporting = { pushAlertsOverlay(2) },
+                                onOpenOfflineEmergency = { pushOverlay(SubOverlayScreen.OFFLINE_EMERGENCY) },
+                                onOpenNearbySafePlaces = { switchTab(SafeHerTab.SAFE_PLACES) },
+                                onOpenProfile = { switchTab(SafeHerTab.PROFILE) },
+                                onOpenNotifications = { pushAlertsOverlay(0) },
                                 downloadedMapsCount = offlineMapRegions.size,
-                                onOpenOfflineMaps = { subScreen = SubOverlayScreen.OFFLINE_MAPS }
+                                onOpenOfflineMaps = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) },
+                                languageCode = prefs.language
                             )
 
                             SafeHerTab.SAFE_ROUTES -> SafeMapNavigatorScreen(
@@ -1353,11 +1514,12 @@ private fun AuthenticatedSafeHerShell(
                                 onOpenLocationSettings = openLocationSettings,
                                 onRefreshGps = viewModel::refreshLiveLocation,
                                 onDialPlace = viewModel::dialEmergency,
-                                onDownloadOfflineMap = { subScreen = SubOverlayScreen.OFFLINE_MAPS }
+                                onDownloadOfflineMap = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) }
                             )
 
                             SafeHerTab.SOS -> SosCommandScreen(
                                 isHindi = isHindi,
+                                languageCode = prefs.language,
                                 hardware = hardware,
                                 meshState = meshState,
                                 prefs = prefs,
@@ -1398,7 +1560,14 @@ private fun AuthenticatedSafeHerShell(
                                 onOpenPinVerify = {
                                     fourDigitPinError = null
                                     showFourDigitPinDialog = true
-                                }
+                                },
+                                incomingEmergencyAlerts = incomingEmergencyAlerts,
+                                activeIncidentAcknowledgments = activeIncidentAcknowledgments,
+                                onSetSosCountdownSeconds = viewModel::setSosCountdownSeconds,
+                                onAcknowledgeEmergency = { incId, status ->
+                                    viewModel.acknowledgeIncomingEmergency(incId, status)
+                                },
+                                onOpenEmergencyContacts = { pushOverlay(SubOverlayScreen.GUARDIANS) }
                             )
 
                             SafeHerTab.SAFE_PLACES -> SafePlacesScreen(
@@ -1410,7 +1579,7 @@ private fun AuthenticatedSafeHerShell(
                                 onRequestLocationPermission = requestLocationPermission,
                                 onNavigateToPlace = { place ->
                                     viewModel.calculateRealRouteTo(place.latitude, place.longitude, place.name)
-                                    selectedTab = SafeHerTab.SAFE_ROUTES
+                                    switchTab(SafeHerTab.SAFE_ROUTES)
                                 },
                                 onCallNumber = viewModel::dialEmergency
                             )
@@ -1424,10 +1593,10 @@ private fun AuthenticatedSafeHerShell(
                                 evidenceCount = localEvidence.size,
                                 onUpdateProfile = viewModel::updateProfileFields,
                                 onUpdatePhotoUri = viewModel::updateProfilePhoto,
-                                onOpenGuardians = { subScreen = SubOverlayScreen.GUARDIANS },
-                                onOpenSosTab = { selectedTab = SafeHerTab.SOS },
+                                onOpenGuardians = { pushOverlay(SubOverlayScreen.GUARDIANS) },
+                                onOpenSosTab = { switchTab(SafeHerTab.SOS) },
                                 onOpenVault = openVaultAction,
-                                onOpenGuides = { subScreen = SubOverlayScreen.GUIDES },
+                                onOpenGuides = { pushOverlay(SubOverlayScreen.GUIDES) },
                                 onOpenPinSetup = {
                                     pinErrorText = null
                                     pinModalMode = PinVerificationMode.SETUP_NEW_PIN
@@ -1445,6 +1614,7 @@ private fun AuthenticatedSafeHerShell(
                                 onSignOut = {
                                     performSafeSignOut(
                                         scope = scope,
+                                        context = context,
                                         beforeSignOut = {
                                             viewModel.clearFcmTokenBeforeSignOut()
                                             localPrefsStore.setLocalSessionPhone("")
@@ -1454,11 +1624,12 @@ private fun AuthenticatedSafeHerShell(
                                 onDeleteAccount = {
                                     performSafeSignOut(
                                         scope = scope,
+                                        context = context,
                                         beforeSignOut = { viewModel.clearAllLocalAndCloudAccountData() }
                                     )
                                 },
                                 onUploadRejected = viewModel::showMessage,
-                                onReplayOnboarding = { subScreen = SubOverlayScreen.ONBOARDING_TOUR },
+                                onReplayOnboarding = { pushOverlay(SubOverlayScreen.ONBOARDING_TOUR) },
                                 onDialEmergency = viewModel::dialEmergency,
                                 onOpenDualPinSetup = {
                                     dualPinSetupError = null
@@ -1469,9 +1640,9 @@ private fun AuthenticatedSafeHerShell(
                                     showFourDigitPinDialog = true
                                 },
                                 onToggleBleRelayOptIn = viewModel::setBleRelayOptIn,
-                                onOpenOfflineEmergency = { subScreen = SubOverlayScreen.OFFLINE_EMERGENCY },
+                                onOpenOfflineEmergency = { pushOverlay(SubOverlayScreen.OFFLINE_EMERGENCY) },
                                 downloadedMapsCount = offlineMapRegions.size,
-                                onOpenOfflineMaps = { subScreen = SubOverlayScreen.OFFLINE_MAPS },
+                                onOpenOfflineMaps = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) },
                                 onClearCachedData = viewModel::clearCachedAppData,
                                 isEmailVerified = isEmailVerified,
                                 onResendVerificationEmail = {
@@ -1484,7 +1655,22 @@ private fun AuthenticatedSafeHerShell(
                                             }
                                         }
                                     }
-                                }
+                                },
+                                onOpenEmailVerification = { pushOverlay(SubOverlayScreen.EMAIL_VERIFICATION) },
+                                onOpenAiAssistant = { pushOverlay(SubOverlayScreen.AI_ASSISTANT) },
+                                onOpenNotificationsDashboard = { pushAlertsOverlay(0) },
+                                onOpenPrivacyPolicy = { pushOverlay(SubOverlayScreen.PRIVACY_POLICY) },
+                                onOpenTermsAndConditions = { pushOverlay(SubOverlayScreen.TERMS_AND_CONDITIONS) },
+                                onOpenFeedback = { pushOverlay(SubOverlayScreen.FEEDBACK_AND_SUPPORT) },
+                                isOnline = hardware.online,
+                                isSimulatedOffline = hardware.simulatedOffline,
+                                pendingOfflineSosCount = pendingOfflineSosCount,
+                                pendingOfflineSyncCount = pendingOfflineSyncCount,
+                                offlineSyncDiagnosticState = offlineSyncDiagnosticState,
+                                onToggleSimulatedOffline = viewModel::toggleSimulatedOffline,
+                                onRunOfflineQueueSyncDiagnostic = viewModel::runOfflineQueueSyncDiagnostic,
+                                onSyncOfflineQueueNow = viewModel::syncPendingOfflineData,
+                                onResetOfflineSyncDiagnostic = viewModel::resetOfflineSyncDiagnostic
                             )
                         }
                     }

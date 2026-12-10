@@ -119,20 +119,39 @@ fun HomeDashboardScreen(
     onOpenProfile: () -> Unit,
     onOpenNotifications: () -> Unit,
     downloadedMapsCount: Int = 0,
-    onOpenOfflineMaps: () -> Unit = {}
+    onOpenOfflineMaps: () -> Unit = {},
+    languageCode: String = "en"
 ) {
+    val isHindi = languageCode == "hi"
+    val isGujarati = languageCode == "gu"
     val firstName = userProfile?.fullName
         ?.trim()
         ?.substringBefore(" ")
         ?.ifBlank { "Friend" } ?: "Friend"
     val initials = firstName.take(1).uppercase()
 
-    val greeting = remember {
+    val greeting = remember(languageCode) {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "Good morning"
-            in 12..16 -> "Good afternoon"
-            in 17..20 -> "Good evening"
-            else -> "Stay safe tonight"
+            in 5..11 -> when {
+                isHindi -> "सुप्रभात"
+                isGujarati -> "શુભ સવાર"
+                else -> "Good morning"
+            }
+            in 12..16 -> when {
+                isHindi -> "नमस्ते"
+                isGujarati -> "શુભ બપોર"
+                else -> "Good afternoon"
+            }
+            in 17..20 -> when {
+                isHindi -> "शुभ संध्या"
+                isGujarati -> "શુભ સાંજ"
+                else -> "Good evening"
+            }
+            else -> when {
+                isHindi -> "रात में सुरक्षित रहें"
+                isGujarati -> "રાત્રે સુરક્ષિત રહો"
+                else -> "Stay safe tonight"
+            }
         }
     }
 
@@ -333,9 +352,17 @@ fun HomeDashboardScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (visibleEmergency) {
-                                "Emergency Alert Active"
+                                when {
+                                    isHindi -> "आपातकालीन अलर्ट सक्रिय"
+                                    isGujarati -> "કટોકટી એલર્ટ સક્રિય"
+                                    else -> "Emergency Alert Active"
+                                }
                             } else {
-                                "You are protected"
+                                when {
+                                    isHindi -> "आप सुरक्षित हैं"
+                                    isGujarati -> "તમે સુરક્ષિત છો"
+                                    else -> "You are protected"
+                                }
                             },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -393,7 +420,19 @@ fun HomeDashboardScreen(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = if (visibleEmergency) "Open Active Emergency SOS" else "Emergency SOS",
+                    text = if (visibleEmergency) {
+                        when {
+                            isHindi -> "सक्रिय आपातकालीन SOS खोलें"
+                            isGujarati -> "સક્રિય કટોકટી SOS ખોલો"
+                            else -> "Open Active Emergency SOS"
+                        }
+                    } else {
+                        when {
+                            isHindi -> "आपातकालीन SOS"
+                            isGujarati -> "કટોકટી SOS"
+                            else -> "Emergency SOS"
+                        }
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -407,7 +446,11 @@ fun HomeDashboardScreen(
                 onValueChange = { searchQuery = it },
                 placeholder = {
                     Text(
-                        text = "Where are you heading? Search safe routes",
+                        text = when {
+                            isHindi -> "आप कहाँ जा रही हैं? सुरक्षित मार्ग खोजें"
+                            isGujarati -> "તમે ક્યાં જઈ રહ્યા છો? સુરક્ષિત માર્ગ શોધો"
+                            else -> "Where are you heading? Search safe routes"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -469,9 +512,15 @@ fun HomeDashboardScreen(
             )
         }
 
-        // 5. Quick-Access Feature Grid (7 Clean Feature Cards, 2 Columns)
+        // 5. Quick-Access Feature Grid (Clean Feature Cards, 2 Columns)
         item {
-            SafeHerSectionHeader(title = "Safety Tools")
+            SafeHerSectionHeader(
+                title = when {
+                    isHindi -> "सुरक्षा उपकरण"
+                    isGujarati -> "સુરક્ષા સાધનો"
+                    else -> "Safety Tools"
+                }
+            )
         }
 
         val rows = quickFeatures.chunked(2)

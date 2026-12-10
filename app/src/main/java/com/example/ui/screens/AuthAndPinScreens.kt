@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -77,9 +78,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.auth.EmailAuthResult
+import com.example.auth.GoogleAuthResult
 import com.example.auth.PasswordResetResult
 import com.example.data.cloud.SafeHerCloudRepository
 import com.example.data.local.SecurityPrefsStore
@@ -138,10 +145,62 @@ fun SafeHerAuthScreen(
     val showOfflineModeOption = (authState as? AuthOperationState.Error)?.providerUnavailable == true
 
     var showTermsDialog by remember { mutableStateOf(false) }
+    var activeLegalTab by remember { mutableStateOf(LegalDocumentTab.PRIVACY_POLICY) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var resetEmailInput by remember { mutableStateOf("") }
     var resetInProgress by remember { mutableStateOf(false) }
     var resetResult by remember { mutableStateOf<PasswordResetResult?>(null) }
+
+    fun submitGoogleSignIn() {
+        if (isLoading) return
+        scope.launch {
+            onAuthInFlightChange(true)
+            try {
+                when (
+                    val result = authRepository.signInWithGoogle(
+                        context = context,
+                        onSyncProfile = { _, displayName, mail, photoUrl ->
+                            cloudRepo?.ensureUserProfile(
+                                fullName = displayName,
+                                email = mail,
+                                photoUri = photoUrl,
+                                authProvider = "google.com",
+                                emailVerified = true
+                            ) ?: Result.failure(IllegalStateException("Cloud profile service unavailable."))
+                        }
+                    )
+                ) {
+                    is GoogleAuthResult.SignedIn -> {
+                        password = ""
+                        onAuthInFlightChange(false)
+                        onAuthSuccess(
+                            EmailAuthResult.SignedIn(
+                                email = result.email,
+                                emailVerified = true,
+                                userId = result.uid
+                            )
+                        )
+                    }
+                    GoogleAuthResult.Cancelled -> {
+                        onAuthInFlightChange(false)
+                    }
+                    is GoogleAuthResult.NetworkUnavailable,
+                    is GoogleAuthResult.Misconfigured -> {
+                        validatedIdentifier = email.trim()
+                        onAuthInFlightChange(false)
+                    }
+                    is GoogleAuthResult.NoGoogleAccount,
+                    is GoogleAuthResult.DuplicateAccountRequiresLinking,
+                    is GoogleAuthResult.InvalidCredentials,
+                    is GoogleAuthResult.Failed -> {
+                        onAuthInFlightChange(false)
+                    }
+                }
+            } finally {
+                onAuthInFlightChange(false)
+            }
+        }
+    }
 
     fun submitEmailSignIn() {
         if (isLoading) return
@@ -192,7 +251,9 @@ fun SafeHerAuthScreen(
                         cloudRepo?.ensureUserProfile(
                             fullName = name,
                             email = mail,
-                            phone = phone
+                            phone = phone,
+                            authProvider = "password",
+                            emailVerified = false
                         ) ?: Result.failure(IllegalStateException("Cloud profile service unavailable."))
                     }
                 )
@@ -329,6 +390,40 @@ fun SafeHerAuthScreen(
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    // Modern Jetpack Credential Manager Google Sign-In
+                    ContinueWithGoogleButton(
+                        isLoading = isLoading && (authState as? AuthOperationState.Loading)?.message?.contains("Google") == true,
+                        enabled = !isLoading,
+                        onClick = { submitGoogleSignIn() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("continue_with_google_button")
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                        Text(
+                            text = "or continue with email",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
                     // Segmented Tab Switcher
                     Row(
                         modifier = Modifier
@@ -772,32 +867,69 @@ fun SafeHerAuthScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                        append("By continuing, you agree to our ")
-                    }
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)) {
-                        append("Terms & Privacy Policy")
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { showTermsDialog = true }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+            ) {
+                Text(
+                    text = "Privacy Policy",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            activeLegalTab = LegalDocumentTab.PRIVACY_POLICY
+                            showTermsDialog = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("login_privacy_policy_link")
+                )
+                Text(
+                    text = "•",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Terms & Conditions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            activeLegalTab = LegalDocumentTab.TERMS_AND_CONDITIONS
+                            showTermsDialog = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("login_terms_link")
+                )
+            }
         }
     }
 
     if (showTermsDialog) {
         AlertDialog(
             onDismissRequest = { showTermsDialog = false },
-            title = { Text("Terms & Privacy Policy") },
+            title = {
+                Text(
+                    if (activeLegalTab == LegalDocumentTab.PRIVACY_POLICY) {
+                        "SafeHer Privacy Policy"
+                    } else {
+                        "SafeHer Terms & Conditions"
+                    }
+                )
+            },
             text = {
                 Text(
-                    text = "SafeHer encrypts your Evidence Vault locally with AES-256-GCM and protects your profile, trusted guardians, and emergency alerts with verified email and password authentication. You can delete your data anytime from Profile.",
+                    text = if (activeLegalTab == LegalDocumentTab.PRIVACY_POLICY) {
+                        "SafeHer stores only essential safety profile metadata in your private Firestore document (users/{uid}), encrypts Evidence Vault media locally with AES-256-GCM, never stores passwords or auth tokens in Firestore, and lets you permanently delete your account and cloud records anytime from Profile."
+                    } else {
+                        "SafeHer is a personal safety companion that supports emergency SOS alerts, live location sharing, and community safety reports. Emergency dispatch depends on cellular/internet connectivity and device GPS; always dial 112 or your local emergency number directly when possible."
+                    },
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -895,6 +1027,112 @@ fun SafeHerAuthScreen(
                     Text("Close")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun ContinueWithGoogleButton(
+    isLoading: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+        shadowElevation = 1.dp,
+        modifier = modifier.height(52.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    strokeWidth = 2.2.dp
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Signing in with Google...",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold
+                )
+            } else {
+                GoogleGMark(modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Continue with Google",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleGMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.21f
+        val inset = strokeWidth / 2f
+        val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+        val topLeft = Offset(inset, inset)
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+
+        // Official 4-color Google G arcs
+        drawArc(
+            color = Color(0xFF4285F4),
+            startAngle = -15f,
+            sweepAngle = 105f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        drawArc(
+            color = Color(0xFF34A853),
+            startAngle = 90f,
+            sweepAngle = 95f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        drawArc(
+            color = Color(0xFFFBBC05),
+            startAngle = 185f,
+            sweepAngle = 60f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        drawArc(
+            color = Color(0xFFEA4335),
+            startAngle = 245f,
+            sweepAngle = 80f,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = stroke
+        )
+        drawLine(
+            color = Color(0xFF4285F4),
+            start = Offset(size.width * 0.52f, size.height * 0.50f),
+            end = Offset(size.width * 0.96f, size.height * 0.50f),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Butt
         )
     }
 }
@@ -1015,8 +1253,12 @@ fun EmailVerificationRequiredScreen(
     isResending: Boolean = false,
     onResendVerificationEmail: () -> Unit,
     onRefreshVerificationStatus: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
+    if (onBack != null) {
+        androidx.activity.compose.BackHandler(onBack = onBack)
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1111,6 +1353,15 @@ fun EmailVerificationRequiredScreen(
                     modifier = Modifier.testTag("verify_email_sign_out_button")
                 ) {
                     Text("Sign Out", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (onBack != null) {
+                    TextButton(
+                        enabled = !isRefreshing && !isResending,
+                        onClick = onBack,
+                        modifier = Modifier.testTag("verify_email_back_button")
+                    ) {
+                        Text("Return to SafeHer", color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
         }

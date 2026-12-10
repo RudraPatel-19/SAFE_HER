@@ -1,3 +1,19 @@
 <resources>
     <string name="app_name">SafeHer</string>
+    <string name="app_tagline">Your Safety. Your Journey. Always Protected.</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_safe_routes">Safe Routes</string>
+    <string name="tab_sos">SOS</string>
+    <string name="tab_safe_places">Safe Places</string>
+    <string name="tab_profile">Profile</string>
+    <string name="home_protected_title">You are protected</string>
+    <string name="home_emergency_active_title">Emergency Alert Active</string>
+    <string name="home_sos_button">Emergency SOS</string>
+    <string name="home_sos_open_active">Open Active Emergency SOS</string>
+    <string name="home_search_placeholder">Where are you heading? Search safe routes</string>
+    <string name="home_safety_tools_heading">Safety Tools</string>
+    <string name="sos_screen_title">Emergency SOS</string>
+    <string name="sos_hands_free_heading">Hands-Free Triggers &amp; Consent</string>
+    <string name="guides_screen_title">Safety Guides &amp; Helplines</string>
+    <string name="ai_assistant_title">AI Safety Assistant</string>
 </resources>

@@ -77,10 +77,12 @@ fun AiSafetyAssistantScreen(
     onSendQuestion: (String) -> Unit,
     onClearChat: () -> Unit,
     onSpeakText: (String) -> Unit,
-    onDialEmergency: (String) -> Unit
+    onDialEmergency: (String) -> Unit,
+    languageCode: String = if (isHindi) "hi" else "en"
 ) {
     BackHandler(onBack = onBack)
 
+    val isGujarati = languageCode == "gu"
     val colors = MaterialTheme.colorScheme
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -91,16 +93,21 @@ fun AiSafetyAssistantScreen(
         }
     }
 
-    val quickPrompts = remember(isHindi) {
-        if (isHindi) {
-            listOf(
+    val quickPrompts = remember(languageCode) {
+        when {
+            isHindi -> listOf(
                 "रात में अकेले चलते समय सुरक्षा उपाय",
                 "कैब ड्राइवर ने गलत रास्ता ले लिया",
                 "कोई पीछा कर रहा हो तो क्या करें?",
                 "ज़ीरो FIR और महिला कानूनी अधिकार"
             )
-        } else {
-            listOf(
+            isGujarati -> listOf(
+                "રાત્રે એકલા ચાલતી વખતે સુરક્ષા ઉપાયો",
+                "કેબ ડ્રાઇવરે અજાણ્યો રસ્તો લીધો છે",
+                "કોઈ પીછો કરી રહ્યું હોય તો શું કરવું?",
+                "ઝીરો FIR અને મહિલા કાનૂની અધિકારો"
+            )
+            else -> listOf(
                 "Walking home alone at night",
                 "Cab driver took an unfamiliar route",
                 "Someone is following me in public",
@@ -143,7 +150,11 @@ fun AiSafetyAssistantScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = if (isHindi) "AI सुरक्षा सहायक" else "AI Safety Assistant",
+                            text = when {
+                                isHindi -> "AI सुरक्षा सहायक"
+                                isGujarati -> "AI સુરક્ષા સહાયક"
+                                else -> "AI Safety Assistant"
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.onBackground,
                             fontWeight = FontWeight.Bold
@@ -322,7 +333,11 @@ fun AiSafetyAssistantScreen(
                                     color = colors.primary
                                 )
                                 Text(
-                                    text = if (isHindi) "सुरक्षा मार्गदर्शन तैयार हो रहा है..." else "Preparing safety guidance...",
+                                    text = when {
+                                        isHindi -> "सुरक्षा मार्गदर्शन तैयार हो रहा है..."
+                                        isGujarati -> "સુરક્ષા માર્ગદર્શન તૈયાર થઈ રહ્યું છે..."
+                                        else -> "Preparing safety guidance..."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
                                 )
@@ -348,7 +363,11 @@ fun AiSafetyAssistantScreen(
                     SafeHerTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        placeholder = if (isHindi) "अपना सुरक्षा सवाल लिखें..." else "Ask a safety question...",
+                        placeholder = when {
+                            isHindi -> "अपना सुरक्षा सवाल लिखें..."
+                            isGujarati -> "તમારો સુરક્ષા પ્રશ્ન લખો..."
+                            else -> "Ask a safety question..."
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("ai_assistant_input")

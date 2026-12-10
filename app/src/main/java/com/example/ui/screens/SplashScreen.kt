@@ -127,7 +127,7 @@ fun SafeHerSplashScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_safeher_logo_shield),
+                        painter = painterResource(id = R.drawable.img_safeher_shield_heart),
                         contentDescription = "SafeHer Shield Logo",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

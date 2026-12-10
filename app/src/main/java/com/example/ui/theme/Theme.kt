@@ -3,118 +3,70 @@ package com.example.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+/**
+ * Official SafeHer Purple-Lavender-White Material 3 Color Scheme.
+ * Enforces one unified premium brand identity across every screen (no dark/black backgrounds).
+ */
 private val SafeHerLightColors = lightColorScheme(
-    primary = BrandPrimaryDark,
-    onPrimary = Color.White,
-    primaryContainer = BrandPrimarySoft,
-    onPrimaryContainer = DarkNavyText,
-    secondary = BrandPrimary,
-    onSecondary = Color.White,
-    secondaryContainer = BrandSecondary,
-    onSecondaryContainer = DarkNavyText,
-    tertiary = BrandSuccess,
-    onTertiary = Color.White,
-    tertiaryContainer = BrandSuccessSoft,
-    onTertiaryContainer = BrandSuccessDark,
-    background = LavenderCanvas,
-    onBackground = DarkNavyText,
-    surface = SurfaceWhite,
-    onSurface = DarkNavyText,
-    surfaceVariant = LavenderSurfaceMuted,
-    onSurfaceVariant = SecondaryGrayText,
-    outline = LavenderHairlineBorder,
-    outlineVariant = BrandPrimaryBorder,
-    error = BrandEmergency,
-    onError = Color.White,
-    errorContainer = BrandEmergencySoft,
-    onErrorContainer = BrandEmergencyDark
+    primary = PrimaryPurple,                 // #8B45D8
+    onPrimary = PureWhite,                   // #FFFFFF
+    primaryContainer = LavenderCardBg,       // #F3EAFF
+    onPrimaryContainer = PrimaryNavyText,    // #241B4B
+    secondary = LightPurple,                 // #A855E8
+    onSecondary = PureWhite,                 // #FFFFFF
+    secondaryContainer = LightLavenderBg,    // #F0E6FF
+    onSecondaryContainer = PrimaryNavyText,  // #241B4B
+    tertiary = DeepPurple,                   // #673AB7
+    onTertiary = PureWhite,                  // #FFFFFF
+    tertiaryContainer = SoftLavender,        // #F5EEFF
+    onTertiaryContainer = DeepPurple,        // #673AB7
+    background = MainLavender,               // #F7F2FF
+    onBackground = PrimaryNavyText,          // #241B4B
+    surface = PureWhite,                     // #FFFFFF
+    onSurface = PrimaryNavyText,             // #241B4B
+    surfaceVariant = SoftLavender,           // #F5EEFF
+    onSurfaceVariant = SecondaryGrayText,    // #777783
+    outline = PrimaryBorder,                 // #E5E1EA
+    outlineVariant = LightLavenderBorder,    // #DCC9F4
+    error = BrandEmergency,                  // #E53935 (functional SOS/error clarity only)
+    onError = PureWhite,                     // #FFFFFF
+    errorContainer = BrandEmergencySoft,     // #FDEDED
+    onErrorContainer = BrandEmergencyDark    // #C62828
 )
 
-private val SafeHerDarkColors = darkColorScheme(
-    primary = BrandPrimary,
-    onPrimary = Color(0xFF1A0B2E),
-    primaryContainer = Color(0xFF392356),
-    onPrimaryContainer = Color(0xFFF8F6FA),
-    secondary = BrandSecondary,
-    onSecondary = Color(0xFF1A0B2E),
-    secondaryContainer = Color(0xFF2D1C44),
-    onSecondaryContainer = Color(0xFFF5EEFC),
-    tertiary = BrandSuccess,
-    onTertiary = Color(0xFF052E16),
-    tertiaryContainer = Color(0xFF052E16),
-    onTertiaryContainer = Color(0xFF86EFAC),
-    background = DarkSlateCanvas,
-    onBackground = DarkSlateTextPrimary,
-    surface = DarkSlateSurface,
-    onSurface = DarkSlateTextPrimary,
-    surfaceVariant = DarkSlateCard,
-    onSurfaceVariant = DarkSlateTextSecondary,
-    outline = DarkSlateBorder,
-    outlineVariant = Color(0xFF523C73),
-    error = Color(0xFFEF5350),
-    onError = Color.White,
-    errorContainer = Color(0xFF450A0A),
-    onErrorContainer = Color(0xFFFECACA)
-)
-
-private val SafeHerHighContrastLightColors = lightColorScheme(
-    primary = Color(0xFF6B3FA0),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEBE0FA),
-    onPrimaryContainer = Color(0xFF140B29),
-    secondary = Color(0xFF532D82),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDCC6F5),
-    onSecondaryContainer = Color(0xFF140B29),
-    tertiary = Color(0xFF166534),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFDCFCE7),
-    onTertiaryContainer = Color(0xFF052E16),
-    background = Color.White,
-    onBackground = Color.Black,
-    surface = Color.White,
-    onSurface = Color.Black,
-    surfaceVariant = Color(0xFFF8F6FA),
-    onSurfaceVariant = Color(0xFF1F1633),
-    outline = Color(0xFF6B3FA0),
-    outlineVariant = Color(0xFF1F1633),
-    error = Color(0xFFC62828),
-    onError = Color.White,
-    errorContainer = Color(0xFFFDEDED),
-    onErrorContainer = Color(0xFF450A0A)
-)
-
-private val SafeHerHighContrastDarkColors = darkColorScheme(
-    primary = Color(0xFFDCC6F5),
-    onPrimary = Color.Black,
-    primaryContainer = Color(0xFF532D82),
-    onPrimaryContainer = Color.White,
-    secondary = Color(0xFFEADCF9),
-    onSecondary = Color.Black,
-    secondaryContainer = Color(0xFF6B3FA0),
-    onSecondaryContainer = Color.White,
-    tertiary = Color(0xFF4ADE80),
-    onTertiary = Color.Black,
-    tertiaryContainer = Color(0xFF14532D),
-    onTertiaryContainer = Color.White,
-    background = Color.Black,
-    onBackground = Color.White,
-    surface = Color(0xFF110B1A),
-    onSurface = Color.White,
-    surfaceVariant = Color(0xFF241836),
-    onSurfaceVariant = Color(0xFFF8F6FA),
-    outline = Color(0xFFDCC6F5),
-    outlineVariant = Color.White,
-    error = Color(0xFFF87171),
-    onError = Color.Black,
-    errorContainer = Color(0xFF7F1D1D),
-    onErrorContainer = Color.White
+/**
+ * High-contrast accessible variant strictly within the official Purple-Lavender-White palette.
+ * Uses deeper purple accents (#673AB7) and active purple borders (#8B45D8) on white/lavender surfaces.
+ */
+private val SafeHerHighContrastColors = lightColorScheme(
+    primary = DeepPurple,                    // #673AB7
+    onPrimary = PureWhite,                   // #FFFFFF
+    primaryContainer = LightLavenderBg,      // #F0E6FF
+    onPrimaryContainer = PrimaryNavyText,    // #241B4B
+    secondary = PrimaryPurple,               // #8B45D8
+    onSecondary = PureWhite,                 // #FFFFFF
+    secondaryContainer = LavenderCardBg,     // #F3EAFF
+    onSecondaryContainer = PrimaryNavyText,  // #241B4B
+    tertiary = DeepPurple,                   // #673AB7
+    onTertiary = PureWhite,                  // #FFFFFF
+    tertiaryContainer = SoftLavender,        // #F5EEFF
+    onTertiaryContainer = PrimaryNavyText,   // #241B4B
+    background = MainLavender,               // #F7F2FF
+    onBackground = PrimaryNavyText,          // #241B4B
+    surface = PureWhite,                     // #FFFFFF
+    onSurface = PrimaryNavyText,             // #241B4B
+    surfaceVariant = LavenderCardBg,         // #F3EAFF
+    onSurfaceVariant = PrimaryNavyText,      // #241B4B
+    outline = ActivePurpleBorder,            // #8B45D8
+    outlineVariant = DeepPurple,             // #673AB7
+    error = BrandEmergencyDark,              // #C62828
+    onError = PureWhite,                     // #FFFFFF
+    errorContainer = BrandEmergencySoft,     // #FDEDED
+    onErrorContainer = BrandEmergencyDark    // #C62828
 )
 
 val SafeHerShapes = Shapes(
@@ -126,16 +78,11 @@ val SafeHerShapes = Shapes(
 
 @Composable
 fun SafeHerTheme(
-    darkTheme: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = false,
     highContrast: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        darkTheme && highContrast -> SafeHerHighContrastDarkColors
-        highContrast -> SafeHerHighContrastLightColors
-        darkTheme -> SafeHerDarkColors
-        else -> SafeHerLightColors
-    }
+    val colorScheme = if (highContrast) SafeHerHighContrastColors else SafeHerLightColors
 
     MaterialTheme(
         colorScheme = colorScheme,

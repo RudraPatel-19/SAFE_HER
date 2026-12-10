@@ -98,6 +98,8 @@ import com.example.ui.components.SafeHerCard
 import com.example.ui.theme.BrandPrimaryDark
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.BrandPrimary
+import com.example.ui.theme.LavenderCardBg
+import com.example.ui.theme.LightLavenderBorder
 import com.example.ui.theme.BrandSuccess
 import com.example.ui.theme.BrandWarning
 import kotlinx.coroutines.Dispatchers
@@ -293,7 +295,7 @@ fun OfflineMapsScreen(
                                 .fillMaxWidth()
                                 .height(250.dp)
                                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                                .background(Color(0xFFF3EDF9))
+                                .background(LavenderCardBg)
                         ) {
                             OfflineTileMapCanvas(
                                 regionId = viewedRegionId,
@@ -1110,12 +1112,12 @@ private fun OfflineTileMapCanvas(
         val step = 48f
         var gx = 0f
         while (gx < size.width) {
-            drawLine(Color(0xFFE6DCF3), Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+            drawLine(LightLavenderBorder, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
             gx += step
         }
         var gy = 0f
         while (gy < size.height) {
-            drawLine(Color(0xFFE6DCF3), Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+            drawLine(LightLavenderBorder, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
             gy += step
         }
 
@@ -1161,9 +1163,9 @@ private fun OfflineTileMapCanvas(
             val ux = halfW + ((OfflineMapTileMath.latLngToTileXFraction(gpsLng, zoom) - centerXFrac) * tileSizePx).toFloat()
             val uy = halfH + ((OfflineMapTileMath.latLngToTileYFraction(gpsLat, zoom) - centerYFrac) * tileSizePx).toFloat()
             if (ux in -40f..(size.width + 40f) && uy in -40f..(size.height + 40f)) {
-                drawCircle(color = Color(0xFF1E88E5).copy(alpha = 0.22f), radius = 20f, center = Offset(ux, uy))
+                drawCircle(color = BrandPrimary.copy(alpha = 0.22f), radius = 20f, center = Offset(ux, uy))
                 drawCircle(color = Color.White, radius = 9f, center = Offset(ux, uy))
-                drawCircle(color = Color(0xFF1E88E5), radius = 6f, center = Offset(ux, uy))
+                drawCircle(color = BrandPrimary, radius = 6f, center = Offset(ux, uy))
             }
         }
         if (ignoredTick < 0) Unit

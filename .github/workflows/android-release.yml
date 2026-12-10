@@ -153,21 +153,21 @@ jobs:
             printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
           fi
 
-      - name: Run shared KMP & Android unit test suites before release build
+      - name: Validate production security hygiene and configuration
+        working-directory: ${{ steps.paths.outputs.root }}
+        run: |
+          if grep -rnIE 'signInAnonymously|\.apps\.googleusercontent\.com|GoogleSignInClient' app/src/main; then
+            echo "::error::Security check failed: prohibited auth pattern or hardcoded client ID found."
+            exit 1
+          fi
+          test -s firestore.rules || { echo "::error::Missing firestore.rules"; exit 1; }
+          test -s storage.rules || { echo "::error::Missing storage.rules"; exit 1; }
+
+      - name: Run full shared KMP & Android unit test suites before release build
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :shared:jvmTest :app:testDebugUnitTest \
-            --tests "com.example.ExampleUnitTest" \
-            --tests "com.example.AuthRepositoryTest" \
-            --tests "com.example.EmailPasswordAuthTest" \
-            --tests "com.example.SecurityHardeningTest" \
-            --tests "com.example.PerformanceAndResilienceTest" \
-            --tests "com.example.SafeHerQaSuiteTest" \
-            --tests "com.example.SafeHerSecurityAuditTest" \
-            --tests "com.example.DuressPinAndBleRelayTest" \
-            --tests "com.example.OfflineMapAndSyncTest" \
-            --stacktrace
+          ./gradlew :shared:jvmTest :app:testDebugUnitTest :app:lintVitalRelease --stacktrace
 
       - name: Build signed Release APK and Android App Bundle (AAB)
         working-directory: ${{ steps.paths.outputs.root }}

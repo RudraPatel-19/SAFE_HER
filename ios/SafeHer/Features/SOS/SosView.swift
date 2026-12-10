@@ -2,10 +2,13 @@ import SwiftUI
 
 struct SosView: View {
     @ObservedObject var viewModel: SosViewModel
+    @ObservedObject var profileViewModel: ProfileAndGuardiansViewModel
     @ObservedObject var offlineSyncCoordinator: OfflineSyncCoordinator
     @ObservedObject var bluetoothRelayService: CoreBluetoothRelayService
     @ObservedObject var authRepository: AuthRepository
     @ObservedObject var networkMonitor: NetworkMonitorService
+
+    @State private var selectedCountdownSeconds: Int = 3
 
     var body: some View {
         NavigationStack {
@@ -16,6 +19,7 @@ struct SosView: View {
                         discreetStandbyContent
                     } else {
                         standardSosContent
+                        emergencyHistorySection
                     }
 
                     offlineAndBleSection
@@ -81,20 +85,20 @@ struct SosView: View {
                     case .idle:
                         Text("Emergency SOS")
                             .font(.title3.bold())
-                        Text("Starts a 3-second cancelable countdown, captures your current GPS coordinates, and records an emergency alert in SafeHer Cloud (or queues offline).")
+                        Text("Starts a \(selectedCountdownSeconds)-second cancelable countdown, captures your current GPS coordinates, and records an emergency alert in SafeHer Cloud (or queues offline).")
                             .font(.footnote)
                             .foregroundStyle(SafeHerTheme.secondaryText)
                             .multilineTextAlignment(.center)
 
                         Button {
-                            viewModel.beginCountdown(seconds: 3)
+                            viewModel.beginCountdown(seconds: selectedCountdownSeconds)
                         } label: {
                             VStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .font(.system(size: 38))
                                 Text("SOS")
                                     .font(.title.bold())
-                                Text("Tap to start 3s countdown")
+                                Text("Tap to start \(selectedCountdownSeconds)s countdown")
                                     .font(.caption)
                             }
                             .frame(width: 176, height: 176)
@@ -112,7 +116,53 @@ struct SosView: View {
                             )
                             .shadow(color: SafeHerTheme.emergencyRed.opacity(0.35), radius: 12, y: 6)
                         }
-                        .accessibilityLabel("Trigger Emergency SOS with 3-second countdown")
+                        .accessibilityLabel("Trigger Emergency SOS with \(selectedCountdownSeconds)-second countdown")
+
+                        HStack(spacing: 8) {
+                            Text("Countdown:")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(SafeHerTheme.secondaryText)
+                            ForEach([3, 5, 10], id: \.self) { secs in
+                                Button {
+                                    selectedCountdownSeconds = secs
+                                } label: {
+                                    Text("\(secs)s")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            selectedCountdownSeconds == secs
+                                                ? SafeHerTheme.darkLavender
+                                                : SafeHerTheme.surfaceVariant
+                                        )
+                                        .foregroundStyle(
+                                            selectedCountdownSeconds == secs
+                                                ? Color.white
+                                                : SafeHerTheme.primaryText
+                                        )
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        NavigationLink {
+                            EmergencyContactsView(viewModel: profileViewModel)
+                        } label: {
+                            HStack {
+                                Label(
+                                    "Emergency Contacts (\(profileViewModel.guardians.count))",
+                                    systemImage: "person.2.fill"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(SafeHerTheme.darkLavender)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(SafeHerTheme.secondaryText)
+                            }
+                            .padding(.vertical, 6)
+                        }
 
                         Toggle("Broadcast anonymized BLE 0xFE9A frame while app is open", isOn: $viewModel.enableBleOnSos)
                             .font(.footnote)
@@ -221,6 +271,55 @@ struct SosView: View {
                             Text("Hop \(frame.hopCount)/5")
                                 .font(.caption2)
                                 .foregroundStyle(SafeHerTheme.secondaryText)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var emergencyHistorySection: some View {
+        SafeHerCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Emergency History", systemImage: "clock.arrow.circlepath")
+                        .font(.headline)
+                        .foregroundStyle(SafeHerTheme.primaryText)
+                    Spacer()
+                    StatusPill(
+                        text: "\(profileViewModel.recentIncidents.count) Total",
+                        color: SafeHerTheme.darkLavender
+                    )
+                }
+
+                if profileViewModel.recentIncidents.isEmpty {
+                    Text("No SOS incidents recorded for this account yet.")
+                        .font(.footnote)
+                        .foregroundStyle(SafeHerTheme.secondaryText)
+                } else {
+                    ForEach(profileViewModel.recentIncidents.prefix(6)) { incident in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(incident.locationLabel.isEmpty ? "Emergency Record" : incident.locationLabel)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(SafeHerTheme.primaryText)
+                                Text("\(incident.triggerType.rawValue) • \(incident.deliveryStatus.rawValue)")
+                                    .font(.caption)
+                                    .foregroundStyle(SafeHerTheme.secondaryText)
+                                if let created = incident.createdAt {
+                                    Text(created.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption2)
+                                        .foregroundStyle(SafeHerTheme.secondaryText)
+                                }
+                            }
+                            Spacer()
+                            StatusPill(
+                                text: incident.status.rawValue,
+                                color: incident.status == .active ? SafeHerTheme.emergencyRed : SafeHerTheme.safeGreen
+                            )
+                        }
+                        if incident.id != profileViewModel.recentIncidents.prefix(6).last?.id {
+                            Divider()
                         }
                     }
                 }

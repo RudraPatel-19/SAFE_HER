@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct DashboardView: View {
+    @ObservedObject var environment: AppEnvironment
+    @ObservedObject var authViewModel: AuthViewModel
     @ObservedObject var profileViewModel: ProfileAndGuardiansViewModel
     @ObservedObject var sosViewModel: SosViewModel
     @ObservedObject var networkMonitor: NetworkMonitorService
@@ -36,10 +38,18 @@ struct DashboardView: View {
                             }
                         }
                     } else if isEmailUnverified {
-                        SafeHerStatusBanner(
-                            message: "Email verification pending — check your inbox or resend from Profile.",
-                            tone: .info
-                        )
+                        NavigationLink {
+                            EmailVerificationView(
+                                email: authViewModel.currentSession?.email ?? "",
+                                viewModel: authViewModel
+                            )
+                        } label: {
+                            SafeHerStatusBanner(
+                                message: "Email verification pending — tap here to verify or resend your link.",
+                                tone: .info
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
                     headerCard
                     sosShortcutCard
@@ -51,6 +61,21 @@ struct DashboardView: View {
             }
             .background(SafeHerTheme.background)
             .navigationTitle("SafeHer")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        NotificationsView(
+                            authRepository: environment.authRepository,
+                            firestoreRepository: environment.firestoreRepository,
+                            notificationService: environment.notificationService
+                        )
+                    } label: {
+                        Image(systemName: "bell.badge.fill")
+                            .foregroundStyle(SafeHerTheme.darkLavender)
+                    }
+                    .accessibilityLabel("Notifications and Alerts")
+                }
+            }
             .task {
                 await profileViewModel.loadAll()
             }
@@ -60,12 +85,17 @@ struct DashboardView: View {
         }
     }
 
+    private var currentLanguage: SupportedLanguage {
+        profileViewModel.profile?.language ?? .en
+    }
+
     private var headerCard: some View {
-        SafeHerCard {
+        let lang = currentLanguage
+        return SafeHerCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Hello, \(profileViewModel.profile?.fullName.isEmpty == false ? (profileViewModel.profile?.fullName ?? "Member") : "SafeHer Member")")
+                        Text(SafeHerLocalization.greeting(lang, name: profileViewModel.profile?.fullName ?? ""))
                             .font(.headline)
                         Text(networkMonitor.connectionDescription)
                             .font(.caption)
@@ -73,7 +103,7 @@ struct DashboardView: View {
                     }
                     Spacer()
                     StatusPill(
-                        text: networkMonitor.isConnected ? "Online" : "Offline",
+                        text: SafeHerLocalization.onlineStatus(lang, isOnline: networkMonitor.isConnected),
                         color: networkMonitor.isConnected ? SafeHerTheme.safeGreen : SafeHerTheme.warningAmber
                     )
                 }
@@ -89,6 +119,7 @@ struct DashboardView: View {
     }
 
     private var sosShortcutCard: some View {
+        let lang = currentLanguage
         let isActiveVisible: Bool = {
             if case .activeVisible = sosViewModel.mode { return true }
             return false
@@ -98,7 +129,7 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label(
-                        isActiveVisible ? "Emergency Active" : "Emergency SOS Ready",
+                        SafeHerLocalization.emergencyHeading(lang, isActive: isActiveVisible),
                         systemImage: isActiveVisible ? "exclamationmark.octagon.fill" : "shield.lefthalf.filled"
                     )
                     .font(.headline)
@@ -115,7 +146,7 @@ struct DashboardView: View {
                 .foregroundStyle(SafeHerTheme.secondaryText)
 
                 SafeHerPrimaryButton(
-                    title: isActiveVisible ? "Open Active Emergency" : "Open Emergency SOS",
+                    title: SafeHerLocalization.emergencyCta(lang, isActive: isActiveVisible),
                     systemImage: "exclamationmark.triangle.fill",
                     tint: SafeHerTheme.emergencyRed
                 ) {
@@ -134,12 +165,35 @@ struct DashboardView: View {
                 tint: SafeHerTheme.darkLavender
             ) { onSelectTab(.routes) }
 
-            quickActionTile(
-                title: "Contacts",
-                subtitle: "\(profileViewModel.guardians.count) saved",
-                icon: "person.2.fill",
-                tint: SafeHerTheme.primaryLavender
-            ) { onSelectTab(.profile) }
+            NavigationLink {
+                LiveTrackingView(
+                    locationService: environment.locationService,
+                    profileViewModel: profileViewModel,
+                    authRepository: environment.authRepository,
+                    firestoreRepository: environment.firestoreRepository,
+                    onOpenSafeRoutes: { onSelectTab(.routes) }
+                )
+            } label: {
+                quickActionCardBody(
+                    title: "Live Tracking",
+                    subtitle: "Share GPS & history",
+                    icon: "location.north.line.fill",
+                    tint: SafeHerTheme.primaryLavender
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                EmergencyContactsView(viewModel: profileViewModel)
+            } label: {
+                quickActionCardBody(
+                    title: "Contacts",
+                    subtitle: "\(profileViewModel.guardians.count) saved",
+                    icon: "person.2.fill",
+                    tint: SafeHerTheme.darkLavender
+                )
+            }
+            .buttonStyle(.plain)
 
             quickActionTile(
                 title: "Community",
@@ -154,6 +208,40 @@ struct DashboardView: View {
                 icon: "dot.radiowaves.left.and.right",
                 tint: SafeHerTheme.warningAmber
             ) { onSelectTab(.sos) }
+
+            NavigationLink {
+                HelpAndSupportView()
+            } label: {
+                quickActionCardBody(
+                    title: "Help & Helplines",
+                    subtitle: "112 / 911 / Guide",
+                    icon: "lifepreserver.fill",
+                    tint: SafeHerTheme.emergencyRed
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func quickActionCardBody(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color
+    ) -> some View {
+        SafeHerCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SafeHerTheme.primaryText)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(SafeHerTheme.secondaryText)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

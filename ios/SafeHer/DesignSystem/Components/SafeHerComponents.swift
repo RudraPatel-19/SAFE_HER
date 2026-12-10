@@ -15,15 +15,17 @@ struct SafeHerCard<Content: View>: View {
             .clipShape(RoundedRectangle(cornerRadius: SafeHerTheme.cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: SafeHerTheme.cornerRadius, style: .continuous)
-                    .stroke(SafeHerTheme.subtleBorder, lineWidth: 1)
+                    .stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1)
             )
+            .shadow(color: SafeHerTheme.cardShadowColor, radius: 10, x: 0, y: 4)
     }
 }
 
 struct SafeHerPrimaryButton: View {
     let title: String
     var systemImage: String? = nil
-    var tint: Color = SafeHerTheme.primaryLavender
+    var tint: Color? = nil
+    var showsTrailingArrow: Bool = false
     var isLoading: Bool = false
     var isDisabled: Bool = false
     let action: () -> Void
@@ -39,13 +41,58 @@ struct SafeHerPrimaryButton: View {
                 }
                 Text(title)
                     .fontWeight(.semibold)
+                if !isLoading && showsTrailingArrow {
+                    Image(systemName: "arrow.right")
+                        .font(.subheadline.weight(.semibold))
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 50)
+            .frame(maxWidth: .infinity, minHeight: 52)
             .foregroundStyle(.white)
-            .background(isDisabled ? tint.opacity(0.45) : tint)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background {
+                if let tint {
+                    (isDisabled ? tint.opacity(0.45) : tint)
+                } else {
+                    SafeHerTheme.primaryGradient.opacity(isDisabled ? 0.45 : 1.0)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: SafeHerTheme.cornerRadius, style: .continuous))
+            .shadow(
+                color: isDisabled ? .clear : (tint ?? SafeHerTheme.primaryPurple).opacity(0.28),
+                radius: 10,
+                x: 0,
+                y: 5
+            )
         }
         .disabled(isLoading || isDisabled)
+    }
+}
+
+struct SafeHerSecondaryButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var isDisabled: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                }
+                Text(title)
+                    .fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(SafeHerTheme.primaryPurple)
+            .background(SafeHerTheme.pureWhite)
+            .clipShape(RoundedRectangle(cornerRadius: SafeHerTheme.radiusSmall + 2, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: SafeHerTheme.radiusSmall + 2, style: .continuous)
+                    .stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1)
+            )
+        }
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.55 : 1.0)
     }
 }
 
@@ -58,10 +105,26 @@ struct SafeHerStatusBanner: View {
 
         var color: Color {
             switch self {
-            case .info: return SafeHerTheme.darkLavender
-            case .success: return SafeHerTheme.safeGreen
-            case .warning: return SafeHerTheme.warningAmber
+            case .info: return SafeHerTheme.primaryPurple
+            case .success: return SafeHerTheme.deepPurple
+            case .warning: return SafeHerTheme.purpleAccent
             case .danger: return SafeHerTheme.emergencyRed
+            }
+        }
+
+        var containerColor: Color {
+            switch self {
+            case .info: return SafeHerTheme.lavenderCard
+            case .success: return SafeHerTheme.lavenderCard
+            case .warning: return SafeHerTheme.softLavender
+            case .danger: return SafeHerTheme.emergencyRedSoft
+            }
+        }
+
+        var borderColor: Color {
+            switch self {
+            case .danger: return SafeHerTheme.emergencyRed.opacity(0.28)
+            default: return SafeHerTheme.lightLavenderBorder
             }
         }
 
@@ -90,8 +153,12 @@ struct SafeHerStatusBanner: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(tone.color.opacity(0.12))
+        .background(tone.containerColor)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(tone.borderColor, lineWidth: 1)
+        )
     }
 }
 
@@ -105,7 +172,7 @@ struct StatusPill: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .foregroundStyle(color)
-            .background(color.opacity(0.14))
+            .background(color == SafeHerTheme.emergencyRed ? SafeHerTheme.emergencyRedSoft : SafeHerTheme.lavenderCard)
             .clipShape(Capsule())
     }
 }
@@ -127,9 +194,10 @@ struct FourDigitPinSheet: View {
                 VStack(spacing: 8) {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 36))
-                        .foregroundStyle(SafeHerTheme.darkLavender)
+                        .foregroundStyle(SafeHerTheme.primaryPurple)
                     Text(title)
                         .font(.title3.bold())
+                        .foregroundStyle(SafeHerTheme.primaryText)
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(SafeHerTheme.secondaryText)
@@ -139,11 +207,11 @@ struct FourDigitPinSheet: View {
                 HStack(spacing: 16) {
                     ForEach(0..<4, id: \.self) { index in
                         Circle()
-                            .fill(index < digits.count ? SafeHerTheme.darkLavender : Color.clear)
+                            .fill(index < digits.count ? SafeHerTheme.primaryPurple : Color.clear)
                             .frame(width: 18, height: 18)
                             .overlay(
                                 Circle()
-                                    .stroke(SafeHerTheme.darkLavender, lineWidth: 2)
+                                    .stroke(SafeHerTheme.activePurpleBorder, lineWidth: 2)
                             )
                     }
                 }
@@ -158,13 +226,17 @@ struct FourDigitPinSheet: View {
                 Spacer()
             }
             .padding(24)
+            .background(SafeHerTheme.mainLavender.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: onCancel)
+                        .foregroundStyle(SafeHerTheme.primaryPurple)
                 }
             }
         }
+        .preferredColorScheme(.light)
+        .tint(SafeHerTheme.primaryPurple)
     }
 
     private var pinKeypad: some View {
@@ -184,12 +256,12 @@ struct FourDigitPinSheet: View {
                             Text(key == "Delete" ? "⌫" : key)
                                 .font(key.count > 1 ? .subheadline.weight(.medium) : .title2.weight(.semibold))
                                 .frame(maxWidth: .infinity, minHeight: 54)
-                                .background(SafeHerTheme.cardSurface)
+                                .background(SafeHerTheme.pureWhite)
                                 .foregroundStyle(SafeHerTheme.primaryText)
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(SafeHerTheme.subtleBorder, lineWidth: 1)
+                                        .stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1)
                                 )
                         }
                     }

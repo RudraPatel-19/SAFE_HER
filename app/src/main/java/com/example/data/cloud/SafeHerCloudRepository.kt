@@ -266,27 +266,45 @@ class SafeHerCloudRepository(
         fullName: String,
         email: String,
         phone: String = "",
-        photoUri: String = ""
+        photoUri: String = "",
+        authProvider: String = "password",
+        emailVerified: Boolean = true
     ): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val currentUser = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+        val uid = currentUser.uid
         val path = "users/$uid"
         return try {
             val docRef = db.collection("users").document(uid)
             val snap = executeGuarded { docRef.get().await() }
-            val safeName = fullName.trim().ifBlank { "SafeHer Member" }.take(80)
-            val safeEmail = email.trim().take(120)
-            val safePhone = phone.trim().take(24)
+            val firebaseProviderIds = currentUser.providerData
+                .mapNotNull { it.providerId }
+                .filter { it != "firebase" }
+            val resolvedProviderType = com.safeher.shared.authentication.AuthProviderType.fromProviderId(
+                authProvider.ifBlank { firebaseProviderIds.firstOrNull() ?: "password" }
+            )
             if (!snap.exists()) {
+                val merged = com.safeher.shared.authentication.UnifiedAuthRules.mergeProfileNonDestructively(
+                    existing = null,
+                    uid = uid,
+                    incomingDisplayName = fullName,
+                    incomingEmail = email,
+                    incomingPhotoUrl = photoUri,
+                    incomingPhoneNumber = phone,
+                    provider = resolvedProviderType,
+                    emailVerified = emailVerified || currentUser.isEmailVerified
+                )
+                val providersList = (merged.linkedProviders + firebaseProviderIds).distinct().take(5)
+                val effectiveProvider = if (providersList.size > 1) "multi" else merged.authProvider.firebaseProviderId
                 val payload = mapOf(
                     "userId" to uid,
-                    "fullName" to safeName,
-                    "email" to safeEmail,
-                    "phone" to safePhone,
+                    "fullName" to merged.displayName,
+                    "email" to merged.email,
+                    "phone" to merged.phoneNumber,
                     "dob" to "",
                     "address" to "",
                     "bloodGroup" to "",
                     "medicalNotes" to "",
-                    "photoUri" to photoUri.take(500),
+                    "photoUri" to merged.photoUrl,
                     "language" to "en",
                     "twoFactorEnabled" to false,
                     "volunteerMode" to false,
@@ -294,20 +312,75 @@ class SafeHerCloudRepository(
                     "silentSosDefault" to false,
                     "autoAudioRecord" to true,
                     "trustedDevicesCount" to 1L,
+                    "authProvider" to effectiveProvider,
+                    "linkedProviders" to providersList,
+                    "profileCompleted" to merged.profileCompleted,
+                    "accountStatus" to merged.accountStatus.wireValue,
+                    "isPrivateRelayEmail" to merged.isPrivateRelayEmail,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 rejectMarkupOrUnsafeStrings(payload, "ensure_user_profile")
                 executeGuarded { docRef.set(payload).await() }
             } else {
-                val existingName = snap.getString("fullName").orEmpty()
-                val existingPhone = snap.getString("phone").orEmpty()
+                val existingProviders = (snap.get("linkedProviders") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                val existingProfile = com.safeher.shared.authentication.UnifiedUserProfile(
+                    uid = uid,
+                    displayName = snap.getString("fullName").orEmpty(),
+                    email = snap.getString("email").orEmpty(),
+                    photoUrl = snap.getString("photoUri").orEmpty(),
+                    phoneNumber = snap.getString("phone").orEmpty(),
+                    authProvider = com.safeher.shared.authentication.AuthProviderType.fromProviderId(
+                        snap.getString("authProvider")
+                    ),
+                    linkedProviders = existingProviders,
+                    profileCompleted = snap.getBoolean("profileCompleted") ?: false,
+                    accountStatus = com.safeher.shared.authentication.AccountStatus.fromWire(
+                        snap.getString("accountStatus")
+                    ),
+                    isPrivateRelayEmail = snap.getBoolean("isPrivateRelayEmail") ?: false
+                )
+                val merged = com.safeher.shared.authentication.UnifiedAuthRules.mergeProfileNonDestructively(
+                    existing = existingProfile,
+                    uid = uid,
+                    incomingDisplayName = fullName,
+                    incomingEmail = email,
+                    incomingPhotoUrl = photoUri,
+                    incomingPhoneNumber = phone,
+                    provider = resolvedProviderType,
+                    emailVerified = emailVerified || currentUser.isEmailVerified
+                )
+                val providersList = (merged.linkedProviders + firebaseProviderIds).distinct().take(5)
+                val effectiveProvider = if (providersList.size > 1) "multi" else merged.authProvider.firebaseProviderId
                 val backfill = mutableMapOf<String, Any>()
-                if ((existingName.isBlank() || existingName == "SafeHer Member") && safeName != "SafeHer Member") {
-                    backfill["fullName"] = safeName
+                if (merged.displayName != existingProfile.displayName) {
+                    backfill["fullName"] = merged.displayName
                 }
-                if (existingPhone.isBlank() && safePhone.isNotBlank()) {
-                    backfill["phone"] = safePhone
+                if (merged.email != existingProfile.email && merged.email.isNotBlank()) {
+                    backfill["email"] = merged.email
+                }
+                if (merged.phoneNumber != existingProfile.phoneNumber && merged.phoneNumber.isNotBlank()) {
+                    backfill["phone"] = merged.phoneNumber
+                }
+                if (merged.photoUrl != existingProfile.photoUrl && merged.photoUrl.isNotBlank()) {
+                    backfill["photoUri"] = merged.photoUrl
+                }
+                if (snap.getString("authProvider") != effectiveProvider) {
+                    backfill["authProvider"] = effectiveProvider
+                }
+                if (existingProviders != providersList) {
+                    backfill["linkedProviders"] = providersList
+                }
+                if (snap.getBoolean("profileCompleted") != merged.profileCompleted) {
+                    backfill["profileCompleted"] = merged.profileCompleted
+                }
+                if (snap.getString("accountStatus") != merged.accountStatus.wireValue) {
+                    backfill["accountStatus"] = merged.accountStatus.wireValue
+                }
+                if (snap.getBoolean("isPrivateRelayEmail") != merged.isPrivateRelayEmail) {
+                    backfill["isPrivateRelayEmail"] = merged.isPrivateRelayEmail
                 }
                 if (backfill.isNotEmpty()) {
                     backfill["updatedAt"] = FieldValue.serverTimestamp()
@@ -362,7 +435,7 @@ class SafeHerCloudRepository(
             val refsToDelete = mutableListOf<DocumentReference>()
 
             // Note: `usage` quota ledger is intentionally excluded because firestore.rules forbids client deletion to prevent AI quota resets.
-            listOf("guardians", "incidents", "journeys", "evidence", "notifications", "fcm_tokens").forEach { sub ->
+            listOf("guardians", "incidents", "journeys", "evidence", "notifications", "fcm_tokens", "feedback").forEach { sub ->
                 val docs = executeGuarded { userDoc.collection(sub).get().await() }
                 docs.documents.forEach { refsToDelete.add(it.reference) }
             }
@@ -1054,6 +1127,49 @@ class SafeHerCloudRepository(
         }
     }
 
+    suspend fun flagCommunityReport(
+        reportId: String,
+        reason: String,
+        details: String = ""
+    ): Result<Unit> {
+        val safeId = safeFirestoreDocId(reportId)
+            ?: return Result.failure(IllegalArgumentException("Invalid report ID"))
+        var path = "community_reports/$safeId/flags"
+        return try {
+            val uid = requireUserId()
+            val normalizedReason = when (reason.trim().uppercase()) {
+                "INACCURATE", "SPAM", "ABUSIVE", "DUPLICATE", "RESOLVED_ON_SITE" -> reason.trim().uppercase()
+                else -> "INACCURATE"
+            }
+            val cleanDetails = details.trim().take(300)
+            require(!SecurityInputValidator.containsHtmlOrScript(cleanDetails)) {
+                "Invalid characters in flag details."
+            }
+            val docRef = db.collection("community_reports")
+                .document(safeId)
+                .collection("flags")
+                .document(uid)
+            path = docRef.path
+            executeGuarded {
+                docRef.set(
+                    mapOf(
+                        "flaggerUid" to uid,
+                        "reportId" to safeId,
+                        "reason" to normalizedReason,
+                        "details" to cleanDetails,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateCommunityReport(
         reportId: String,
         description: String,
@@ -1273,6 +1389,21 @@ class SafeHerCloudRepository(
     }
 
     // --- 8. EMERGENCY EVENTS (Normal & Duress SOS Sync — Never Stores PINs) ---
+    suspend fun getEmergencyEventStatus(incidentId: String): String? {
+        val safeIncidentId = safeFirestoreDocId(incidentId) ?: return null
+        return try {
+            requireUserId()
+            val snap = executeGuarded {
+                db.collection("emergency_events").document(safeIncidentId).get().await()
+            }
+            if (snap.exists()) snap.getString("status") else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun createEmergencyEvent(
         incidentId: String,
         emergencyType: String,
@@ -1282,7 +1413,9 @@ class SafeHerCloudRepository(
         locationAvailable: Boolean,
         locationAccuracyMeters: Float,
         relayStatus: String,
-        incidentToken: String = ""
+        incidentToken: String = "",
+        authorizedRecipientUids: List<String> = emptyList(),
+        lifecycleStatus: String = "CREATED"
     ): Result<String> {
         val safeIncidentId = incidentId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
             .ifBlank { "INC-${System.currentTimeMillis()}" }
@@ -1300,6 +1433,11 @@ class SafeHerCloudRepository(
                 "NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED" -> relayStatus.uppercase()
                 else -> "SYNCED"
             }
+            val normalizedLifecycle = when (lifecycleStatus.uppercase()) {
+                "CREATED", "PROCESSING", "NOTIFICATION_SENT", "ACKNOWLEDGED", "RESPONDING", "RESOLVED", "CANCELLED", "FAILED" ->
+                    lifecycleStatus.uppercase()
+                else -> "CREATED"
+            }
             val safeLat = if (latitude.isNaN() || latitude.isInfinite()) 0.0 else latitude.coerceIn(-90.0, 90.0)
             val safeLng = if (longitude.isNaN() || longitude.isInfinite()) 0.0 else longitude.coerceIn(-180.0, 180.0)
             val safeAccuracy = if (locationAccuracyMeters.isNaN() || locationAccuracyMeters.isInfinite()) {
@@ -1308,12 +1446,19 @@ class SafeHerCloudRepository(
                 locationAccuracyMeters.toDouble().coerceIn(-1.0, 50000.0)
             }
             val safeToken = incidentToken.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(64)
+            val cleanRecipientUids = authorizedRecipientUids
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != uid && it.length <= 128 }
+                .distinct()
+                .take(10)
 
             val payload = mutableMapOf<String, Any>(
                 "incidentId" to safeIncidentId,
                 "userId" to uid,
                 "emergencyType" to normalizedType,
                 "status" to "ACTIVE",
+                "lifecycleStatus" to normalizedLifecycle,
+                "authorizedRecipientUids" to cleanRecipientUids,
                 "location" to mapOf(
                     "latitude" to safeLat,
                     "longitude" to safeLng,
@@ -1341,7 +1486,8 @@ class SafeHerCloudRepository(
     suspend fun updateEmergencyEventStatus(
         incidentId: String,
         status: String,
-        relayStatus: String
+        relayStatus: String,
+        lifecycleStatus: String? = null
     ): Result<Unit> {
         val safeIncidentId = incidentId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(128)
         if (safeIncidentId.isBlank()) return Result.failure(IllegalArgumentException("Missing incident ID"))
@@ -1356,10 +1502,18 @@ class SafeHerCloudRepository(
                 "NONE", "QUEUED_OFFLINE", "ADVERTISING_BLE", "RELAYED", "SYNCED" -> relayStatus.uppercase()
                 else -> "SYNCED"
             }
+            val resolvedLifecycle = lifecycleStatus?.uppercase()?.takeIf {
+                it in setOf("CREATED", "PROCESSING", "NOTIFICATION_SENT", "ACKNOWLEDGED", "RESPONDING", "RESOLVED", "CANCELLED", "FAILED")
+            } ?: when (normalizedStatus) {
+                "RESOLVED" -> "RESOLVED"
+                "CANCELLED" -> "CANCELLED"
+                else -> "PROCESSING"
+            }
             executeGuarded {
                 db.collection("emergency_events").document(safeIncidentId).update(
                     mapOf(
                         "status" to normalizedStatus,
+                        "lifecycleStatus" to resolvedLifecycle,
                         "relayStatus" to normalizedRelay,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -1370,6 +1524,97 @@ class SafeHerCloudRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeEmergencyEventsForRecipient(): Flow<List<EmergencyEventRecord>> = flow {
+        val uid = requireUserId()
+        val path = "emergency_events"
+        emitAll(
+            db.collection("emergency_events")
+                .whereEqualTo("status", "ACTIVE")
+                .whereArrayContains("authorizedRecipientUids", uid)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        EmergencyEventRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).filter { it.userId != uid }
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeEmergencyAcknowledgments(incidentId: String): Flow<List<EmergencyAcknowledgmentRecord>> = flow {
+        val uid = requireUserId()
+        val safeId = safeFirestoreDocId(incidentId) ?: run {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "emergency_events/$safeId/acknowledgments"
+        emitAll(
+            db.collection("emergency_events")
+                .document(safeId)
+                .collection("acknowledgments")
+                .orderBy("acknowledgedAt", Query.Direction.DESCENDING)
+                .limit(20)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        EmergencyAcknowledgmentRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .logFirestoreErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun acknowledgeEmergencyIncident(
+        incidentId: String,
+        responderName: String,
+        responseStatus: String = "ACKNOWLEDGED",
+        note: String = ""
+    ): Result<Unit> {
+        val safeId = safeFirestoreDocId(incidentId)
+            ?: return Result.failure(IllegalArgumentException("Invalid incident ID"))
+        var path = "emergency_events/$safeId/acknowledgments"
+        return try {
+            val uid = requireUserId()
+            val cleanName = responderName.trim().ifBlank { "Trusted Contact" }.take(80)
+            val cleanNote = note.trim().take(240)
+            rejectMarkupOrUnsafeStrings(
+                mapOf("responderName" to cleanName, "note" to cleanNote),
+                "acknowledge_emergency"
+            )
+            val normalizedStatus = if (responseStatus.equals("RESPONDING", ignoreCase = true)) {
+                "RESPONDING"
+            } else {
+                "ACKNOWLEDGED"
+            }
+            val docRef = db.collection("emergency_events")
+                .document(safeId)
+                .collection("acknowledgments")
+                .document(uid)
+            path = docRef.path
+            executeGuarded {
+                docRef.set(
+                    mapOf(
+                        "incidentId" to safeId,
+                        "responderUid" to uid,
+                        "responderName" to cleanName,
+                        "responseStatus" to normalizedStatus,
+                        "note" to cleanNote,
+                        "acknowledgedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }
@@ -1725,6 +1970,26 @@ class SafeHerCloudRepository(
                 mapOf("requesterName" to cleanReqName, "volunteerName" to cleanVolName, "locationLabel" to cleanLoc),
                 "send_assistance_request"
             )
+            val nowMs = System.currentTimeMillis()
+            // Guard against duplicate active PENDING requests to the same volunteer
+            val existingPending = executeGuarded {
+                db.collection("assistance_requests")
+                    .whereEqualTo("requesterUid", uid)
+                    .limit(25)
+                    .get()
+                    .await()
+            }
+            val duplicate = existingPending.documents.any { doc ->
+                doc.getString("volunteerUid") == volunteerUid &&
+                    doc.getString("status") == "PENDING" &&
+                    ((doc.getLong("expiresAtMs") ?: Long.MAX_VALUE) > nowMs)
+            }
+            if (duplicate) {
+                return Result.failure(
+                    IllegalStateException("You already have an active assistance request pending with $cleanVolName.")
+                )
+            }
+
             val docRef = db.collection("assistance_requests").document()
             path = docRef.path
             val payload = mapOf(
@@ -1737,6 +2002,7 @@ class SafeHerCloudRepository(
                 "latitude" to latitude.coerceIn(-90.0, 90.0),
                 "longitude" to longitude.coerceIn(-180.0, 180.0),
                 "status" to "PENDING",
+                "expiresAtMs" to (nowMs + 60L * 60L * 1000L),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1924,6 +2190,55 @@ class SafeHerCloudRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 14. USER FEEDBACK, BUG REPORT & FEATURE SUGGESTION (users/{uid}/feedback/{feedbackId}) ---
+    suspend fun submitUserFeedback(
+        type: com.safeher.shared.maintenance.FeedbackType,
+        category: com.safeher.shared.maintenance.FeedbackCategory,
+        rating: Int,
+        message: String,
+        appVersion: String
+    ): Result<String> {
+        val validation = com.safeher.shared.maintenance.FeedbackValidator.validate(
+            type = type,
+            category = category,
+            rating = rating,
+            rawMessage = message,
+            platform = "ANDROID",
+            appVersion = appVersion
+        )
+        if (validation is com.safeher.shared.maintenance.FeedbackValidationResult.Invalid) {
+            return Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val valid = validation as com.safeher.shared.maintenance.FeedbackValidationResult.Valid
+        var path = "users/feedback"
+        return try {
+            val uid = requireUserId()
+            val feedbackId = "fb_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}"
+            val docRef = db.collection("users").document(uid).collection("feedback").document(feedbackId)
+            path = docRef.path
+            executeGuarded {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "type" to valid.type.wireValue,
+                        "category" to valid.category.wireValue,
+                        "rating" to valid.rating,
+                        "message" to valid.message,
+                        "platform" to valid.platform,
+                        "appVersion" to valid.appVersion,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(feedbackId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }

@@ -159,7 +159,8 @@ fun DualPinSetupDialog(
     hasExistingPins: Boolean,
     errorText: String?,
     onSavePins: (currentNormalPin: String, newNormalPin: String, newDuressPin: String, confirmDuressPin: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRecoverPins: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     var currentPin by remember { mutableStateOf("") }
@@ -167,8 +168,47 @@ fun DualPinSetupDialog(
     var duressPin by remember { mutableStateOf("") }
     var confirmDuressPin by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
+    var showRecoveryConfirm by remember { mutableStateOf(false) }
 
     val displayError = localError ?: errorText
+
+    if (showRecoveryConfirm && onRecoverPins != null) {
+        AlertDialog(
+            onDismissRequest = { showRecoveryConfirm = false },
+            containerColor = colors.background,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = "Reset 4-Digit Safety PINs?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "This uses your authenticated SafeHer account session to clear forgotten local PIN hashes so you can configure new Normal and Duress PINs. Any active SOS emergency remains unaffected.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRecoveryConfirm = false
+                        onRecoverPins()
+                    },
+                    modifier = Modifier.testTag("dual_pin_recovery_confirm_btn")
+                ) {
+                    Text("Reset PINs", color = BrandEmergency, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRecoveryConfirm = false }) {
+                    Text("Cancel", color = colors.onSurfaceVariant)
+                }
+            }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -222,12 +262,31 @@ fun DualPinSetupDialog(
                 }
 
                 if (hasExistingPins) {
-                    Text(
-                        text = "Current Normal PIN",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onBackground,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Current Normal PIN",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onBackground,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (onRecoverPins != null) {
+                            TextButton(
+                                onClick = { showRecoveryConfirm = true },
+                                modifier = Modifier.testTag("dual_pin_forgot_recovery_btn")
+                            ) {
+                                Text(
+                                    text = "Forgot PIN?",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                     FourDigitPinBoxes(
                         value = currentPin,
                         onValueChange = { currentPin = it.filter { c -> c.isDigit() }.take(4); localError = null },

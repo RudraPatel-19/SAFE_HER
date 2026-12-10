@@ -50,10 +50,15 @@ fun SafetyGuidesAndHelplinesScreen(
     onBack: () -> Unit,
     onDialNumber: (String) -> Unit,
     onOpenLiveSafePlaces: () -> Unit = {},
-    onNavigateToRealPlace: (RealPlaceItem) -> Unit = {}
+    onNavigateToRealPlace: (RealPlaceItem) -> Unit = {},
+    languageCode: String = if (isHindi) "hi" else "en"
 ) {
     BackHandler(onBack = onBack)
-    val locale = if (isHindi) "hi" else "en"
+    val locale = when (languageCode.trim().lowercase()) {
+        "hi" -> "hi"
+        "gu" -> "gu"
+        else -> "en"
+    }
     val cachedFragment = remember(locale) {
         IndiaSafetyDirectory.getRenderedSafetyGuidesFragment(locale)
     }
@@ -120,7 +125,11 @@ fun SafetyGuidesAndHelplinesScreen(
                 SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = if (isHindi) "वास्तविक निकटतम पुलिस और अस्पताल (GPS)" else "Live Nearby Police & Hospitals (GPS)",
+                            text = when (locale) {
+                                "hi" -> "वास्तविक निकटतम पुलिस और अस्पताल (GPS)"
+                                "gu" -> "નજીકના પોલીસ સ્ટેશન અને હોસ્પિટલ (GPS)"
+                                else -> "Live Nearby Police & Hospitals (GPS)"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )

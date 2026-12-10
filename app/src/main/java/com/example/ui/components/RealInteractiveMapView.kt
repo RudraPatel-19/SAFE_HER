@@ -151,7 +151,7 @@ fun RealInteractiveMapView(
                     } else {
                         currentZ
                     }
-                    val scale = 2.0.pow((newZoom - floor(newZoom.toDouble())).toDouble()) * tileSizePx
+                    val scale = 2.0.pow(newZoom - floor(newZoom.toDouble())) * tileSizePx
                     val zFloor = floor(newZoom.toDouble()).toInt().coerceIn(3, 18)
                     val cx = OfflineMapTileMath.latLngToTileXFraction(latestLng, zFloor) - (pan.x / scale)
                     val cy = OfflineMapTileMath.latLngToTileYFraction(latestLat, zFloor) - (pan.y / scale)

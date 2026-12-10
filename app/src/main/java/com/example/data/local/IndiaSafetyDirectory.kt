@@ -108,6 +108,16 @@ object IndiaSafetyDirectory {
         )
     )
 
+    private val helplineTitlesGu: Map<String, Pair<String, String>> = mapOf(
+        "112" to ("રાષ્ટ્રીય કટોકટી સેવા (ERSS)" to "પોલીસ, ફાયર અને એમ્બ્યુલન્સ — 24x7 કટોકટી સહાય"),
+        "181" to ("મહિલા હેલ્પલાઇન (અખિલ ભારતીય)" to "24x7 સંકટ સહાય, આશ્રય અને પરામર્શ"),
+        "1091" to ("મહિલા સુરક્ષા પોલીસ હેલ્પલાઇન" to "મહિલા પોલીસ કંટ્રોલ રૂમ તાત્કાલિક મદદ"),
+        "100" to ("પોલીસ કંટ્રોલ રૂમ" to "તાત્કાલિક સ્થાનિક પોલીસ સહાય"),
+        "108" to ("કટોકટી એમ્બ્યુલન્સ" to "મફત 24x7 તબીબી અને એમ્બ્યુલન્સ સેવા"),
+        "101" to ("ફાયર અને બચાવ સેવા" to "તાત્કાલિક અગ્નિશમન અને બચાવ સહાય"),
+        "1930" to ("સાયબર ક્રાઇમ હેલ્પલાઇન" to "ઓનલાઇન પજવણી અથવા છેતરપિંડીની ફરિયાદ કરો")
+    )
+
     fun getRenderedSafetyGuidesFragment(
         locale: String,
         cache: RenderedFragmentCache = RenderedFragmentCache.shared
@@ -123,15 +133,33 @@ object IndiaSafetyDirectory {
         )
         return cache.getOrRender(key = key, ttlMs = 30 * 60_000L) {
             val isHindi = normalizedLocale == "hi"
+            val isGujarati = normalizedLocale == "gu"
             RenderedSafetyGuidesFragment(
                 locale = normalizedLocale,
-                screenTitle = if (isHindi) "सुरक्षा गाइड व हेल्पलाइन" else "Safety Guides & Helplines",
-                directoryHeading = if (isHindi) "भारत आपातकालीन हेल्पलाइन (ऑफ़लाइन)" else "India Emergency Directory (Offline)",
+                screenTitle = when {
+                    isHindi -> "सुरक्षा गाइड व हेल्पलाइन"
+                    isGujarati -> "સુરક્ષા માર્ગદર્શિકા અને હેલ્પલાઇન"
+                    else -> "Safety Guides & Helplines"
+                },
+                directoryHeading = when {
+                    isHindi -> "भारत आपातकालीन हेल्पलाइन (ऑफ़लाइन)"
+                    isGujarati -> "ભારત કટોકટી હેલ્પલાઇન (ઓફલાઇન)"
+                    else -> "India Emergency Directory (Offline)"
+                },
                 helplines = helplines.map { h ->
+                    val guPair = helplineTitlesGu[h.number]
                     RenderedHelplineItem(
                         number = h.number,
-                        title = if (isHindi) h.titleHi else h.titleEn,
-                        subtitle = if (isHindi) h.subtitleHi else h.subtitleEn,
+                        title = when {
+                            isHindi -> h.titleHi
+                            isGujarati -> guPair?.first ?: h.titleEn
+                            else -> h.titleEn
+                        },
+                        subtitle = when {
+                            isHindi -> h.subtitleHi
+                            isGujarati -> guPair?.second ?: h.subtitleEn
+                            else -> h.subtitleEn
+                        },
                         category = h.category,
                         isPrimaryEmergency = h.number == "112"
                     )

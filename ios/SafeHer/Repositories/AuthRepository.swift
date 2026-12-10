@@ -7,6 +7,10 @@ struct AuthSession: Equatable {
     let email: String
     let displayName: String
     let isEmailVerified: Bool
+    var photoUrl: String = ""
+    var authProvider: String = "password"
+    var linkedProviders: [String] = []
+    var isPrivateRelayEmail: Bool = false
 }
 
 enum AuthRepositoryError: LocalizedError, Equatable {
@@ -15,6 +19,9 @@ enum AuthRepositoryError: LocalizedError, Equatable {
     case validation(String)
     case invalidCredentials
     case emailAlreadyInUse
+    case accountExistsWithDifferentCredential
+    case appleCancelled
+    case appleAuthorizationRevoked
     case weakPassword
     case networkUnavailable
     case rateLimited
@@ -35,13 +42,19 @@ enum AuthRepositoryError: LocalizedError, Equatable {
         case .firebaseNotConfigured(let message):
             return message
         case .providerDisabled:
-            return "Email/Password sign-in is not enabled yet in Firebase Console (Authentication -> Sign-in method). Enable it there or continue in Local Offline Safety Mode."
+            return "This sign-in method is not enabled yet in Firebase Console (Authentication -> Sign-in method). Enable it there or continue in Local Offline Safety Mode."
         case .validation(let message):
             return message
         case .invalidCredentials:
             return "Invalid email or password."
         case .emailAlreadyInUse:
             return "This email is already registered. Try signing in or resetting your password."
+        case .accountExistsWithDifferentCredential:
+            return "An account already exists with a different sign-in method. Sign in with your original method first, then link Apple from Profile."
+        case .appleCancelled:
+            return "Sign in with Apple was cancelled."
+        case .appleAuthorizationRevoked:
+            return "Your Sign in with Apple authorization was revoked in Apple ID settings. Please sign in again."
         case .weakPassword:
             return "Password does not meet security requirements."
         case .networkUnavailable:
@@ -85,7 +98,7 @@ final class AuthRepository: ObservableObject {
         authStateHandle = Auth.auth().addStateDidChangeListener { [weak self] _, user in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.currentSession = user.map(Self.mapUser)
+                self.currentSession = user.map { Self.mapUser($0) }
                 self.hasResolvedInitialState = true
             }
         }
@@ -96,11 +109,76 @@ final class AuthRepository: ObservableObject {
     func resolveInitialStateFallback() {
         guard !hasResolvedInitialState else { return }
         if firebaseConfig.state.isConfigured {
-            currentSession = Auth.auth().currentUser.map(Self.mapUser)
+            currentSession = Auth.auth().currentUser.map { Self.mapUser($0) }
         } else {
             currentSession = nil
         }
         hasResolvedInitialState = true
+    }
+
+    /// Authenticates with Firebase Auth using an Apple identity token and cryptographic raw nonce.
+    /// Persists initial name/email cleanly without overwriting existing Firebase profile details on returning logins.
+    func signInWithApple(payload: AppleAuthorizationPayload) async throws -> AuthSession {
+        try ensureConfigured()
+        guard !payload.idToken.isEmpty, !payload.rawNonce.isEmpty else {
+            throw AuthRepositoryError.invalidCredentials
+        }
+
+        let credential = OAuthProvider.appleCredential(
+            withIDToken: payload.idToken,
+            rawNonce: payload.rawNonce,
+            fullName: nil
+        )
+
+        do {
+            let result = try await Auth.auth().signIn(with: credential)
+            let user = result.user
+            let existingDisplayName = user.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if existingDisplayName.isEmpty && !payload.fullName.isEmpty {
+                let changeRequest = user.createProfileChangeRequest()
+                changeRequest.displayName = payload.fullName
+                try? await changeRequest.commitChanges()
+                try? await user.reload()
+            }
+            let refreshed = Auth.auth().currentUser ?? user
+            let session = Self.mapUser(
+                refreshed,
+                fallbackName: payload.fullName,
+                fallbackEmail: payload.email,
+                fallbackProvider: "apple.com"
+            )
+            currentSession = session
+            return session
+        } catch {
+            throw Self.mapAppleAuthError(error)
+        }
+    }
+
+    /// Explicitly links Sign in with Apple to the currently signed-in Firebase account.
+    /// Never automatically merges separate accounts based on similar emails.
+    func linkAppleAccount(payload: AppleAuthorizationPayload) async throws -> AuthSession {
+        try ensureConfigured()
+        guard let user = Auth.auth().currentUser else {
+            throw AuthRepositoryError.operationFailed("Sign in first before linking Apple.")
+        }
+        let credential = OAuthProvider.appleCredential(
+            withIDToken: payload.idToken,
+            rawNonce: payload.rawNonce,
+            fullName: nil
+        )
+        do {
+            let result = try await user.link(with: credential)
+            let session = Self.mapUser(
+                result.user,
+                fallbackName: payload.fullName,
+                fallbackEmail: payload.email,
+                fallbackProvider: "apple.com"
+            )
+            currentSession = session
+            return session
+        } catch {
+            throw Self.mapAppleAuthError(error)
+        }
     }
 
     func signUp(fullName: String, email: String, password: String) async throws -> AuthSession {
@@ -115,7 +193,7 @@ final class AuthRepository: ObservableObject {
             throw AuthRepositoryError.validation(err)
         }
 
-        let cleanName = InputValidator.sanitizePlainText(fullName, maxLength: 100)
+        let cleanName = InputValidator.sanitizePlainText(fullName, maxLength: 80)
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
 
         do {
@@ -126,7 +204,12 @@ final class AuthRepository: ObservableObject {
             try? await result.user.sendEmailVerification()
             try? await result.user.reload()
 
-            let session = Self.mapUser(Auth.auth().currentUser ?? result.user, fallbackName: cleanName)
+            let session = Self.mapUser(
+                Auth.auth().currentUser ?? result.user,
+                fallbackName: cleanName,
+                fallbackEmail: cleanEmail,
+                fallbackProvider: "password"
+            )
             currentSession = session
             return session
         } catch {
@@ -147,7 +230,11 @@ final class AuthRepository: ObservableObject {
         do {
             let result = try await Auth.auth().signIn(withEmail: cleanEmail, password: password)
             try? await result.user.reload()
-            let session = Self.mapUser(Auth.auth().currentUser ?? result.user)
+            let session = Self.mapUser(
+                Auth.auth().currentUser ?? result.user,
+                fallbackEmail: cleanEmail,
+                fallbackProvider: "password"
+            )
             currentSession = session
             return session
         } catch {
@@ -240,12 +327,30 @@ final class AuthRepository: ObservableObject {
         }
     }
 
-    private static func mapUser(_ user: User, fallbackName: String = "") -> AuthSession {
-        AuthSession(
+    private static func mapUser(
+        _ user: User,
+        fallbackName: String = "",
+        fallbackEmail: String = "",
+        fallbackProvider: String = "password"
+    ) -> AuthSession {
+        let providers = user.providerData
+            .map(\.providerID)
+            .filter { !$0.isEmpty && $0 != "firebase" }
+        let distinctProviders = Array(NSOrderedSet(array: providers.isEmpty ? [fallbackProvider] : providers)) as? [String] ?? [fallbackProvider]
+        let primaryProvider = distinctProviders.count > 1 ? "multi" : (distinctProviders.first ?? fallbackProvider)
+        let resolvedEmail = (user.email ?? "").isEmpty ? fallbackEmail : (user.email ?? "")
+        let resolvedName = (user.displayName ?? "").isEmpty ? fallbackName : (user.displayName ?? "")
+        let appleProvider = distinctProviders.contains("apple.com")
+        let googleProvider = distinctProviders.contains("google.com")
+        return AuthSession(
             uid: user.uid,
-            email: user.email ?? "",
-            displayName: user.displayName ?? fallbackName,
-            isEmailVerified: user.isEmailVerified
+            email: resolvedEmail,
+            displayName: resolvedName,
+            isEmailVerified: user.isEmailVerified || appleProvider || googleProvider,
+            photoUrl: user.photoURL?.absoluteString ?? "",
+            authProvider: primaryProvider,
+            linkedProviders: distinctProviders,
+            isPrivateRelayEmail: AppleSignInHelper.isPrivateRelayEmail(resolvedEmail)
         )
     }
 
@@ -256,6 +361,42 @@ final class AuthRepository: ObservableObject {
             || message.contains("PASSWORD_LOGIN_DISABLED")
             || message.contains("ADMIN_RESTRICTED_OPERATION")
             || message.contains("17006")
+    }
+
+    static func mapAppleAuthError(_ error: Error) -> AuthRepositoryError {
+        if let appleErr = error as? AppleSignInError {
+            switch appleErr {
+            case .cancelled:
+                return .appleCancelled
+            case .revoked:
+                return .appleAuthorizationRevoked
+            case .networkUnavailable:
+                return .networkUnavailable
+            case .missingNonce, .missingIdentityToken, .failed:
+                return .operationFailed(appleErr.localizedDescription)
+            }
+        }
+        if isProviderDisabledRaw(error) {
+            return .providerDisabled
+        }
+        let nsError = error as NSError
+        guard let code = AuthErrorCode(rawValue: nsError.code) else {
+            return .operationFailed("Unable to sign in with Apple right now. Please try again.")
+        }
+        switch code {
+        case .operationNotAllowed:
+            return .providerDisabled
+        case .accountExistsWithDifferentCredential, .credentialAlreadyInUse, .emailAlreadyInUse:
+            return .accountExistsWithDifferentCredential
+        case .networkError:
+            return .networkUnavailable
+        case .tooManyRequests:
+            return .rateLimited
+        case .invalidCredential, .userDisabled:
+            return .invalidCredentials
+        default:
+            return .operationFailed("Unable to sign in with Apple right now. Please try again.")
+        }
     }
 
     /// Non-enumerating sign-in error mapper.
@@ -270,6 +411,8 @@ final class AuthRepository: ObservableObject {
         switch code {
         case .operationNotAllowed:
             return .providerDisabled
+        case .accountExistsWithDifferentCredential:
+            return .accountExistsWithDifferentCredential
         case .userNotFound, .wrongPassword, .invalidCredential, .invalidEmail, .userDisabled:
             return .invalidCredentials
         case .networkError:

@@ -11,7 +11,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +41,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -61,13 +62,16 @@ import androidx.compose.material.icons.filled.MedicalInformation
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -92,7 +96,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,6 +106,7 @@ import com.example.R
 import com.example.core.AllowedMediaKind
 import com.example.core.MediaUploadValidator
 import com.example.core.MediaValidationResult
+import com.example.core.OfflineSyncDiagnosticState
 import com.example.data.cloud.UserProfile
 import com.example.data.local.SecurityPreferences
 import com.example.ui.components.LavenderIconBadge
@@ -157,7 +161,22 @@ fun ProfileScreen(
     onOpenOfflineMaps: () -> Unit = {},
     onClearCachedData: () -> Unit = {},
     isEmailVerified: Boolean = true,
-    onResendVerificationEmail: () -> Unit = {}
+    onResendVerificationEmail: () -> Unit = {},
+    onOpenEmailVerification: () -> Unit = onResendVerificationEmail,
+    onOpenAiAssistant: () -> Unit = {},
+    onOpenNotificationsDashboard: () -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
+    onOpenTermsAndConditions: () -> Unit = {},
+    onOpenFeedback: () -> Unit = {},
+    isOnline: Boolean = true,
+    isSimulatedOffline: Boolean = false,
+    pendingOfflineSosCount: Int = 0,
+    pendingOfflineSyncCount: Int = 0,
+    offlineSyncDiagnosticState: OfflineSyncDiagnosticState = OfflineSyncDiagnosticState.Idle,
+    onToggleSimulatedOffline: (Boolean) -> Unit = {},
+    onRunOfflineQueueSyncDiagnostic: () -> Unit = {},
+    onSyncOfflineQueueNow: () -> Unit = {},
+    onResetOfflineSyncDiagnostic: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
@@ -217,26 +236,16 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(168.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_auth_hero_1796462955830),
-                        contentDescription = "Profile lavender backdrop",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.95f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.28f)
-                                    )
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primaryContainer,
+                                    MaterialTheme.colorScheme.surfaceVariant,
+                                    MaterialTheme.colorScheme.background
                                 )
                             )
-                    )
+                        )
+                ) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -524,26 +533,6 @@ fun ProfileScreen(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LavenderIconBadge(Icons.Filled.DarkMode, tint = RoyalViolet, containerColor = MaterialTheme.colorScheme.primaryContainer, sizeDp = 38)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Dark Mode", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            Text("Low-glare theme for night travel comfort", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = prefs.darkModeEnabled,
-                            onCheckedChange = onToggleDarkMode,
-                            modifier = Modifier.testTag("profile_dark_mode_switch"),
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = RoyalViolet)
-                        )
-                    }
-                    ProfileDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         LavenderIconBadge(Icons.Filled.Contrast, tint = Color.White, containerColor = RoyalViolet, sizeDp = 38)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -665,6 +654,237 @@ fun ProfileScreen(
             }
 
             item {
+                ProfileSectionHeader(if (isHindi) "ऑफ़लाइन सिंक डायग्नोस्टिक्स" else "Offline Sync Diagnostics")
+                SafeHerCard(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .widthIn(max = 640.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                LavenderIconBadge(
+                                    icon = if (isSimulatedOffline || !isOnline) Icons.Filled.CloudOff else Icons.Filled.CloudSync,
+                                    tint = Color.White,
+                                    containerColor = if (isSimulatedOffline) SosCrimson else RoyalViolet,
+                                    sizeDp = 38
+                                )
+                                Column {
+                                    Text(
+                                        text = "Emergency Queue & Sync Check",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Emergency queue: $pendingOfflineSosCount pending • Total offline: $pendingOfflineSyncCount",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            StatusPill(
+                                text = when {
+                                    isSimulatedOffline -> "SIM OFFLINE"
+                                    isOnline -> "ONLINE"
+                                    else -> "OFFLINE"
+                                },
+                                containerColor = when {
+                                    isSimulatedOffline -> SosCrimsonSoft
+                                    isOnline -> SafeEmeraldSoft
+                                    else -> MaterialTheme.colorScheme.primaryContainer
+                                },
+                                contentColor = when {
+                                    isSimulatedOffline -> SosCrimson
+                                    isOnline -> SafeEmerald
+                                    else -> RoyalViolet
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "Simulate Offline Network State",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Pauses cloud & background sync so emergency alerts queue locally in Room",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = isSimulatedOffline,
+                                onCheckedChange = onToggleSimulatedOffline,
+                                modifier = Modifier.testTag("settings_simulate_offline_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = SosCrimson
+                                )
+                            )
+                        }
+
+                        val isRunning = offlineSyncDiagnosticState is OfflineSyncDiagnosticState.Running
+                        Button(
+                            onClick = onRunOfflineQueueSyncDiagnostic,
+                            enabled = !isRunning,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_offline_sync_diagnostic_button")
+                        ) {
+                            if (isRunning) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = (offlineSyncDiagnosticState as OfflineSyncDiagnosticState.Running).currentStep,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Science,
+                                    contentDescription = "Verify Offline Queue Sync",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Simulate Offline & Verify Queue Sync")
+                            }
+                        }
+
+                        if (pendingOfflineSyncCount > 0) {
+                            OutlinedButton(
+                                onClick = onSyncOfflineQueueNow,
+                                enabled = isOnline && !isSimulatedOffline && !isRunning,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_flush_offline_queue_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudSync,
+                                    contentDescription = "Flush Pending Queue",
+                                    tint = RoyalViolet,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Sync $pendingOfflineSyncCount Pending Item(s) Now",
+                                    color = RoyalViolet
+                                )
+                            }
+                        }
+
+                        if (offlineSyncDiagnosticState is OfflineSyncDiagnosticState.Completed) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (offlineSyncDiagnosticState.passed) SafeEmeraldSoft.copy(alpha = 0.55f) else SosCrimsonSoft.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (offlineSyncDiagnosticState.passed) SafeEmerald.copy(alpha = 0.45f) else SosCrimson.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_offline_sync_diagnostic_result")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (offlineSyncDiagnosticState.passed) "Diagnostic Passed" else "Diagnostic Warning",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (offlineSyncDiagnosticState.passed) SafeEmerald else SosCrimson
+                                        )
+                                        TextButton(
+                                            onClick = onResetOfflineSyncDiagnostic,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.testTag("settings_offline_sync_diagnostic_clear")
+                                        ) {
+                                            Text("Clear", style = MaterialTheme.typography.labelMedium, color = RoyalViolet)
+                                        }
+                                    }
+                                    Text(
+                                        text = offlineSyncDiagnosticState.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Queue depth: Before ${offlineSyncDiagnosticState.queueCountBefore} → Offline ${offlineSyncDiagnosticState.queueCountDuringOffline} → After ${offlineSyncDiagnosticState.queueCountAfter}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    offlineSyncDiagnosticState.steps.forEach { step ->
+                                        Row(
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (step.passed) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                                                contentDescription = if (step.passed) "Passed" else "Failed",
+                                                tint = if (step.passed) SafeEmerald else SosCrimson,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(16.dp)
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = step.title,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = step.detail,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 ProfileSectionHeader(if (isHindi) "जागरूकता और ऐप सेटिंग्स" else "App Settings & Guides")
                 SafeHerCard(
                     modifier = Modifier
@@ -676,12 +896,12 @@ fun ProfileScreen(
                             icon = Icons.Filled.Email,
                             iconTint = Color.White,
                             iconBg = RoyalViolet,
-                            title = "Verify Email Address (Optional)",
-                            subtitle = "Tap to resend verification link to ${profile.email}",
+                            title = "Verify Email Address",
+                            subtitle = "Open verification status or resend link to ${profile.email}",
                             trailingBadgeText = "Unverified",
                             trailingBadgeColor = RoyalViolet,
                             testTag = "profile_verify_email_row",
-                            onClick = onResendVerificationEmail
+                            onClick = onOpenEmailVerification
                         )
                         ProfileDivider()
                     }
@@ -722,6 +942,16 @@ fun ProfileScreen(
                     )
                     ProfileDivider()
                     ProfileActionRow(
+                        icon = Icons.Filled.Security,
+                        iconTint = Color.White,
+                        iconBg = RoyalViolet,
+                        title = "AI Safety Assistant",
+                        subtitle = "Safety advice, route checklists & emergency prep",
+                        testTag = "profile_ai_assistant_row",
+                        onClick = onOpenAiAssistant
+                    )
+                    ProfileDivider()
+                    ProfileActionRow(
                         icon = Icons.AutoMirrored.Filled.HelpOutline,
                         iconTint = RoyalViolet,
                         iconBg = MaterialTheme.colorScheme.primaryContainer,
@@ -729,6 +959,46 @@ fun ProfileScreen(
                         subtitle = "FAQs, Replay App Tour, Support & 181/112 Helplines",
                         testTag = "profile_help_support_row",
                         onClick = { showHelpDialog = true }
+                    )
+                    ProfileDivider()
+                    ProfileActionRow(
+                        icon = Icons.Filled.Email,
+                        iconTint = Color.White,
+                        iconBg = RoyalViolet,
+                        title = "Send Feedback & Report a Bug",
+                        subtitle = "Rate SafeHer, suggest features, or report an issue",
+                        testTag = "profile_feedback_row",
+                        onClick = onOpenFeedback
+                    )
+                    ProfileDivider()
+                    ProfileActionRow(
+                        icon = Icons.Filled.Notifications,
+                        iconTint = Color.White,
+                        iconBg = RoyalViolet,
+                        title = "Notifications & Alert History",
+                        subtitle = "Emergency alerts, safety updates & read status",
+                        testTag = "profile_notifications_history_row",
+                        onClick = onOpenNotificationsDashboard
+                    )
+                    ProfileDivider()
+                    ProfileActionRow(
+                        icon = Icons.Filled.Shield,
+                        iconTint = RoyalViolet,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        title = "Privacy Policy",
+                        subtitle = "Location privacy, zero-PII BLE & data control",
+                        testTag = "profile_privacy_policy_row",
+                        onClick = onOpenPrivacyPolicy
+                    )
+                    ProfileDivider()
+                    ProfileActionRow(
+                        icon = Icons.Filled.Lock,
+                        iconTint = RoyalViolet,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        title = "Terms & Conditions",
+                        subtitle = "Safety companion scope, limits & community terms",
+                        testTag = "profile_terms_row",
+                        onClick = onOpenTermsAndConditions
                     )
                     ProfileDivider()
                     ProfileActionRow(

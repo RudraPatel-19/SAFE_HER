@@ -65,10 +65,10 @@ struct SafeRoutesAndPlacesView: View {
                     ForEach(viewModel.crimeHeatmapPoints) { point in
                         let pointColor: Color = {
                             switch point.sourceType {
-                            case .activeEmergency: return .red
-                            case .communityReviewed: return .orange
-                            case .communityUnverified: return .yellow
-                            case .safeHaven: return .green
+                            case .activeEmergency: return SafeHerTheme.emergencyRed
+                            case .communityReviewed: return SafeHerTheme.deepPurple
+                            case .communityUnverified: return SafeHerTheme.purpleAccent
+                            case .safeHaven: return SafeHerTheme.primaryPurple
                             }
                         }()
                         MapCircle(center: point.coordinate, radius: point.radiusMeters)
@@ -117,13 +117,13 @@ struct SafeRoutesAndPlacesView: View {
                     ) {
                         ZStack {
                             Circle()
-                                .fill(Color(red: 0.94, green: 0.27, blue: 0.27))
+                                .fill(SafeHerTheme.emergencyRed)
                                 .frame(width: 32, height: 32)
-                                .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                                .shadow(radius: 3)
+                                .overlay(Circle().stroke(SafeHerTheme.pureWhite, lineWidth: 2))
+                                .shadow(color: SafeHerTheme.cardShadowColor, radius: 3)
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(Color.yellow)
+                                .foregroundStyle(SafeHerTheme.pureWhite)
                         }
                     }
                 }
@@ -143,10 +143,10 @@ struct SafeRoutesAndPlacesView: View {
             }
             .ignoresSafeArea(edges: .bottom)
 
-            // 2. Center red crosshair matching reference design
+            // 2. Center crosshair
             Image(systemName: "plus")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Color.red.opacity(0.85))
+                .foregroundStyle(SafeHerTheme.emergencyRed.opacity(0.85))
                 .allowsHitTesting(false)
 
             // 3. Top floating "Search area..." pill + separate circular search button + Heatmap toggle
@@ -159,24 +159,27 @@ struct SafeRoutesAndPlacesView: View {
                         }
                         .padding(.horizontal, 18)
                         .frame(height: 50)
-                        .background(Color.white)
+                        .background(SafeHerTheme.pureWhite)
                         .clipShape(Capsule())
-                        .shadow(color: Color.black.opacity(0.14), radius: 8, y: 3)
+                        .overlay(Capsule().stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1))
+                        .shadow(color: SafeHerTheme.purpleShadowColor, radius: 8, y: 3)
 
                     Button {
                         Task { await viewModel.findRoutes() }
                     } label: {
                         ZStack {
                             Circle()
-                                .fill(Color.white)
+                                .fill(SafeHerTheme.pureWhite)
                                 .frame(width: 50, height: 50)
-                                .shadow(color: Color.black.opacity(0.14), radius: 8, y: 3)
+                                .overlay(Circle().stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1))
+                                .shadow(color: SafeHerTheme.purpleShadowColor, radius: 8, y: 3)
                             if viewModel.isSearchingRoute {
                                 ProgressView()
+                                    .tint(SafeHerTheme.primaryPurple)
                             } else {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(SafeHerTheme.darkLavender)
+                                    .foregroundStyle(SafeHerTheme.primaryPurple)
                             }
                         }
                     }
@@ -196,10 +199,10 @@ struct SafeRoutesAndPlacesView: View {
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(viewModel.showHeatmap ? Color.red.opacity(0.92) : Color.white.opacity(0.95))
-                        .foregroundStyle(viewModel.showHeatmap ? .white : SafeHerTheme.primaryText)
+                        .background(viewModel.showHeatmap ? SafeHerTheme.emergencyRed : SafeHerTheme.pureWhite.opacity(0.96))
+                        .foregroundStyle(viewModel.showHeatmap ? SafeHerTheme.pureWhite : SafeHerTheme.primaryText)
                         .clipShape(Capsule())
-                        .shadow(color: Color.black.opacity(0.12), radius: 5, y: 2)
+                        .shadow(color: SafeHerTheme.purpleShadowColor, radius: 5, y: 2)
                     }
 
                     Button {
@@ -209,10 +212,10 @@ struct SafeRoutesAndPlacesView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.95))
+                            .background(SafeHerTheme.pureWhite.opacity(0.96))
                             .foregroundStyle(SafeHerTheme.primaryText)
                             .clipShape(Capsule())
-                            .shadow(color: Color.black.opacity(0.12), radius: 5, y: 2)
+                            .shadow(color: SafeHerTheme.purpleShadowColor, radius: 5, y: 2)
                     }
 
                     Spacer()
@@ -223,13 +226,13 @@ struct SafeRoutesAndPlacesView: View {
                         HStack(spacing: 10) {
                             Label("Reviewed", systemImage: "circle.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(SafeHerTheme.deepPurple)
                             Label("Unverified", systemImage: "circle.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.yellow)
+                                .foregroundStyle(SafeHerTheme.purpleAccent)
                             Label("Safe Haven", systemImage: "circle.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(SafeHerTheme.primaryPurple)
                             Spacer()
                             Text(viewModel.crimeHeatmapPoints.isEmpty ? "0 live records" : "\(viewModel.crimeHeatmapPoints.count) live")
                                 .font(.caption2)
@@ -250,8 +253,8 @@ struct SafeRoutesAndPlacesView: View {
                                     .font(.caption2.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(viewModel.heatmapCategoryFilter == code ? SafeHerTheme.darkLavender : Color.gray.opacity(0.14))
-                                    .foregroundStyle(viewModel.heatmapCategoryFilter == code ? .white : SafeHerTheme.primaryText)
+                                    .background(viewModel.heatmapCategoryFilter == code ? SafeHerTheme.primaryPurple : SafeHerTheme.softLavender)
+                                    .foregroundStyle(viewModel.heatmapCategoryFilter == code ? SafeHerTheme.pureWhite : SafeHerTheme.primaryText)
                                     .clipShape(Capsule())
                                 }
                             }
@@ -259,9 +262,10 @@ struct SafeRoutesAndPlacesView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.95))
+                    .background(SafeHerTheme.pureWhite.opacity(0.96))
                     .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .shadow(color: Color.black.opacity(0.10), radius: 5, y: 2)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1))
+                    .shadow(color: SafeHerTheme.cardShadowColor, radius: 5, y: 2)
                 }
 
                 if let error = viewModel.errorMessage {
@@ -344,12 +348,13 @@ struct SafeRoutesAndPlacesView: View {
                         } label: {
                             ZStack {
                                 Circle()
-                                    .fill(Color.white)
+                                    .fill(SafeHerTheme.pureWhite)
                                     .frame(width: 54, height: 54)
-                                    .shadow(color: Color.black.opacity(0.16), radius: 8, y: 4)
+                                    .overlay(Circle().stroke(SafeHerTheme.lightLavenderBorder, lineWidth: 1))
+                                    .shadow(color: SafeHerTheme.purpleShadowColor, radius: 8, y: 4)
                                 Image(systemName: "mappin.and.ellipse")
                                     .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(Color.red)
+                                    .foregroundStyle(SafeHerTheme.emergencyRed)
                             }
                         }
                         .accessibilityLabel("Recenter on live GPS")
@@ -361,12 +366,12 @@ struct SafeRoutesAndPlacesView: View {
                         } label: {
                             ZStack {
                                 Circle()
-                                    .fill(SafeHerTheme.darkLavender)
+                                    .fill(SafeHerTheme.primaryGradient)
                                     .frame(width: 60, height: 60)
-                                    .shadow(color: SafeHerTheme.darkLavender.opacity(0.35), radius: 10, y: 5)
+                                    .shadow(color: SafeHerTheme.primaryPurple.opacity(0.35), radius: 10, y: 5)
                                 Image(systemName: "plus")
                                     .font(.system(size: 26, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(SafeHerTheme.pureWhite)
                             }
                         }
                         .accessibilityLabel("Report safety incident at pin")

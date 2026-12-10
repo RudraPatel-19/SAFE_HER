@@ -17,6 +17,8 @@ object FirebaseSchemaContract {
     const val SUBCOLLECTION_NOTIFICATIONS = "notifications"
     const val SUBCOLLECTION_FCM_TOKENS = "fcm_tokens"
     const val SUBCOLLECTION_CONFIRMATIONS = "confirmations"
+    const val SUBCOLLECTION_FLAGS = "flags"
+    const val SUBCOLLECTION_ACKNOWLEDGMENTS = "acknowledgments"
 
     const val COLLECTION_EMERGENCY_EVENTS = "emergency_events"
     const val COLLECTION_EMERGENCY_RELAY_LOGS = "emergency_relay_logs"
@@ -64,6 +66,26 @@ object FirebaseSchemaContract {
     )
 
     val ALLOWED_LOCATION_SHARE_DURATIONS_MIN: Set<Int> = setOf(15, 60, 240, 480)
+    val ALLOWED_SOS_COUNTDOWN_SECONDS: Set<Int> = setOf(3, 5, 10)
+
+    val ALLOWED_EMERGENCY_LIFECYCLE_STATUSES: Set<String> = setOf(
+        "CREATED",
+        "PROCESSING",
+        "NOTIFICATION_SENT",
+        "ACKNOWLEDGED",
+        "RESPONDING",
+        "RESOLVED",
+        "CANCELLED",
+        "FAILED"
+    )
+
+    val ALLOWED_FLAG_REASONS: Set<String> = setOf(
+        "INACCURATE",
+        "SPAM",
+        "ABUSIVE",
+        "DUPLICATE",
+        "RESOLVED_ON_SITE"
+    )
 
     val ALLOWED_COMMUNITY_CATEGORIES: Set<String> = setOf(
         "HARASSMENT",

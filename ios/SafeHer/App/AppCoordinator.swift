@@ -100,10 +100,16 @@ struct AppCoordinatorView: View {
                 )
             }
         }
-        .tint(SafeHerTheme.darkLavender)
+        .tint(SafeHerTheme.primaryPurple)
+        .task {
+            await authViewModel.verifyAppleSessionOnLaunch()
+        }
         .onChange(of: authRepository.currentSession?.uid) { _, newUid in
             if newUid != nil {
-                Task { await environment.pushMessagingService.syncCurrentTokenIfSignedIn() }
+                Task {
+                    await authViewModel.verifyAppleSessionOnLaunch()
+                    await environment.pushMessagingService.syncCurrentTokenIfSignedIn()
+                }
             }
         }
         .onReceive(environment.pushMessagingService.$pendingRouteTab) { routeTab in
@@ -114,9 +120,16 @@ struct AppCoordinatorView: View {
         }
     }
 
+    private var currentLanguage: SupportedLanguage {
+        profileViewModel.profile?.language ?? .en
+    }
+
     private var mainTabShell: some View {
-        TabView(selection: $selectedTab) {
+        let lang = currentLanguage
+        return TabView(selection: $selectedTab) {
             DashboardView(
+                environment: environment,
+                authViewModel: authViewModel,
                 profileViewModel: profileViewModel,
                 sosViewModel: sosViewModel,
                 networkMonitor: environment.networkMonitor,
@@ -129,7 +142,7 @@ struct AppCoordinatorView: View {
                 onSelectTab: { tab in selectedTab = tab }
             )
             .tabItem {
-                Label("Home", systemImage: "house.fill")
+                Label(SafeHerLocalization.tabHome(lang), systemImage: "house.fill")
             }
             .tag(MainTab.dashboard)
 
@@ -138,36 +151,39 @@ struct AppCoordinatorView: View {
                 locationService: environment.locationService
             )
             .tabItem {
-                Label("Routes", systemImage: "map.fill")
+                Label(SafeHerLocalization.tabRoutes(lang), systemImage: "map.fill")
             }
             .tag(MainTab.routes)
 
             SosView(
                 viewModel: sosViewModel,
+                profileViewModel: profileViewModel,
                 offlineSyncCoordinator: environment.offlineSyncCoordinator,
                 bluetoothRelayService: environment.bluetoothRelayService,
                 authRepository: environment.authRepository,
                 networkMonitor: environment.networkMonitor
             )
             .tabItem {
-                Label("SOS", systemImage: "exclamationmark.triangle.fill")
+                Label(SafeHerLocalization.tabSos(lang), systemImage: "exclamationmark.triangle.fill")
             }
             .tag(MainTab.sos)
 
             CommunityReportsView(viewModel: communityViewModel)
                 .tabItem {
-                    Label("Community", systemImage: "megaphone.fill")
+                    Label(SafeHerLocalization.tabCommunity(lang), systemImage: "megaphone.fill")
                 }
                 .tag(MainTab.community)
 
             ProfileAndSettingsView(
+                environment: environment,
                 profileViewModel: profileViewModel,
                 authViewModel: authViewModel,
                 locationService: environment.locationService,
-                notificationService: environment.notificationService
+                notificationService: environment.notificationService,
+                onSelectTab: { tab in selectedTab = tab }
             )
             .tabItem {
-                Label("Profile", systemImage: "person.crop.circle.fill")
+                Label(SafeHerLocalization.tabProfile(lang), systemImage: "person.crop.circle.fill")
             }
             .tag(MainTab.profile)
         }

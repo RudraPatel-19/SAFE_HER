@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.content.Context
 import android.util.Log
 import com.example.auth.ClassifiedAuthErrorKind
 import com.example.auth.EmailAuthResult
@@ -7,9 +8,12 @@ import com.example.auth.EmailLoginValidation
 import com.example.auth.EmailRegistrationValidation
 import com.example.auth.EmailVerificationRefreshResult
 import com.example.auth.EmailVerificationResendResult
+import com.example.auth.GoogleAuthResult
 import com.example.auth.PasswordResetResult
 import com.example.auth.classifyAuthException
+import com.example.auth.clearGoogleCredentialState
 import com.example.auth.emailAuthBruteForceProtector
+import com.example.auth.performInteractiveGoogleSignIn
 import com.example.auth.refreshEmailVerificationStatus
 import com.example.auth.resendEmailVerificationSafe
 import com.example.auth.validateEmailLoginInput
@@ -62,6 +66,28 @@ interface EmailPasswordAuthBackend {
     suspend fun sendPasswordResetEmail(email: String)
 
     fun signOut()
+}
+
+/**
+ * Testable abstraction for Android Google Sign-In backed by Jetpack Credential Manager + Firebase Auth.
+ */
+interface GoogleAuthBackend {
+    suspend fun signInInteractive(context: Context?): GoogleAuthResult
+    suspend fun clearCredentialState(context: Context?) {}
+}
+
+class CredentialManagerGoogleAuthBackend : GoogleAuthBackend {
+    override suspend fun signInInteractive(context: Context?): GoogleAuthResult {
+        val hostContext = context
+            ?: return GoogleAuthResult.Failed("Activity context required for Google Sign-In.")
+        return performInteractiveGoogleSignIn(hostContext)
+    }
+
+    override suspend fun clearCredentialState(context: Context?) {
+        if (context != null) {
+            clearGoogleCredentialState(context)
+        }
+    }
 }
 
 data class BackendRegistrationOutcome(
@@ -148,6 +174,7 @@ class FirebaseEmailPasswordAuthBackend(
  */
 class AuthRepository(
     private val backend: EmailPasswordAuthBackend = FirebaseEmailPasswordAuthBackend(),
+    private val googleBackend: GoogleAuthBackend = CredentialManagerGoogleAuthBackend(),
     private val authProvider: () -> FirebaseAuth = { Firebase.auth },
     private val bruteForceProtector: AuthBruteForceProtector = emailAuthBruteForceProtector
 ) {
@@ -383,16 +410,119 @@ class AuthRepository(
         return resendEmailVerificationSafe(user)
     }
 
-    suspend fun signOut(beforeSignOut: suspend () -> Unit = {}) {
+    /**
+     * Authenticates on Android via Jetpack Credential Manager + Firebase GoogleAuthProvider,
+     * synchronizes `users/{uid}` in Firestore non-destructively, and maps cancellation,
+     * missing Google account, network errors, invalid credentials, and duplicate-account collisions.
+     */
+    suspend fun signInWithGoogle(
+        context: Context?,
+        onSyncProfile: (suspend (uid: String, displayName: String, email: String, photoUrl: String) -> Result<Unit>)? = null
+    ): GoogleAuthResult {
+        if (_authState.value is AuthOperationState.Loading) {
+            return GoogleAuthResult.Failed("An authentication request is already in progress.")
+        }
+
+        _authState.value = AuthOperationState.Loading("Connecting to Google...")
+
+        return try {
+            when (val result = googleBackend.signInInteractive(context)) {
+                is GoogleAuthResult.SignedIn -> {
+                    withContext(NonCancellable) {
+                        if (onSyncProfile != null) {
+                            val syncRes = runCatching {
+                                onSyncProfile(
+                                    result.uid,
+                                    result.displayName,
+                                    result.email,
+                                    result.photoUrl
+                                )
+                            }.getOrElse { Result.failure(it) }
+                            if (syncRes.isFailure) {
+                                logAuthFailure(
+                                    "Google Firestore profile sync warning",
+                                    syncRes.exceptionOrNull() as? Exception
+                                        ?: IllegalStateException("Profile sync failed")
+                                )
+                            }
+                        }
+                        val mappedEmailResult = EmailAuthResult.SignedIn(
+                            email = result.email,
+                            emailVerified = true,
+                            userId = result.uid
+                        )
+                        _authState.value = AuthOperationState.Success(
+                            result = mappedEmailResult,
+                            message = "Signed in with Google."
+                        )
+                        result
+                    }
+                }
+
+                GoogleAuthResult.Cancelled -> {
+                    _authState.value = AuthOperationState.Idle
+                    result
+                }
+
+                is GoogleAuthResult.NoGoogleAccount -> {
+                    _authState.value = AuthOperationState.Error(result.userMessage)
+                    result
+                }
+
+                is GoogleAuthResult.NetworkUnavailable -> {
+                    _authState.value = AuthOperationState.Error(
+                        message = result.userMessage,
+                        providerUnavailable = true
+                    )
+                    result
+                }
+
+                is GoogleAuthResult.DuplicateAccountRequiresLinking -> {
+                    _authState.value = AuthOperationState.Error(result.userMessage)
+                    result
+                }
+
+                is GoogleAuthResult.InvalidCredentials -> {
+                    _authState.value = AuthOperationState.Error(result.userMessage)
+                    result
+                }
+
+                is GoogleAuthResult.Misconfigured -> {
+                    _authState.value = AuthOperationState.Error(
+                        message = result.userMessage,
+                        providerUnavailable = true
+                    )
+                    result
+                }
+
+                is GoogleAuthResult.Failed -> {
+                    _authState.value = AuthOperationState.Error(result.userMessage)
+                    result
+                }
+            }
+        } catch (e: CancellationException) {
+            if (_authState.value is AuthOperationState.Loading) {
+                _authState.value = AuthOperationState.Idle
+            }
+            throw e
+        } catch (e: Exception) {
+            logAuthFailure("Google Sign-In", e)
+            val fallbackMsg = "Could not complete Google Sign-In right now. Please try again."
+            _authState.value = AuthOperationState.Error(fallbackMsg)
+            GoogleAuthResult.Failed(fallbackMsg)
+        }
+    }
+
+    suspend fun signOut(context: Context? = null, beforeSignOut: suspend () -> Unit = {}) {
         withContext(NonCancellable) {
             try {
                 beforeSignOut()
             } catch (e: Exception) {
                 logAuthFailure("Sign-out pre-cleanup", e)
-            } finally {
-                backend.signOut()
-                _authState.value = AuthOperationState.Idle
             }
+            runCatching { googleBackend.clearCredentialState(context) }
+            backend.signOut()
+            _authState.value = AuthOperationState.Idle
         }
     }
 

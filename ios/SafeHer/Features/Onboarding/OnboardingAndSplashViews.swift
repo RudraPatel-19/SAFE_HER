@@ -3,28 +3,39 @@ import SwiftUI
 struct SplashView: View {
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: [SafeHerTheme.darkLavender, SafeHerTheme.primaryLavender],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+            SafeHerTheme.background
+                .ignoresSafeArea()
 
-            VStack(spacing: 16) {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 64))
-                    .foregroundStyle(.white)
+            VStack(spacing: 18) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(SafeHerTheme.primaryGradient)
+                        .frame(width: 112, height: 112)
+                        .shadow(color: SafeHerTheme.primaryPurple.opacity(0.22), radius: 14, x: 0, y: 6)
+                    RoundedRectangle(cornerRadius: 25, style: .continuous)
+                        .fill(SafeHerTheme.pureWhite)
+                        .frame(width: 106, height: 106)
+                    Image("SafeHerShieldHeart")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 72, height: 72)
+                        .accessibilityLabel("SafeHer Shield Logo")
+                }
+
                 Text("SafeHer")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.white)
-                Text("Personal Safety & Emergency Protection")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(SafeHerTheme.primaryText)
+
+                Text("Your Safety. Your Journey. Always Protected.")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(SafeHerTheme.secondaryText)
+                    .multilineTextAlignment(.center)
+
                 ProgressView()
-                    .tint(.white)
-                    .padding(.top, 12)
+                    .tint(SafeHerTheme.primaryPurple)
+                    .padding(.top, 10)
             }
-            .padding()
+            .padding(28)
         }
     }
 }

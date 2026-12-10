@@ -77,8 +77,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.FilterChip
 import com.example.core.HardwareStatus
 import com.example.core.MeshEngineState
+import com.example.data.cloud.EmergencyAcknowledgmentRecord
+import com.example.data.cloud.EmergencyEventRecord
 import com.example.data.cloud.SosIncident
 import com.example.data.cloud.TrustedGuardian
 import com.example.data.local.OfflineSosPacketEntity
@@ -91,6 +94,7 @@ import com.example.ui.components.SafeHerOutlinedButton
 import com.example.ui.components.SafeHerSoftBackdrop
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.BrandEmergency
+import com.example.ui.theme.BrandEmergencyDark
 import com.example.ui.theme.BrandPrimary
 import com.example.ui.theme.BrandSecondary
 import com.example.ui.theme.BrandSuccess
@@ -121,17 +125,25 @@ fun SosCommandScreen(
     onFlushOfflineQueue: () -> Unit,
     onShareIncident: (SosIncident) -> Unit = {},
     onOpenDualPinSetup: () -> Unit = {},
-    onOpenPinVerify: () -> Unit = {}
+    onOpenPinVerify: () -> Unit = {},
+    incomingEmergencyAlerts: List<EmergencyEventRecord> = emptyList(),
+    activeIncidentAcknowledgments: List<EmergencyAcknowledgmentRecord> = emptyList(),
+    onSetSosCountdownSeconds: (Int) -> Unit = {},
+    onAcknowledgeEmergency: (incidentId: String, responseStatus: String) -> Unit = { _, _ -> },
+    onOpenEmergencyContacts: () -> Unit = {},
+    languageCode: String = if (isHindi) "hi" else "en"
 ) {
+    val isGujarati = languageCode == "gu"
     val colors = MaterialTheme.colorScheme
     val showVisibleSos = activeSos.active && !activeSos.discreetMode
+    val configuredCountdown = prefs.sosCountdownSeconds.coerceIn(3, 10)
     var countdownActive by remember { mutableStateOf(false) }
-    var countdownSeconds by remember { mutableIntStateOf(3) }
+    var countdownSeconds by remember(configuredCountdown) { mutableIntStateOf(configuredCountdown) }
     var selectedIncident by remember { mutableStateOf<SosIncident?>(null) }
 
-    LaunchedEffect(countdownActive) {
+    LaunchedEffect(countdownActive, configuredCountdown) {
         if (countdownActive) {
-            countdownSeconds = 3
+            countdownSeconds = configuredCountdown
             while (countdownSeconds > 0 && countdownActive) {
                 delay(1000L)
                 countdownSeconds--
@@ -193,7 +205,11 @@ fun SosCommandScreen(
                     }
                     Column {
                         Text(
-                            text = if (isHindi) "आपातकालीन SOS केंद्र" else "Emergency SOS",
+                            text = when {
+                                isHindi -> "आपातकालीन SOS केंद्र"
+                                isGujarati -> "કટોકટી SOS કેન્દ્ર"
+                                else -> "Emergency SOS"
+                            },
                             style = MaterialTheme.typography.headlineMedium,
                             color = colors.onBackground,
                             fontWeight = FontWeight.Bold
@@ -222,9 +238,12 @@ fun SosCommandScreen(
                     SosReadinessTile(
                         icon = Icons.Filled.Groups,
                         title = "Contacts",
-                        value = if (guardians.isEmpty()) "None set" else "${guardians.size} Ready",
+                        value = if (guardians.isEmpty()) "Add Now" else "${guardians.size} Ready",
                         accent = if (guardians.isEmpty()) BrandWarning else BrandSuccess,
-                        modifier = Modifier.weight(1f)
+                        onClick = onOpenEmergencyContacts,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sos_contacts_readiness_tile")
                     )
                     SosReadinessTile(
                         icon = Icons.Filled.LocationOn,
@@ -291,6 +310,99 @@ fun SosCommandScreen(
                                     text = if (prefs.hasFourDigitDualPinConfigured) "Change" else "Set Up",
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2c. Incoming Emergency Alerts where this user is an Authorized Contact
+            if (incomingEmergencyAlerts.isNotEmpty()) {
+                item {
+                    SafeHerCard(
+                        modifier = Modifier.widthIn(max = 640.dp),
+                        containerColor = BrandEmergency.copy(alpha = 0.09f),
+                        borderColor = BrandEmergency.copy(alpha = 0.45f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Active SOS Alerts From Your Circle (${incomingEmergencyAlerts.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = BrandEmergency,
+                                fontWeight = FontWeight.Bold
+                            )
+                            incomingEmergencyAlerts.forEach { ev ->
+                                val locLabel = ev.location.label.ifBlank { "Location unavailable" }
+                                val locAvailable = ev.location.available
+                                val lat = ev.location.latitude
+                                val lng = ev.location.longitude
+                                Surface(
+                                    color = colors.surface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, colors.outline)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Incident ${ev.incidentId.take(16)}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.onSurface
+                                            )
+                                            StatusPill(
+                                                text = ev.lifecycleStatus.ifBlank { ev.status },
+                                                containerColor = BrandEmergency.copy(alpha = 0.14f),
+                                                contentColor = BrandEmergency
+                                            )
+                                        }
+                                        Text(
+                                            text = if (locAvailable) {
+                                                "$locLabel (${String.format(Locale.US, "%.5f, %.5f", lat, lng)})"
+                                            } else {
+                                                "GPS unavailable ($locLabel)"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = { onAcknowledgeEmergency(ev.incidentId.ifBlank { ev.id }, "ACKNOWLEDGED") },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("ack_emergency_${ev.id}")
+                                            ) {
+                                                Text("Acknowledge", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            Button(
+                                                onClick = { onAcknowledgeEmergency(ev.incidentId.ifBlank { ev.id }, "RESPONDING") },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = BrandSuccess),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("respond_emergency_${ev.id}")
+                                            ) {
+                                                Text("Responding", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -384,7 +496,7 @@ fun SosCommandScreen(
                                         .clip(CircleShape)
                                         .background(
                                             Brush.verticalGradient(
-                                                listOf(Color(0xFFEF4444), BrandEmergency)
+                                                listOf(BrandEmergency, BrandEmergencyDark)
                                             )
                                         ),
                                     contentAlignment = Alignment.Center
@@ -505,6 +617,24 @@ fun SosCommandScreen(
                                         },
                                         completed = activeSos.manualAlertHandoffCompleted
                                     )
+                                    if (activeIncidentAcknowledgments.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        HorizontalDivider(color = colors.outlineVariant)
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "Contact Acknowledgments (${activeIncidentAcknowledgments.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = BrandSuccess,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        activeIncidentAcknowledgments.forEach { ack ->
+                                            Text(
+                                                text = "• ${ack.responderName}: ${ack.responseStatus}${if (ack.note.isNotBlank()) " — ${ack.note}" else ""}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.onSurface
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -535,12 +665,11 @@ fun SosCommandScreen(
                             }
                         } else {
                             Text(
-                                text = if (countdownActive) {
-                                    "Sending Emergency SOS in ${countdownSeconds}s"
-                                } else if (isHindi) {
-                                    "तत्काल आपातकालीन सहायता"
-                                } else {
-                                    "Tap for 3-Second Emergency SOS"
+                                text = when {
+                                    countdownActive -> "Sending Emergency SOS in ${countdownSeconds}s"
+                                    isHindi -> "तत्काल आपातकालीन सहायता"
+                                    isGujarati -> "તાત્કાલિક કટોકટી સહાય (${configuredCountdown}s)"
+                                    else -> "Tap for ${configuredCountdown}-Second Emergency SOS"
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = if (countdownActive) BrandEmergency else colors.onSurface,
@@ -552,7 +681,7 @@ fun SosCommandScreen(
                                 text = if (countdownActive) {
                                     "Tap Cancel below to stop before contacts and mesh relays are alerted."
                                 } else {
-                                    "Safe 3-second countdown prevents accidental alerts. Broadcasts live GPS, guardian alerts & offline mesh relays."
+                                    "Safe ${configuredCountdown}-second countdown prevents accidental alerts. SafeHer does not silently dial 112 or send carrier SMS—use Call 112 / SOS SMS below alongside linked guardian push alerts."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
@@ -582,7 +711,7 @@ fun SosCommandScreen(
                                         .clip(CircleShape)
                                         .background(
                                             Brush.verticalGradient(
-                                                listOf(Color(0xFFEF4444), BrandEmergency)
+                                                listOf(BrandEmergency, BrandEmergencyDark)
                                             )
                                         )
                                         .combinedClickable(
@@ -665,7 +794,7 @@ fun SosCommandScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     SafeHerOutlinedButton(
-                                        text = "3s Countdown",
+                                        text = "${configuredCountdown}s Countdown",
                                         icon = Icons.Filled.PowerSettingsNew,
                                         borderColor = BrandEmergency.copy(alpha = 0.45f),
                                         contentColor = BrandEmergency,
@@ -736,7 +865,11 @@ fun SosCommandScreen(
                 SafeHerCard(modifier = Modifier.widthIn(max = 640.dp)) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = if (isHindi) "हैंड्स-फ़्री SOS सेटिंग्स" else "Hands-Free Triggers & Consent",
+                            text = when {
+                                isHindi -> "हैंड्स-फ़्री SOS सेटिंग्स"
+                                isGujarati -> "હેન્ડ્સ-ફ્રી SOS સેટિંગ્સ"
+                                else -> "Hands-Free Triggers & Consent"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onSurface,
                             fontWeight = FontWeight.Bold
@@ -771,10 +904,31 @@ fun SosCommandScreen(
                             checked = prefs.autoAudioRecordConsent,
                             onCheckedChange = onToggleAutoAudio
                         )
+                        HorizontalDivider(
+                            color = colors.outlineVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                        Text(
+                            text = "Accidental-Activation Countdown",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(3, 5, 10).forEach { sec ->
+                                FilterChip(
+                                    selected = configuredCountdown == sec,
+                                    onClick = { onSetSosCountdownSeconds(sec) },
+                                    label = { Text("${sec}s") },
+                                    modifier = Modifier.testTag("sos_countdown_chip_$sec")
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(12.dp))
                         SafeHerCalloutBanner(
                             icon = Icons.Filled.PowerSettingsNew,
-                            text = "Tip: Rapidly pressing your Android Power button 3–5 times invokes system Emergency SOS (112) alongside SafeHer."
+                            text = "Honesty Note: SafeHer triggers cloud guardian push alerts and BLE relay, and opens your phone dialer/SMS app on tap. It does not automatically contact 112 without your confirmation."
                         )
                     }
                 }
@@ -1014,6 +1168,7 @@ private fun SosReadinessTile(
     title: String,
     value: String,
     accent: Color,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1022,7 +1177,7 @@ private fun SosReadinessTile(
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outline),
         shadowElevation = 1.dp,
-        modifier = modifier
+        modifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

@@ -1,0 +1,28 @@
+{
+  "platform": "android",
+  "appName": "SafeHer",
+  "packageId": "com.aistudio.safeher.vxqrmk",
+  "versionName": "1.0.0",
+  "versionCode": 1,
+  "minAndroidVersion": "Android 7.0 (API 24)",
+  "targetAndroidSdk": 36,
+  "releaseDate": "2026-12-10",
+  "buildType": "release",
+  "signed": true,
+  "distributionChannel": "pending",
+  "downloadUrl": null,
+  "fileSizeLabel": "Published upon signed release",
+  "sha256": null,
+  "releaseNotes": [
+    "Official Purple-Lavender-White SafeHer design standardized across all screens.",
+    "Modern Continue with Google authentication via Jetpack Credential Manager + Email/Password.",
+    "Emergency SOS with configurable countdown, real GPS capture, and 4-digit Normal & Duress PINs.",
+    "Live Safe Routes, Crime Heatmap, Offline Maps, and English/Hindi/Gujarati language support."
+  ],
+  "permissionsSummary": [
+    "Location (Fine/Coarse): Real GPS coordinates for SOS alerts, Safe Routes, and nearby safe places.",
+    "Notifications: Emergency alerts, guardian check-ins, and live location share updates.",
+    "Bluetooth (Optional): Opt-in offline BLE (0xFE9A) zero-PII emergency relay.",
+    "Microphone (Optional, Consent-Based): Encrypted local Evidence Vault audio capture."
+  ]
+}

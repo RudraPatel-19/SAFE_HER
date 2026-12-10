@@ -41,6 +41,7 @@ private const val HW_TAG = "SafetyHardware"
 
 data class HardwareStatus(
     val online: Boolean = true,
+    val simulatedOffline: Boolean = false,
     val batteryPercent: Int = 85,
     val lowBatteryWarning: Boolean = false,
     val latitude: Double = 0.0,
@@ -74,6 +75,7 @@ class SafetyHardwareMonitor(private val context: Context) {
     private var onOnlineRestoredCallback: (() -> Unit)? = null
     private var onLiveLocationCallback: ((Double, Double, Float) -> Unit)? = null
     private val networkCallbackRegistered = AtomicBoolean(false)
+    private val simulatedOfflineActive = AtomicBoolean(false)
     private val locationUpdatesActive = AtomicBoolean(false)
     private var locationCallback: com.google.android.gms.location.LocationCallback? = null
     private var lastShakeTimeMs = 0L
@@ -89,24 +91,36 @@ class SafetyHardwareMonitor(private val context: Context) {
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (simulatedOfflineActive.get()) {
+                _status.value = _status.value.copy(online = false, simulatedOffline = true)
+                return
+            }
             val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val wasOffline = !_status.value.online
-            _status.value = _status.value.copy(online = validated)
+            _status.value = _status.value.copy(online = validated, simulatedOffline = false)
             if (wasOffline && validated) {
                 onOnlineRestoredCallback?.invoke()
             }
         }
 
         override fun onLost(network: Network) {
-            _status.value = _status.value.copy(online = checkCurrentlyOnline())
+            if (simulatedOfflineActive.get()) {
+                _status.value = _status.value.copy(online = false, simulatedOffline = true)
+                return
+            }
+            _status.value = _status.value.copy(online = checkCurrentlyOnline(), simulatedOffline = false)
         }
     }
 
     private fun updateConnectivityFromSystem() {
+        if (simulatedOfflineActive.get()) {
+            _status.value = _status.value.copy(online = false, simulatedOffline = true)
+            return
+        }
         val nowOnline = checkCurrentlyOnline()
         val wasOffline = !_status.value.online
-        _status.value = _status.value.copy(online = nowOnline)
+        _status.value = _status.value.copy(online = nowOnline, simulatedOffline = false)
         if (wasOffline && nowOnline) {
             onOnlineRestoredCallback?.invoke()
         }
@@ -169,8 +183,10 @@ class SafetyHardwareMonitor(private val context: Context) {
         onShakeCallback = onShakeDetected
         onOnlineRestoredCallback = onOnlineRestored
         refreshBattery()
+        val isSimOffline = simulatedOfflineActive.get()
         _status.value = _status.value.copy(
-            online = checkCurrentlyOnline(),
+            online = !isSimOffline && checkCurrentlyOnline(),
+            simulatedOffline = isSimOffline,
             permissionGranted = hasLocationPermission(),
             gpsEnabled = isLocationServiceEnabled()
         )
@@ -212,9 +228,13 @@ class SafetyHardwareMonitor(private val context: Context) {
     }
 
     fun simulateOfflineToggle(forceOffline: Boolean) {
+        simulatedOfflineActive.set(forceOffline)
         val targetOnline = !forceOffline && checkCurrentlyOnline()
         val wasOffline = !_status.value.online
-        _status.value = _status.value.copy(online = targetOnline)
+        _status.value = _status.value.copy(
+            online = targetOnline,
+            simulatedOffline = forceOffline
+        )
         if (wasOffline && targetOnline) {
             onOnlineRestoredCallback?.invoke()
         }
@@ -367,15 +387,17 @@ class SafetyHardwareMonitor(private val context: Context) {
             }
         }
 
-        val hasRealFallback = fallbackLat != null &&
-            fallbackLng != null &&
-            LocationValidator.isValidCoordinate(fallbackLat, fallbackLng) &&
-            !(fallbackLat == 0.0 && fallbackLng == 0.0)
+        val safeFallbackLat = fallbackLat
+        val safeFallbackLng = fallbackLng
+        val hasRealFallback = safeFallbackLat != null &&
+            safeFallbackLng != null &&
+            LocationValidator.isValidCoordinate(safeFallbackLat, safeFallbackLng) &&
+            !(safeFallbackLat == 0.0 && safeFallbackLng == 0.0)
 
-        if (permitted && hasRealFallback) {
+        if (permitted && hasRealFallback && safeFallbackLat != null && safeFallbackLng != null) {
             _status.value = _status.value.copy(
-                latitude = fallbackLat!!,
-                longitude = fallbackLng!!,
+                latitude = safeFallbackLat,
+                longitude = safeFallbackLng,
                 locationLabel = fallbackLabel?.takeIf { it.isNotBlank() } ?: "Last Known GPS",
                 gpsSource = if (gpsOn) "LAST_KNOWN" else "GPS_DISABLED",
                 locationFixState = if (gpsOn) LocationFixState.LAST_KNOWN else LocationFixState.GPS_DISABLED,

@@ -26,7 +26,9 @@ import com.example.core.MediaValidationResult
 import com.example.core.MeshEngineState
 import com.example.core.MeshPeerDevice
 import com.example.core.OfflineMeshController
+import com.example.core.OfflineQueueDiagnosticRunner
 import com.example.core.OfflineSosMeshProtocol
+import com.example.core.OfflineSyncDiagnosticState
 import com.example.core.RenderedFragmentCache
 import com.example.core.SafeHerDomainRules
 import com.example.core.SafeHerNotificationHelper
@@ -38,6 +40,7 @@ import com.example.core.ValidationResult
 import com.example.core.VoiceAndTtsAssistant
 import com.example.data.cloud.CommunityAssistanceRequest
 import com.example.data.cloud.CommunityReport
+import com.example.data.cloud.EmergencyAcknowledgmentRecord
 import com.example.data.cloud.EmergencyEventRecord
 import com.example.data.cloud.EvidenceMetadata
 import com.example.data.cloud.GuardianBatchOp
@@ -50,6 +53,8 @@ import com.example.data.cloud.SosIncident
 import com.example.data.cloud.TrustedGuardian
 import com.example.data.cloud.UserProfile
 import com.example.data.cloud.VolunteerProfile
+import com.example.data.local.CachedCommunityReportEntity
+import com.example.data.local.CachedGuardianEntity
 import com.example.data.local.LocalEvidenceEntity
 import com.example.data.local.LocationBreadcrumbEntity
 import com.example.data.local.OfflineCommunityReportEntity
@@ -80,12 +85,16 @@ import com.example.workers.OfflineSyncScheduler
 import com.safeher.shared.emergency.EmergencyDeliveryEvent
 import com.safeher.shared.emergency.EmergencyDeliveryLifecycle
 import com.safeher.shared.emergency.EmergencyDeliveryState
+import com.safeher.shared.sync.ConflictResolutionOutcome
+import com.safeher.shared.sync.OfflineSyncConflictPolicy
+import com.safeher.shared.sync.SyncConnectivityState
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -96,7 +105,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -255,6 +267,10 @@ class SafeHerViewModel(
     private val _simulatedOffline = MutableStateFlow(false)
     val simulatedOffline: StateFlow<Boolean> = _simulatedOffline.asStateFlow()
 
+    private val _offlineSyncDiagnosticState = MutableStateFlow<OfflineSyncDiagnosticState>(OfflineSyncDiagnosticState.Idle)
+    val offlineSyncDiagnosticState: StateFlow<OfflineSyncDiagnosticState> = _offlineSyncDiagnosticState.asStateFlow()
+    private val diagnosticRunner = OfflineQueueDiagnosticRunner(dao = dao, hardwareMonitor = hardwareMonitor)
+
     private val _voiceDistressHeard = MutableStateFlow<String?>(null)
     val voiceDistressHeard: StateFlow<String?> = _voiceDistressHeard.asStateFlow()
 
@@ -334,13 +350,54 @@ class SafeHerViewModel(
 
     val guardians: StateFlow<List<TrustedGuardian>> = combine(
         if (isCloudSignedIn) {
-            cloudRepo.observeGuardians().safeCloudFlow("Failed to sync guardians")
+            cloudRepo.observeGuardians()
+                .onEach { list ->
+                    if (list.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        dao.replaceCachedGuardians(
+                            list.map { g ->
+                                CachedGuardianEntity(
+                                    guardianId = g.id,
+                                    name = g.name,
+                                    phone = g.phone,
+                                    email = g.email,
+                                    relation = g.relation,
+                                    priority = g.priority,
+                                    verified = g.verified,
+                                    liveShareEnabled = g.liveShareEnabled,
+                                    inviteStatus = g.inviteStatus,
+                                    cachedAtMs = now
+                                )
+                            }
+                        )
+                    }
+                }
+                .safeCloudFlow("Failed to sync guardians")
         } else {
             flowOf(emptyList())
         },
+        dao.observeCachedGuardians(),
         _optimisticGuardians
-    ) { server, overlay -> overlay.merge(server) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    ) { server, cached, overlay ->
+        val base = if (server.isNotEmpty()) {
+            server
+        } else {
+            cached.map { c ->
+                TrustedGuardian(
+                    id = c.guardianId,
+                    name = c.name,
+                    phone = c.phone,
+                    email = c.email,
+                    relation = c.relation,
+                    priority = c.priority,
+                    verified = c.verified,
+                    liveShareEnabled = c.liveShareEnabled,
+                    inviteStatus = c.inviteStatus
+                )
+            }
+        }
+        overlay.merge(base)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val incidents: StateFlow<List<SosIncident>> = (
         if (isCloudSignedIn) {
@@ -368,14 +425,71 @@ class SafeHerViewModel(
 
     val communityReports: StateFlow<List<CommunityReport>> = combine(
         if (isCloudSignedIn) {
-            cloudRepo.observeCommunityReports().safeCloudFlow("Failed to sync community reports")
+            cloudRepo.observeCommunityReports()
+                .onEach { list ->
+                    if (list.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        dao.replaceCachedCommunityReports(
+                            list.map { rep ->
+                                CachedCommunityReportEntity(
+                                    reportId = rep.id,
+                                    authorUid = rep.authorUid,
+                                    anonymous = rep.anonymous,
+                                    reporterLabel = rep.reporterLabel,
+                                    category = rep.category,
+                                    severity = rep.severity,
+                                    locationLabel = rep.locationLabel,
+                                    latitude = rep.latitude,
+                                    longitude = rep.longitude,
+                                    hasRealCoordinates = rep.hasRealCoordinates,
+                                    mapX = rep.mapX,
+                                    mapY = rep.mapY,
+                                    description = rep.description,
+                                    hasEvidencePhoto = rep.hasEvidencePhoto,
+                                    mediaUrl = rep.mediaUrl,
+                                    status = rep.status,
+                                    createdAtMs = (rep.createdAt?.seconds ?: 0L) * 1000L,
+                                    cachedAtMs = now
+                                )
+                            }
+                        )
+                    }
+                }
+                .safeCloudFlow("Failed to sync community reports")
         } else {
             flowOf(emptyList())
         },
+        dao.observeCachedCommunityReports(),
         _optimisticReports,
         offlineCommunityReports
-    ) { server, overlay, localPending ->
-        val merged = overlay.merge(server).toMutableList()
+    ) { server, cached, overlay, localPending ->
+        val base = if (server.isNotEmpty()) {
+            server
+        } else {
+            cached.map { c ->
+                CommunityReport(
+                    id = c.reportId,
+                    authorUid = c.authorUid,
+                    visibility = "COMMUNITY",
+                    anonymous = c.anonymous,
+                    reporterLabel = c.reporterLabel,
+                    category = c.category,
+                    severity = c.severity,
+                    locationLabel = c.locationLabel,
+                    mapX = c.mapX,
+                    mapY = c.mapY,
+                    latitude = c.latitude,
+                    longitude = c.longitude,
+                    hasRealCoordinates = c.hasRealCoordinates,
+                    description = c.description,
+                    hasEvidencePhoto = c.hasEvidencePhoto,
+                    mediaUrl = c.mediaUrl,
+                    status = c.status,
+                    createdAt = if (c.createdAtMs > 0L) Timestamp(c.createdAtMs / 1000L, 0) else null
+                )
+            }
+        }
+        val merged = overlay.merge(base).toMutableList()
         val existingLocs = merged.map { "${it.category}:${it.locationLabel.lowercase()}" }.toSet()
         localPending.filter { !it.syncedToCloud }.forEach { offline ->
             val key = "${offline.category}:${offline.locationLabel.lowercase()}"
@@ -465,6 +579,56 @@ class SafeHerViewModel(
             .distinctBy { it.id }
             .sortedByDescending { it.createdAt?.seconds ?: 0L }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val incomingEmergencyAlerts: StateFlow<List<EmergencyEventRecord>> = (
+        if (isCloudSignedIn) {
+            cloudRepo.observeEmergencyEventsForRecipient()
+                .safeCloudFlow("Failed to sync incoming emergency alerts")
+        } else {
+            flowOf(emptyList())
+        }
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeIncidentAcknowledgments: StateFlow<List<EmergencyAcknowledgmentRecord>> = _activeSos
+        .flatMapLatest { sos ->
+            val targetId = sos.eventId.ifBlank { sos.incidentId.orEmpty() }
+            if (isCloudSignedIn && sos.active && targetId.isNotBlank()) {
+                cloudRepo.observeEmergencyAcknowledgments(targetId)
+                    .safeCloudFlow("Failed to sync emergency acknowledgments")
+            } else {
+                flowOf(emptyList())
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val pendingOfflineSosCount: StateFlow<Int> = offlinePackets
+        .map { pkts ->
+            pkts.count { !it.syncedToCloud && it.triggerType != OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    val pendingOfflineSyncCount: StateFlow<Int> = combine(
+        offlinePackets,
+        localEvidence,
+        offlineCommunityReports
+    ) { pkts, evs, reps ->
+        pkts.count { !it.syncedToCloud && it.triggerType != OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE } +
+            evs.count { !it.syncedToCloud } +
+            reps.count { !it.syncedToCloud }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    val syncConnectivityState: StateFlow<SyncConnectivityState> = combine(
+        hardwareStatus,
+        pendingOfflineSyncCount,
+        securityPrefs
+    ) { hw, pending, prefs ->
+        when {
+            !hw.online -> SyncConnectivityState.OFFLINE
+            prefs.lastSyncError.isNotBlank() && pending > 0 -> SyncConnectivityState.SYNC_FAILED
+            pending > 0 -> SyncConnectivityState.SYNCHRONIZING
+            else -> SyncConnectivityState.ONLINE
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SyncConnectivityState.ONLINE)
 
     private var sosTimerJob: Job? = null
     private var journeyTimerJob: Job? = null
@@ -703,22 +867,53 @@ class SafeHerViewModel(
     // --- CONNECTIVITY & FIELD TEST CONTROLS ---
     fun toggleSimulatedOffline(offline: Boolean) {
         _simulatedOffline.value = offline
+        OfflineSyncCoordinator.simulatedOfflineMode = offline
         hardwareMonitor.simulateOfflineToggle(offline)
         viewModelScope.launch {
             logAlert(
                 category = "MESH",
-                title = if (offline) "Offline Mesh Mode Active" else "Internet Connectivity Restored",
+                title = if (offline) "Diagnostic: Simulated Offline Active" else "Diagnostic: Network Restored",
                 message = if (offline) {
-                    "Cellular/internet paused. SOS alerts will broadcast via Bluetooth LE & Wi-Fi Direct and queue locally."
+                    "Simulated offline mode active. Cloud sync is paused so emergency events queue locally in Room."
                 } else {
-                    "Reconnected to cloud. Flushing queued offline SOS packets & evidence metadata."
+                    "Simulated offline cleared. Flushing any queued offline emergency packets & evidence metadata."
                 },
                 severity = if (offline) "WARNING" else "SUCCESS"
             )
             if (!offline) {
                 syncPendingOfflineData()
+                if (isCloudSignedIn && pendingOfflineSyncCount.value > 0) {
+                    OfflineSyncScheduler.enqueueWhenConnected(appContext)
+                }
             }
         }
+    }
+
+    fun runOfflineQueueSyncDiagnostic() {
+        if (_offlineSyncDiagnosticState.value is OfflineSyncDiagnosticState.Running) return
+        viewModelScope.launch {
+            _offlineSyncDiagnosticState.value = OfflineSyncDiagnosticState.Running("Starting offline queue diagnostic...")
+            val result = diagnosticRunner.runDiagnostic(
+                isCloudSignedIn = isCloudSignedIn,
+                onSimulatedOfflineChanged = { simOffline -> _simulatedOffline.value = simOffline },
+                onFlushRealPendingQueue = { syncPendingOfflineDataNow() },
+                onProgress = { step ->
+                    _offlineSyncDiagnosticState.value = OfflineSyncDiagnosticState.Running(step)
+                }
+            )
+            _offlineSyncDiagnosticState.value = result
+            logAlert(
+                category = "MESH",
+                title = if (result.passed) "Offline Queue Diagnostic Passed" else "Offline Queue Diagnostic Warning",
+                message = result.summary,
+                severity = if (result.passed) "SUCCESS" else "WARNING"
+            )
+            showMessage(result.summary)
+        }
+    }
+
+    fun resetOfflineSyncDiagnostic() {
+        _offlineSyncDiagnosticState.value = OfflineSyncDiagnosticState.Idle
     }
 
     fun setFieldTestMode(enabled: Boolean) {
@@ -865,6 +1060,62 @@ class SafeHerViewModel(
         return null
     }
 
+    fun setSosCountdownSeconds(seconds: Int) {
+        viewModelScope.launch {
+            prefsStore.setSosCountdownSeconds(seconds)
+            val normalized = when (seconds) { 3, 5, 10 -> seconds; else -> 3 }
+            showMessage("SOS accidental-activation countdown set to ${normalized}s.")
+        }
+    }
+
+    /**
+     * Authenticated 4-digit PIN recovery reset.
+     * Requires an active authenticated account session; clears local PBKDF2 PIN hashes and
+     * rate-limit state so the user can configure fresh PINs. Never silently terminates an
+     * active SOS incident.
+     */
+    fun recoverFourDigitPinsAfterReauth(): String? {
+        if (!isCloudSignedIn || Firebase.auth.currentUser == null) {
+            return "Sign in to your verified SafeHer account to recover and reset your 4-digit PINs."
+        }
+        viewModelScope.launch {
+            prefsStore.clearFourDigitPinsForRecovery()
+            dualPinManager.resetThrottle()
+            logAlert(
+                category = "SECURITY",
+                title = "4-Digit PIN Recovery Reset",
+                message = "Previous 4-digit PIN hashes were cleared via authenticated account recovery. Configure new PINs immediately.",
+                severity = "WARNING"
+            )
+            showMessage("4-digit PINs cleared via authenticated recovery. Set new PINs now.")
+        }
+        return null
+    }
+
+    fun acknowledgeIncomingEmergency(
+        incidentId: String,
+        responseStatus: String = "ACKNOWLEDGED",
+        note: String = ""
+    ) {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in to acknowledge emergency alerts.")
+            return
+        }
+        viewModelScope.launch {
+            val responderName = userProfile.value?.fullName?.ifBlank { "Trusted Contact" } ?: "Trusted Contact"
+            cloudRepo.acknowledgeEmergencyIncident(
+                incidentId = incidentId,
+                responderName = responderName,
+                responseStatus = responseStatus,
+                note = note
+            ).onSuccess {
+                showMessage("Emergency status marked $responseStatus.")
+            }.onFailure { err ->
+                showMessage("Could not send acknowledgment: ${err.localizedMessage ?: "Error"}")
+            }
+        }
+    }
+
     fun verifyFourDigitEmergencyPin(enteredPin: String): DualPinVerifyResult {
         val prefs = securityPrefs.value
         if (!prefs.hasFourDigitDualPinConfigured) {
@@ -889,7 +1140,7 @@ class SafeHerViewModel(
             is DualPinVerifyResult.Incorrect,
             is DualPinVerifyResult.LockedOut,
             DualPinVerifyResult.NotConfigured -> {
-                // Never auto-trigger SOS on typing errors or lockout
+                // Never auto-trigger or silently stop an active SOS on incorrect PIN or lockout
             }
         }
         return result
@@ -1483,10 +1734,22 @@ class SafeHerViewModel(
     }
 
     fun syncPendingOfflineData() {
-        if (!hardwareMonitor.status.value.online || !isCloudSignedIn) return
+        if (OfflineSyncCoordinator.simulatedOfflineMode || !hardwareMonitor.status.value.online || !isCloudSignedIn) return
         viewModelScope.launch {
-            OfflineSyncCoordinator.syncMutex.withLock {
-                val unsyncedPackets = meshProtocol.selectPacketsForCloudSync(dao.getUnsyncedSosPackets())
+            syncPendingOfflineDataNow()
+        }
+    }
+
+    private suspend fun syncPendingOfflineDataNow() {
+        if (OfflineSyncCoordinator.simulatedOfflineMode || !hardwareMonitor.status.value.online || !isCloudSignedIn) return
+        OfflineSyncCoordinator.syncMutex.withLock {
+                val allUnsynced = dao.getUnsyncedSosPackets()
+                allUnsynced
+                    .filter { it.triggerType == OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE }
+                    .forEach { dao.deleteSosPacket(it.packetId) }
+                val unsyncedPackets = meshProtocol.selectPacketsForCloudSync(
+                    allUnsynced.filterNot { it.triggerType == OfflineSyncCoordinator.DIAGNOSTIC_SYNC_TRIGGER_TYPE }
+                )
                 val unsyncedEvidence = dao.getUnsyncedEvidence()
                 val unsyncedReports = dao.getUnsyncedCommunityReports()
                 val pendingRelays = meshController.relayEngine.pendingSyncRelays()
@@ -1494,23 +1757,60 @@ class SafeHerViewModel(
                     return@withLock
                 }
 
-                val incidentBatch = unsyncedPackets.map { pkt ->
-                    OfflineIncidentBatchItem(
-                        packetId = pkt.packetId,
-                        triggerType = pkt.triggerType,
-                        silentMode = pkt.silentMode,
-                        latitude = pkt.latitude,
-                        longitude = pkt.longitude,
-                        locationLabel = pkt.locationLabel,
-                        deliveryStatus = "SYNCED_CLOUD",
-                        meshHops = pkt.hopCount.toLong(),
-                        notes = "Auto-synced from offline mesh packet ${pkt.packetId}"
+                val activeIncidentBatch = mutableListOf<OfflineIncidentBatchItem>()
+                val alreadyClosedPacketIds = mutableListOf<String>()
+                val packetsNeedingEvent = mutableListOf<OfflineSosPacketEntity>()
+
+                for (pkt in unsyncedPackets) {
+                    val remoteStatus = cloudRepo.getEmergencyEventStatus(pkt.packetId)
+                    val decision = OfflineSyncConflictPolicy.resolveEmergencyStatusConflict(
+                        serverStatus = remoteStatus,
+                        localProposedStatus = "ACTIVE"
                     )
+                    if (decision == ConflictResolutionOutcome.KEEP_SERVER_AUTHORITATIVE) {
+                        alreadyClosedPacketIds.add(pkt.packetId)
+                    } else {
+                        activeIncidentBatch.add(
+                            OfflineIncidentBatchItem(
+                                packetId = pkt.packetId,
+                                triggerType = pkt.triggerType,
+                                silentMode = pkt.silentMode,
+                                latitude = pkt.latitude,
+                                longitude = pkt.longitude,
+                                locationLabel = pkt.locationLabel,
+                                deliveryStatus = "SYNCED_CLOUD",
+                                meshHops = pkt.hopCount.toLong(),
+                                notes = "Auto-synced from offline mesh packet ${pkt.packetId}"
+                            )
+                        )
+                        if (remoteStatus == null) {
+                            packetsNeedingEvent.add(pkt)
+                        }
+                    }
                 }
-                val syncedPacketIds = if (incidentBatch.isNotEmpty()) {
-                    cloudRepo.batchCreateIncidents(incidentBatch).getOrDefault(emptyList())
+                if (alreadyClosedPacketIds.isNotEmpty()) {
+                    dao.markSyncedBatch(packetIds = alreadyClosedPacketIds, evidenceIds = emptyList())
+                }
+                val syncedPacketIds = if (activeIncidentBatch.isNotEmpty()) {
+                    cloudRepo.batchCreateIncidents(activeIncidentBatch).getOrDefault(emptyList())
                 } else {
                     emptyList()
+                }
+                packetsNeedingEvent.forEach { pkt ->
+                    if (pkt.packetId in syncedPacketIds) {
+                        val hasCoords = RealMapEngine.isUsableRealCoordinate(pkt.latitude, pkt.longitude)
+                        cloudRepo.createEmergencyEvent(
+                            incidentId = pkt.packetId,
+                            emergencyType = if (pkt.triggerType.contains("DURESS", ignoreCase = true)) "DURESS" else "NORMAL",
+                            latitude = if (hasCoords) pkt.latitude else 0.0,
+                            longitude = if (hasCoords) pkt.longitude else 0.0,
+                            locationLabel = pkt.locationLabel,
+                            locationAvailable = hasCoords,
+                            locationAccuracyMeters = -1f,
+                            relayStatus = "SYNCED",
+                            lifecycleStatus = "CREATED"
+                        )
+                    }
                 }
 
                 val evidenceBatch = unsyncedEvidence.map { ev ->
@@ -1534,8 +1834,22 @@ class SafeHerViewModel(
                 }
 
                 var syncedReportCount = 0
+                var anySyncFailure = false
                 unsyncedReports.forEach { rep ->
                     val hasRealCoords = RealMapEngine.isUsableRealCoordinate(rep.latitude, rep.longitude)
+                    var uploadedMediaUrl = ""
+                    if (rep.localMediaUri.isNotBlank()) {
+                        val parsed = runCatching { Uri.parse(rep.localMediaUri) }.getOrNull()
+                        if (parsed != null) {
+                            when (val up = storageRepo.uploadCommunityReportMedia(rep.reportId, parsed, rep.mediaIsVideo)) {
+                                is AppResult.Success -> uploadedMediaUrl = up.value
+                                is AppResult.Failure -> {
+                                    dao.markCommunityReportSyncError(rep.reportId, up.error.userMessage.take(120))
+                                    anySyncFailure = true
+                                }
+                            }
+                        }
+                    }
                     val result = cloudRepo.submitCommunityReport(
                         anonymous = rep.anonymous,
                         reporterLabel = rep.reporterLabel,
@@ -1545,15 +1859,19 @@ class SafeHerViewModel(
                         mapX = rep.mapX,
                         mapY = rep.mapY,
                         description = rep.description,
-                        hasEvidencePhoto = rep.hasEvidencePhoto,
+                        hasEvidencePhoto = rep.hasEvidencePhoto || uploadedMediaUrl.isNotBlank(),
                         documentId = rep.reportId,
                         latitude = if (hasRealCoords) rep.latitude else 0.0,
                         longitude = if (hasRealCoords) rep.longitude else 0.0,
-                        hasRealCoordinates = hasRealCoords
+                        hasRealCoordinates = hasRealCoords,
+                        mediaUrl = uploadedMediaUrl
                     )
                     if (result.isSuccess) {
                         dao.markCommunityReportSynced(rep.reportId)
                         syncedReportCount++
+                    } else {
+                        anySyncFailure = true
+                        dao.markCommunityReportSyncError(rep.reportId, "Pending network retry")
                     }
                 }
 
@@ -1591,14 +1909,16 @@ class SafeHerViewModel(
                         }
                     }
                     val syncedCount = syncedPacketIds.size + syncedEvidenceIds.size + syncedReportCount + syncedRelayCount
+                    prefsStore.recordSyncStatus(System.currentTimeMillis(), if (anySyncFailure) "Some items still pending retry." else "")
                     logAlert(
                         category = "DELIVERY",
                         title = "Offline Queue Synchronized",
                         message = "$syncedCount offline item(s) synced to cloud backup.",
                         severity = "SUCCESS"
                     )
+                } else if (anySyncFailure) {
+                    prefsStore.recordSyncStatus(0L, "Some offline items could not sync yet.")
                 }
-            }
         }
     }
 
@@ -2503,6 +2823,8 @@ class SafeHerViewModel(
                         mapY = mapY.coerceIn(0.0, 1.0),
                         description = cleanDesc,
                         hasEvidencePhoto = hasEvidencePhoto || mediaUri != null,
+                        localMediaUri = mediaUri?.toString().orEmpty(),
+                        mediaIsVideo = mediaIsVideo,
                         syncedToCloud = false
                     )
                 )
@@ -2721,6 +3043,9 @@ class SafeHerViewModel(
             ).onSuccess {
                 lastLiveSharePushMs = System.currentTimeMillis()
                 val recipientCount = (recipientEmails.size + recipientUids.size).coerceAtLeast(1)
+                if (!_activeSos.value.active) {
+                    EmergencyBackgroundService.startForLiveLocationShare(appContext, recipientCount)
+                }
                 cloudRepo.recordUserNotification(
                     title = "Live Location Sharing Started",
                     body = "Sharing live GPS with $recipientCount authorized contact(s) for $durationMinutes min.",
@@ -2733,11 +3058,44 @@ class SafeHerViewModel(
         }
     }
 
+    fun revokeLiveShareRecipient(emailToRemove: String) {
+        val current = myLocationShare.value ?: return
+        val normalized = emailToRemove.trim().lowercase()
+        val remainingEmails = current.sharedWithEmails.filterNot { it.equals(normalized, ignoreCase = true) }
+        if (remainingEmails.isEmpty() && current.sharedWithUids.isEmpty()) {
+            stopLiveCloudLocationShare()
+            return
+        }
+        val hw = hardwareMonitor.status.value
+        viewModelScope.launch {
+            cloudRepo.startOrUpdateLiveLocationShare(
+                ownerName = current.ownerName,
+                latitude = if (hw.locationAvailable) hw.latitude else current.latitude,
+                longitude = if (hw.locationAvailable) hw.longitude else current.longitude,
+                accuracyMeters = if (hw.locationAvailable) hw.locationAccuracyMeters else current.accuracyMeters.toFloat(),
+                locationLabel = if (hw.locationAvailable) hw.locationLabel else current.locationLabel,
+                sharedWithEmails = remainingEmails,
+                sharedWithUids = current.sharedWithUids,
+                expiresAtMs = current.expiresAtMs,
+                active = true
+            ).onSuccess {
+                showMessage("Revoked live location access for $normalized.")
+            }.onFailure { err ->
+                showMessage("Could not update recipients: ${err.localizedMessage ?: "Error"}")
+            }
+        }
+    }
+
     fun stopLiveCloudLocationShare() {
         viewModelScope.launch {
             if (!isCloudSignedIn) return@launch
             cloudRepo.stopLiveLocationShare()
-                .onSuccess { showMessage("Live location sharing stopped.") }
+                .onSuccess {
+                    if (!_activeSos.value.active) {
+                        EmergencyBackgroundService.stop(appContext)
+                    }
+                    showMessage("Live location sharing stopped.")
+                }
                 .onFailure { err -> showMessage("Unable to stop sharing: ${err.localizedMessage ?: "Error"}") }
         }
     }
@@ -2796,6 +3154,26 @@ class SafeHerViewModel(
                 severity = "INFO"
             )
             showMessage("Confirmed report at ${report.locationLabel}.")
+        }
+    }
+
+    fun flagCommunityReport(reportId: String, reason: String, details: String = "") {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in to flag community reports for moderation.")
+            return
+        }
+        if (reportId.startsWith("OFFREP-") || reportId.startsWith("pending_")) {
+            showMessage("Wait for this report to finish syncing before flagging.")
+            return
+        }
+        viewModelScope.launch {
+            cloudRepo.flagCommunityReport(reportId, reason, details)
+                .onSuccess {
+                    showMessage("Report flagged for review ($reason).")
+                }
+                .onFailure { err ->
+                    showMessage("Unable to flag report: ${err.localizedMessage ?: "Check connection"}")
+                }
         }
     }
 
@@ -3347,6 +3725,24 @@ class SafeHerViewModel(
             }
         }
         return cloudRes
+    }
+
+    suspend fun submitUserFeedback(
+        type: com.safeher.shared.maintenance.FeedbackType,
+        category: com.safeher.shared.maintenance.FeedbackCategory,
+        rating: Int,
+        message: String
+    ): Result<String> {
+        if (!isCloudSignedIn) {
+            return Result.failure(IllegalStateException("Sign in to submit feedback securely to Firebase."))
+        }
+        return cloudRepo.submitUserFeedback(
+            type = type,
+            category = category,
+            rating = rating,
+            message = message,
+            appVersion = com.example.BuildConfig.VERSION_NAME
+        )
     }
 
     private suspend fun logAlert(

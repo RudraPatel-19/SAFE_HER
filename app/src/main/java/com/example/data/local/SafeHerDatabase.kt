@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocationBreadcrumbEntity::class,
         SafetyAlertEntity::class,
         OfflineMapRegionEntity::class,
-        OfflineCommunityReportEntity::class
+        OfflineCommunityReportEntity::class,
+        CachedGuardianEntity::class,
+        CachedCommunityReportEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SafeHerDatabase : RoomDatabase() {
@@ -116,6 +118,75 @@ abstract class SafeHerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `offline_community_reports` ADD COLUMN `localMediaUri` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `offline_community_reports` ADD COLUMN `mediaIsVideo` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `offline_community_reports` ADD COLUMN `retryCount` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `offline_community_reports` ADD COLUMN `lastAttemptAtMs` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_guardians` (" +
+                        "`guardianId` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`phone` TEXT NOT NULL, " +
+                        "`email` TEXT NOT NULL, " +
+                        "`relation` TEXT NOT NULL, " +
+                        "`priority` INTEGER NOT NULL, " +
+                        "`verified` INTEGER NOT NULL, " +
+                        "`liveShareEnabled` INTEGER NOT NULL, " +
+                        "`inviteStatus` TEXT NOT NULL, " +
+                        "`cachedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`guardianId`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_guardians_priority` " +
+                        "ON `cached_guardians` (`priority`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_guardians_cachedAtMs` " +
+                        "ON `cached_guardians` (`cachedAtMs`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_community_reports` (" +
+                        "`reportId` TEXT NOT NULL, " +
+                        "`authorUid` TEXT NOT NULL, " +
+                        "`anonymous` INTEGER NOT NULL, " +
+                        "`reporterLabel` TEXT NOT NULL, " +
+                        "`category` TEXT NOT NULL, " +
+                        "`severity` TEXT NOT NULL, " +
+                        "`locationLabel` TEXT NOT NULL, " +
+                        "`latitude` REAL NOT NULL, " +
+                        "`longitude` REAL NOT NULL, " +
+                        "`hasRealCoordinates` INTEGER NOT NULL, " +
+                        "`mapX` REAL NOT NULL, " +
+                        "`mapY` REAL NOT NULL, " +
+                        "`description` TEXT NOT NULL, " +
+                        "`hasEvidencePhoto` INTEGER NOT NULL, " +
+                        "`mediaUrl` TEXT NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`createdAtMs` INTEGER NOT NULL, " +
+                        "`cachedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`reportId`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_community_reports_createdAtMs` " +
+                        "ON `cached_community_reports` (`createdAtMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_community_reports_category` " +
+                        "ON `cached_community_reports` (`category`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SafeHerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -123,7 +194,7 @@ abstract class SafeHerDatabase : RoomDatabase() {
                     SafeHerDatabase::class.java,
                     "safeher_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

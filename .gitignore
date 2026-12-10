@@ -75,8 +75,19 @@ service-account*.json
 !.env.example
 !**/.env.example
 
-# OS & logs
+# Cloud Functions & Node artifacts
+functions/node_modules/
+functions/lib/
+
+# AI Studio chat attachment cache (never commit chat screenshots to Git)
+public/assets/aistudio/
+
+# OS, temp files & logs
 .DS_Store
 Thumbs.db
 *-debug.log
 *.log
+*.tmp
+*.bak
+*.orig
+

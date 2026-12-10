@@ -22,13 +22,15 @@ function formatLocationSummary(location: Record<string, unknown> | undefined): s
   const lng = typeof location.longitude === "number" ? location.longitude : null;
   if (available && lat !== null && lng !== null) {
     const coordStr = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-    return label ? `${label} (${coordStr})` : coordStr;
+    const mapLink = `https://maps.google.com/?q=${lat.toFixed(5)},${lng.toFixed(5)}`;
+    return label ? `${label} (${coordStr}) ${mapLink}` : `${coordStr} ${mapLink}`;
   }
   return label || "GPS fix unavailable";
 }
 
 /**
- * 1. SOS / Duress Emergency Created -> fan out high-priority push to all linked SafeHer guardians.
+ * 1. SOS / Duress Emergency Created -> resolve authorized guardians, record lifecycle status,
+ *    and fan out high-priority push notifications with real map links when coordinates exist.
  */
 export const onEmergencyEventCreated = onDocumentCreated(
   {
@@ -57,8 +59,23 @@ export const onEmergencyEventCreated = onDocumentCreated(
         : "A SafeHer contact";
 
     const guardianUids = await resolveLinkedGuardianUids(ownerUid);
-    if (guardianUids.length === 0) {
+    const existingRecipients: string[] = Array.isArray(data.authorizedRecipientUids)
+      ? data.authorizedRecipientUids.filter((u: unknown): u is string => typeof u === "string")
+      : [];
+    const mergedRecipients = Array.from(new Set([...existingRecipients, ...guardianUids])).slice(0, 10);
+
+    await snap.ref.update({
+      authorizedRecipientUids: mergedRecipients,
+      lifecycleStatus: "PROCESSING",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (mergedRecipients.length === 0) {
       logger.info("No linked SafeHer guardian accounts for SOS fan-out", { incidentId });
+      await snap.ref.update({
+        lifecycleStatus: "FAILED",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
       return;
     }
 
@@ -68,11 +85,11 @@ export const onEmergencyEventCreated = onDocumentCreated(
         : `EMERGENCY SOS: ${ownerName}`;
     const body =
       emergencyType === "DURESS"
-        ? `${ownerName} entered a silent duress code. Last known location: ${locationText}.`
-        : `${ownerName} triggered an SOS alert. Location: ${locationText}.`;
+        ? `${ownerName} entered a silent duress code. Last known location: ${locationText}`
+        : `${ownerName} triggered an SOS alert. Location: ${locationText}`;
 
-    await Promise.allSettled(
-      guardianUids.map((recipientUid) =>
+    const results = await Promise.allSettled(
+      mergedRecipients.map((recipientUid) =>
         dispatchPushToUser({
           recipientUid,
           notificationId: `sos_${incidentId}_created`,
@@ -85,6 +102,70 @@ export const onEmergencyEventCreated = onDocumentCreated(
         })
       )
     );
+
+    const anyDispatched = results.some(
+      (r) => r.status === "fulfilled" && r.value.status === "SENT_TO_PROVIDER"
+    );
+    await snap.ref.update({
+      lifecycleStatus: anyDispatched ? "NOTIFICATION_SENT" : "FAILED",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+);
+
+/**
+ * 1b. Emergency Recipient Acknowledgment Created -> update incident lifecycleStatus to
+ *     ACKNOWLEDGED / RESPONDING (if active) and notify the SOS owner in real time.
+ */
+export const onEmergencyAcknowledgmentCreated = onDocumentWritten(
+  {
+    document: "emergency_events/{incidentId}/acknowledgments/{responderUid}",
+    database: SAFEHER_DATABASE_ID,
+  },
+  async (event) => {
+    const after = event.data?.after.data();
+    if (!after) return;
+
+    const incidentId = event.params.incidentId;
+    const responderUid = event.params.responderUid;
+    const responderName =
+      typeof after.responderName === "string" && after.responderName.trim()
+        ? after.responderName.trim()
+        : "Trusted contact";
+    const responseStatus = after.responseStatus === "RESPONDING" ? "RESPONDING" : "ACKNOWLEDGED";
+
+    const db = getSafeHerDb();
+    const incidentRef = db.collection("emergency_events").doc(incidentId);
+    const incidentSnap = await incidentRef.get();
+    if (!incidentSnap.exists) return;
+
+    const incidentData = incidentSnap.data();
+    if (!incidentData || incidentData.status !== "ACTIVE") return;
+
+    const ownerUid = typeof incidentData.userId === "string" ? incidentData.userId : "";
+    if (!ownerUid || ownerUid === responderUid) return;
+
+    await incidentRef.update({
+      lifecycleStatus: responseStatus,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    await dispatchPushToUser({
+      recipientUid: ownerUid,
+      notificationId: `ack_${incidentId}_${responderUid}_${responseStatus.toLowerCase()}`,
+      title:
+        responseStatus === "RESPONDING"
+          ? `${responderName} is responding to your SOS`
+          : `${responderName} acknowledged your SOS`,
+      body:
+        typeof after.note === "string" && after.note.trim()
+          ? `${responderName}: ${after.note.trim()}`
+          : `${responderName} confirmed receipt of emergency incident ${incidentId}.`,
+      category: "SOS",
+      severity: "HIGH",
+      route: "sos",
+      incidentId,
+    });
   }
 );
 
@@ -375,7 +456,8 @@ export const onEmergencyRelayLogCreated = onDocumentCreated(
 );
 
 /**
- * 7. Scheduled Cleanup: Deactivate expired `location_shares` every 15 minutes.
+ * 7. Scheduled Cleanup: Deactivate expired `location_shares` and expire stale `PENDING`
+ *    `assistance_requests` every 15 minutes.
  */
 export const expireStaleLocationShares = onSchedule(
   {
@@ -392,18 +474,42 @@ export const expireStaleLocationShares = onSchedule(
       .limit(200)
       .get();
 
-    if (expiredSnap.empty) return;
-
-    const batch = db.batch();
-    expiredSnap.docs.forEach((doc) => {
-      batch.update(doc.ref, {
-        active: false,
-        updatedAt: FieldValue.serverTimestamp(),
+    if (!expiredSnap.empty) {
+      const batch = db.batch();
+      expiredSnap.docs.forEach((doc) => {
+        batch.update(doc.ref, {
+          active: false,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
       });
-    });
-    await batch.commit();
-    logger.info("Deactivated expired live location shares", {
-      count: expiredSnap.size,
-    });
+      await batch.commit();
+      logger.info("Deactivated expired live location shares", {
+        count: expiredSnap.size,
+      });
+    }
+
+    const expiredAssistSnap = await db
+      .collection("assistance_requests")
+      .where("status", "==", "PENDING")
+      .where("expiresAtMs", "<=", nowMs)
+      .limit(200)
+      .get();
+
+    if (!expiredAssistSnap.empty) {
+      const assistBatch = db.batch();
+      expiredAssistSnap.docs.forEach((doc) => {
+        const exp = doc.get("expiresAtMs");
+        if (typeof exp === "number" && exp > 0) {
+          assistBatch.update(doc.ref, {
+            status: "CANCELLED",
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      });
+      await assistBatch.commit();
+      logger.info("Cancelled expired pending assistance requests", {
+        count: expiredAssistSnap.size,
+      });
+    }
   }
 );

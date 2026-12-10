@@ -28,12 +28,14 @@ ios/
 │   │   └── Components/                 # Cards, Buttons, Banners, 4-Digit PIN Sheet
 │   ├── Models/                         # FirestoreModels (exact 10-collection Android parity)
 │   ├── Repositories/                   # AuthRepository, FirestoreRepository, OfflineSyncCoordinator
-│   ├── Services/                       # LocationService, MapRoutingService, NotificationService, CoreBluetoothRelayService
+│   ├── Services/                       # AppleSignInCoordinator, LocationService, MapRoutingService, NotificationService, CoreBluetoothRelayService
 │   ├── ViewModels/                     # Auth, Profile/Guardians, SOS, SafeRoutes, CommunityReports
-│   ├── Features/                       # Onboarding, Auth, Dashboard, SOS, SafeRoutes/SafePlaces, Community, Profile/Settings
+│   ├── Features/                       # Onboarding, Auth (Sign in with Apple + Email), Dashboard, SOS, SafeRoutes/SafePlaces, Community, Profile/Settings
 │   └── Resources/
-│       └── Info.plist                  # Location, Bluetooth, Notifications usage descriptions
+│       ├── Info.plist                  # Location, Bluetooth, Notifications usage descriptions
+│       └── SafeHer.entitlements        # Sign in with Apple capability (com.apple.developer.applesignin)
 └── SafeHerTests/
+    ├── AuthFlowTests.swift
     ├── BleFrameCodecTests.swift
     ├── FirestoreSchemaTests.swift
     └── OfflineQueueAndSecurityTests.swift
@@ -43,13 +45,14 @@ ios/
 
 ## 2. Prerequisites (macOS Required)
 
-- **macOS** 14+ with **Xcode 15.4+** (or Xcode 16+)
-- **XcodeGen** (`brew install xcodegen`) — recommended to generate `SafeHer.xcodeproj` cleanly from `ios/project.yml`
-- Access to the existing SafeHer Firebase Console project
+- **macOS** 14+ with **Xcode 15.4+** (or Xcode 16+) — iOS builds cannot run in Android Studio or on Linux/Windows.
+- **XcodeGen** (`brew install xcodegen`) — generates `SafeHer.xcodeproj` cleanly from `ios/project.yml`.
+- An Apple Developer account (required to enable **Sign in with Apple** provisioning on a physical iPhone).
+- Access to the existing SafeHer Firebase Console project.
 
 ---
 
-## 3. Firebase Setup (Shared Project & Named Database)
+## 3. Firebase & Sign in with Apple Setup (Shared Project & Named Database)
 
 1. Open the existing SafeHer project in **Firebase Console**.
 2. Register an **iOS app** with your chosen iOS Bundle ID (default in `project.yml`: `com.safeher.ios.app` — update `PRODUCT_BUNDLE_IDENTIFIER` in `ios/project.yml` if you register a custom bundle ID).
@@ -58,10 +61,13 @@ ios/
    cp ~/Downloads/GoogleService-Info.plist ios/SafeHer/Resources/GoogleService-Info.plist
    ```
    > **Security:** Never commit the real `GoogleService-Info.plist`. It is ignored by `ios/.gitignore`.
-4. Confirm **Authentication → Sign-in method → Email/Password** is enabled.
-5. Confirm **Cloud Firestore** contains the named database:
+4. In **Firebase Console → Authentication → Sign-in method**, enable **Apple** and **Email/Password**.
+5. In **Apple Developer Portal → Identifiers**, enable the **Sign in with Apple** capability for your App ID (`SafeHer/Resources/SafeHer.entitlements` already declares `com.apple.developer.applesignin = ["Default"]`).
+6. Confirm **Cloud Firestore** contains the named database:
    `ai-studio-android-safeher-fa01a0d7-fde8-4d80-bfee-972a3cc38b99`
    with the repository's existing `firestore.rules` deployed.
+
+See [`../docs/authentication/AUTHENTICATION.md`](../docs/authentication/AUTHENTICATION.md) for nonce verification, Apple Private Relay handling, Keychain first-login caching, and revocation checks.
 
 ---
 

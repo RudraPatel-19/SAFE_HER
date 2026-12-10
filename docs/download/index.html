@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Download SafeHer — Android &amp; iOS</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="page-shell">
+    <header class="top-bar">
+      <div class="brand-mark">
+        <img src="./assets/safeher-logo.png" alt="SafeHer Shield Logo" />
+        <span class="brand-name">SafeHer</span>
+      </div>
+      <span id="detected-device-pill" class="device-pill">Detecting device…</span>
+    </header>
+
+    <section class="hero-card">
+      <div class="hero-copy">
+        <h1>Your Safety. Your Journey. Always Protected.</h1>
+        <p>
+          SafeHer automatically detects your device so Android users get only the signed Android APK
+          and iPhone or iPad users get official Apple App Store or TestFlight installation.
+        </p>
+      </div>
+      <div class="hero-art">
+        <img src="./assets/safeher-hero.png" alt="SafeHer personal safety illustration" />
+      </div>
+    </section>
+
+    <nav class="switcher-row" aria-label="Platform view switcher">
+      <button type="button" class="switch-btn" data-platform-override="auto" aria-pressed="true">Auto-Detect</button>
+      <button type="button" class="switch-btn" data-platform-override="android_phone" aria-pressed="false">Android</button>
+      <button type="button" class="switch-btn" data-platform-override="iphone" aria-pressed="false">iPhone / iPad</button>
+      <button type="button" class="switch-btn" data-platform-override="windows" aria-pressed="false">All Platforms (Desktop)</button>
+    </nav>
+
+    <section class="cards-grid">
+      <article id="android-card" class="platform-card">
+        <div class="card-header">
+          <img src="./assets/safeher-logo.png" alt="SafeHer Android Icon" />
+          <div>
+            <h2 class="card-title">SafeHer for Android</h2>
+            <p class="card-subtitle">Self-contained signed release APK · No developer tools needed</p>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div><span class="meta-label">Version</span><span id="android-version" class="meta-value">—</span></div>
+          <div><span class="meta-label">Minimum OS</span><span id="android-min-os" class="meta-value">—</span></div>
+          <div><span class="meta-label">APK Size</span><span id="android-size" class="meta-value">—</span></div>
+          <div><span class="meta-label">Release Date</span><span id="android-date" class="meta-value">—</span></div>
+        </div>
+
+        <a id="android-download-btn" class="cta-button disabled" rel="noopener noreferrer" aria-disabled="true">
+          Signed Android APK Pending Release
+        </a>
+        <div id="android-status-note" class="status-note"></div>
+
+        <div>
+          <strong>Installation Steps</strong>
+          <ol class="info-list">
+            <li>Tap <strong>Download for Android</strong> to download the signed SafeHer APK.</li>
+            <li>Open the downloaded file and allow installation from your browser if prompted.</li>
+            <li>Launch SafeHer and sign in with Google or Email.</li>
+          </ol>
+        </div>
+
+        <div>
+          <strong>Key Permissions</strong>
+          <ul id="android-permissions" class="info-list"></ul>
+        </div>
+
+        <div id="android-qr-box" class="qr-box hidden"></div>
+      </article>
+
+      <article id="ios-card" class="platform-card">
+        <div class="card-header">
+          <img src="./assets/safeher-logo.png" alt="SafeHer iOS Icon" />
+          <div>
+            <h2 class="card-title">SafeHer for iPhone &amp; iPad</h2>
+            <p class="card-subtitle">Official Apple App Store &amp; TestFlight distribution only</p>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div><span class="meta-label">Version</span><span id="ios-version" class="meta-value">—</span></div>
+          <div><span class="meta-label">Minimum OS</span><span id="ios-min-os" class="meta-value">—</span></div>
+          <div><span class="meta-label">Distribution</span><span id="ios-channel" class="meta-value">—</span></div>
+          <div><span class="meta-label">Release Date</span><span id="ios-date" class="meta-value">—</span></div>
+        </div>
+
+        <a id="ios-install-btn" class="cta-button disabled" rel="noopener noreferrer" aria-disabled="true">
+          App Store / TestFlight Pending Release
+        </a>
+        <div id="ios-status-note" class="status-note"></div>
+
+        <div>
+          <strong>What's Included</strong>
+          <ul id="ios-notes" class="info-list"></ul>
+        </div>
+
+        <div>
+          <strong>Installation Guide</strong>
+          <ol class="info-list">
+            <li>Open the official App Store or TestFlight link on your iPhone or iPad.</li>
+            <li>Tap <strong>Get</strong> or <strong>Install</strong> — no Xcode or developer setup is needed.</li>
+            <li>Open SafeHer and sign in with Apple or Email.</li>
+          </ol>
+        </div>
+
+        <div id="ios-qr-box" class="qr-box hidden"></div>
+      </article>
+    </section>
+
+    <footer class="footer">
+      <span>SafeHer · Your Safety. Your Journey. Always Protected.</span>
+      <div>
+        <a href="../security/PRIVACY.md">Privacy Policy</a> ·
+        <a href="../release/STORE_PRIVACY_DISCLOSURES.md">Terms &amp; Disclosures</a> ·
+        <a href="../android-installation.md">Android Guide</a> ·
+        <a href="../ios-installation.md">iOS Guide</a>
+      </div>
+    </footer>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

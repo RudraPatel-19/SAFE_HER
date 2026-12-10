@@ -8,6 +8,8 @@ struct SafeHerApp: App {
     var body: some Scene {
         WindowGroup {
             AppCoordinatorView(environment: environment)
+                .preferredColorScheme(.light)
+                .tint(SafeHerTheme.primaryPurple)
         }
     }
 }
