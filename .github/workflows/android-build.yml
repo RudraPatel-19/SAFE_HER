@@ -50,7 +50,7 @@ jobs:
           java-version: 21
 
       - name: Set up Android SDK and required API 36.1 packages
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: |
             platform-tools
