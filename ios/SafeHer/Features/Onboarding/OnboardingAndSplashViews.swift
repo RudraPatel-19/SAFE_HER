@@ -132,18 +132,18 @@ struct FirebaseMisconfiguredView: View {
 
                     SafeHerCard {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Firebase iOS Setup Required")
+                            Text("Firebase Auth & Supabase Setup Required")
                                 .font(.headline)
-                            Text("SafeHer iOS connects to your existing Firebase project and named Firestore database:")
+                            Text("SafeHer iOS authenticates with Firebase project and syncs data to Supabase PostgreSQL:")
                                 .font(.subheadline)
                                 .foregroundStyle(SafeHerTheme.secondaryText)
-                            Text(SafeHerFirebaseConfig.defaultNamedDatabaseID)
+                            Text(SafeHerFirebaseConfig.expectedFirebaseProjectID)
                                 .font(.caption.monospaced())
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(SafeHerTheme.background)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                            Text("1. Download GoogleService-Info.plist for your registered iOS bundle ID from Firebase Console.\n2. Copy it to ios/SafeHer/Resources/GoogleService-Info.plist (kept out of Git).\n3. Rebuild and run in Xcode.")
+                            Text("1. Download GoogleService-Info.plist for your registered iOS bundle ID from Firebase Console.\n2. Copy it to ios/SafeHer/Resources/GoogleService-Info.plist (kept out of Git).\n3. Set SafeHerSupabaseURL and SafeHerSupabasePublishableKey in Info.plist, then rebuild in Xcode.")
                                 .font(.footnote)
                                 .foregroundStyle(SafeHerTheme.secondaryText)
                         }

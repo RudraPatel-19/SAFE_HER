@@ -14,7 +14,7 @@ on:
         default: '1'
         type: string
       require_signed_archive:
-        description: 'Require Apple Developer Team signing (fail if APPLE_DEVELOPMENT_TEAM secret is unset)'
+        description: 'Require Apple signing credentials (fail if signing secrets are missing; false runs unsigned validation archive when secrets are absent)'
         required: true
         default: false
         type: boolean
@@ -36,8 +36,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate release version and build number inputs
+        id: ver
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$INPUT_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semantic version_name '$INPUT_VERSION_NAME'. Expected format: X.Y.Z (e.g., 1.0.0)."
+            exit 1
+          fi
+          if ! [[ "$INPUT_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid build_number '$INPUT_BUILD_NUMBER'. Must be a positive integer."
+            exit 1
+          fi
+          echo "version_name=${INPUT_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${INPUT_BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+
       - name: Select compatible Xcode version (16.x preferred)
         run: |
+          set -euo pipefail
           python3 - <<'PYEOF'
           import glob
           import os
@@ -63,6 +82,7 @@ jobs:
 
       - name: Validate iOS entitlements, PrivacyInfo.xcprivacy, and Info.plist
         run: |
+          set -euo pipefail
           plutil -lint ios/SafeHer/Resources/Info.plist
           plutil -lint ios/SafeHer/Resources/SafeHer.entitlements
           plutil -lint ios/SafeHer/Resources/SafeHerRelease.entitlements
@@ -76,11 +96,13 @@ jobs:
 
       - name: Install XcodeGen
         run: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
+          xcodegen --version
 
-      - name: Prepare and validate GoogleService-Info.plist (from GitHub Secret or template for unsigned dry-run)
+      - name: Prepare and validate GoogleService-Info.plist (secret for signed release, template for unsigned validation)
         env:
           GOOGLE_SERVICE_INFO_PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_B64 }}
           REQUIRE_SIGNED_ARCHIVE: ${{ inputs.require_signed_archive == true }}
@@ -111,10 +133,11 @@ jobs:
                   f.write(decoded)
               using_live_secret = True
           elif require_live:
-              print("::error::GOOGLE_SERVICE_INFO_PLIST_B64 is required for signed release archive.", file=sys.stderr)
+              print("::error::GOOGLE_SERVICE_INFO_PLIST_B64 is required when require_signed_archive=true.", file=sys.stderr)
               sys.exit(1)
           else:
               shutil.copyfile(example, target)
+              print("::warning::GOOGLE_SERVICE_INFO_PLIST_B64 is not set; using ios/GoogleService-Info.plist.example for unsigned validation only.")
 
           subprocess.check_call(["plutil", "-lint", target])
           with open(target, "rb") as f:
@@ -144,21 +167,27 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: |
+          set -euo pipefail
           xcodegen generate
           test -d SafeHer.xcodeproj
+          plutil -lint SafeHer/Resources/Info.plist
+          grep -q "SafeHerSupabaseURL" SafeHer/Resources/Info.plist || { echo "::error::Info.plist lost SafeHerSupabaseURL after xcodegen generate"; exit 1; }
+          grep -q "SafeHerSupabasePublishableKey" SafeHer/Resources/Info.plist || { echo "::error::Info.plist lost SafeHerSupabasePublishableKey after xcodegen generate"; exit 1; }
 
       - name: Resolve Swift Package Manager dependencies
         working-directory: ios
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ios-release-logs"
           xcodebuild -resolvePackageDependencies \
             -project SafeHer.xcodeproj \
             -scheme SafeHer \
-            -clonedSourcePackagesDirPath .build/SourcePackages
+            -clonedSourcePackagesDirPath .build/SourcePackages 2>&1 | tee "${RUNNER_TEMP}/ios-release-logs/spm-resolve.log"
 
       - name: Resolve available iPhone Simulator destination
         id: sim
         run: |
+          set -euo pipefail
           python3 - <<'PYEOF'
           import json
           import os
@@ -199,89 +228,161 @@ jobs:
 
       - name: Run full iOS XCTest suite
         working-directory: ios
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          set -o pipefail
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ios-release-logs"
           rm -rf TestResults.xcresult
           xcodebuild test \
             -project SafeHer.xcodeproj \
             -scheme SafeHer \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
-            CODE_SIGNING_STYLE=Manual
+            CODE_SIGNING_STYLE=Manual \
+            CODE_SIGN_ENTITLEMENTS="" 2>&1 | tee "${RUNNER_TEMP}/ios-release-logs/xctest.log"
 
-      - name: Install optional Apple signing certificate & provisioning profile
-        if: ${{ inputs.require_signed_archive == true || secrets.IOS_BUILD_CERTIFICATE_BASE64 != '' }}
+      - name: Validate and configure Apple signing credentials (if provided)
+        id: signing
         env:
+          REQUIRE_SIGNED_ARCHIVE: ${{ inputs.require_signed_archive == true }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
           IOS_BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
           IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           IOS_KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          GOOGLE_SERVICE_INFO_PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_B64 }}
         run: |
-          set -e
-          if [ "${{ inputs.require_signed_archive }}" = "true" ]; then
-            [ -z "$APPLE_DEVELOPMENT_TEAM" ] && { echo "::error::Missing APPLE_DEVELOPMENT_TEAM secret for signed release archive."; exit 1; }
-            [ -z "$IOS_BUILD_CERTIFICATE_BASE64" ] && { echo "::error::Missing IOS_BUILD_CERTIFICATE_BASE64 secret for signed release archive."; exit 1; }
-            [ -z "$IOS_PROVISIONING_PROFILE_BASE64" ] && { echo "::error::Missing IOS_PROVISIONING_PROFILE_BASE64 secret for signed release archive."; exit 1; }
+          set -euo pipefail
+          MISSING=()
+          [ -z "$APPLE_DEVELOPMENT_TEAM" ] && MISSING+=("APPLE_DEVELOPMENT_TEAM")
+          [ -z "$IOS_BUILD_CERTIFICATE_BASE64" ] && MISSING+=("IOS_BUILD_CERTIFICATE_BASE64")
+          [ -z "$IOS_P12_PASSWORD" ] && MISSING+=("IOS_P12_PASSWORD")
+          [ -z "$IOS_PROVISIONING_PROFILE_BASE64" ] && MISSING+=("IOS_PROVISIONING_PROFILE_BASE64")
+          [ -z "$GOOGLE_SERVICE_INFO_PLIST_B64" ] && MISSING+=("GOOGLE_SERVICE_INFO_PLIST_B64")
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            MISSING_LIST="${MISSING[*]}"
+            echo "missing_secrets=${MISSING_LIST}" >> "$GITHUB_OUTPUT"
+            if [ "$REQUIRE_SIGNED_ARCHIVE" = "true" ]; then
+              echo "::error::Signed iOS release aborted. Missing required GitHub Actions Secrets: ${MISSING_LIST}. Configure them in Settings -> Secrets and variables -> Actions."
+              exit 1
+            fi
+            echo "::warning::Apple signing credentials are incomplete (missing: ${MISSING_LIST}). Running UNSIGNED validation archive only — NOT suitable for TestFlight or App Store distribution."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "archive_mode=unsigned-validation" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-          if [ -n "$IOS_BUILD_CERTIFICATE_BASE64" ]; then
-            CERT_PATH="${RUNNER_TEMP}/build_certificate.p12"
-            KEYCHAIN_PATH="${RUNNER_TEMP}/safeher-signing.keychain-db"
-            KEYCHAIN_PASS="${IOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          CERT_PATH="${RUNNER_TEMP}/build_certificate.p12"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/safeher-signing.keychain-db"
+          KEYCHAIN_PASS="${IOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
 
-            python3 - <<'PYEOF'
+          python3 - <<'PYEOF'
           import base64, os
           with open(os.path.join(os.environ["RUNNER_TEMP"], "build_certificate.p12"), "wb") as f:
               f.write(base64.b64decode("".join(os.environ["IOS_BUILD_CERTIFICATE_BASE64"].split()), validate=True))
           PYEOF
 
-            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$CERT_PATH" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security list-keychain -d user -s "$KEYCHAIN_PATH"
-          fi
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
 
-          if [ -n "$IOS_PROVISIONING_PROFILE_BASE64" ]; then
-            PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
-            mkdir -p "$PROFILE_DIR"
-            python3 - <<'PYEOF'
-          import base64, os
-          profile_path = os.path.join(os.path.expanduser("~"), "Library", "MobileDevice", "Provisioning Profiles", "safeher_ci.mobileprovision")
-          with open(profile_path, "wb") as f:
-              f.write(base64.b64decode("".join(os.environ["IOS_PROVISIONING_PROFILE_BASE64"].split()), validate=True))
-          PYEOF
-          fi
-
-      - name: Prepare SafeHer.xcarchive (never auto-publishes to App Store)
-        working-directory: ios
-        env:
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
-        run: |
-          set -o pipefail
-          if [ "${{ inputs.require_signed_archive }}" = "true" ] && [ -z "$APPLE_DEVELOPMENT_TEAM" ]; then
-            echo "::error::APPLE_DEVELOPMENT_TEAM secret is required for signed release archiving."
+          SIGNING_IDENTITIES="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
+          echo "$SIGNING_IDENTITIES"
+          if echo "$SIGNING_IDENTITIES" | grep -q "0 valid identities found"; then
+            echo "::error::Imported .p12 certificate did not yield any valid Apple code-signing identity."
             exit 1
           fi
 
-          if [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
+          PROFILE_TMP="${RUNNER_TEMP}/safeher_ci.mobileprovision"
+          python3 - <<'PYEOF'
+          import base64, os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "safeher_ci.mobileprovision"), "wb") as f:
+              f.write(base64.b64decode("".join(os.environ["IOS_PROVISIONING_PROFILE_BASE64"].split()), validate=True))
+          PYEOF
+
+          PROFILE_PLIST="${RUNNER_TEMP}/safeher_ci_profile.plist"
+          security cms -D -i "$PROFILE_TMP" > "$PROFILE_PLIST"
+          PROFILE_UUID="$(python3 - "$PROFILE_PLIST" <<'PYEOF'
+          import datetime
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], "rb") as f:
+              prof = plistlib.load(f)
+
+          uuid = str(prof.get("UUID", "")).strip()
+          if not uuid:
+              print("::error::Provisioning profile is missing UUID.", file=sys.stderr)
+              sys.exit(1)
+
+          exp = prof.get("ExpirationDate")
+          if isinstance(exp, datetime.datetime):
+              now = datetime.datetime.now(datetime.timezone.utc)
+              exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=datetime.timezone.utc)
+              if exp_utc <= now:
+                  print(f"::error::Provisioning profile {uuid} expired on {exp_utc.isoformat()}.", file=sys.stderr)
+                  sys.exit(1)
+
+          ent = prof.get("Entitlements") or {}
+          app_id = str(ent.get("application-identifier", ""))
+          if app_id and not (app_id.endswith(".com.safeher.ios.app") or app_id.endswith(".*")):
+              print(f"::error::Provisioning profile application-identifier '{app_id}' does not match com.safeher.ios.app.", file=sys.stderr)
+              sys.exit(1)
+
+          print(uuid)
+          PYEOF
+          )"
+          rm -f "$PROFILE_PLIST"
+
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+          cp "$PROFILE_TMP" "${PROFILE_DIR}/${PROFILE_UUID}.mobileprovision"
+          echo "profile_path=${PROFILE_DIR}/${PROFILE_UUID}.mobileprovision" >> "$GITHUB_OUTPUT"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "archive_mode=signed-release" >> "$GITHUB_OUTPUT"
+          echo "missing_secrets=" >> "$GITHUB_OUTPUT"
+          echo "Configured and validated temporary signing keychain and provisioning profile (${PROFILE_UUID})."
+
+      - name: Archive SafeHer.xcarchive (signed when credentials present, unsigned validation otherwise)
+        working-directory: ios
+        env:
+          ARCHIVE_SIGNED: ${{ steps.signing.outputs.signed }}
+          MISSING_SECRETS: ${{ steps.signing.outputs.missing_secrets }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          BUILD_NUMBER: ${{ steps.ver.outputs.build_number }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ios-release-logs"
+          ARCHIVE_PATH="${RUNNER_TEMP}/SafeHer.xcarchive"
+          if [ "$ARCHIVE_SIGNED" = "true" ]; then
             xcodebuild archive \
               -project SafeHer.xcodeproj \
               -scheme SafeHer \
               -configuration Release \
               -destination "generic/platform=iOS" \
               -clonedSourcePackagesDirPath .build/SourcePackages \
-              -archivePath "${RUNNER_TEMP}/SafeHer.xcarchive" \
-              MARKETING_VERSION="${{ inputs.version_name }}" \
-              CURRENT_PROJECT_VERSION="${{ inputs.build_number }}" \
-              DEVELOPMENT_TEAM="${APPLE_DEVELOPMENT_TEAM}"
+              -archivePath "$ARCHIVE_PATH" \
+              MARKETING_VERSION="$VERSION_NAME" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              DEVELOPMENT_TEAM="$APPLE_DEVELOPMENT_TEAM" 2>&1 | tee "${RUNNER_TEMP}/ios-release-logs/archive.log"
+            test -d "${ARCHIVE_PATH}/Products/Applications/SafeHer.app" || { echo "::error::Missing SafeHer.app inside signed xcarchive"; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "${ARCHIVE_PATH}/Products/Applications/SafeHer.app"
+            {
+              echo "### SafeHer iOS Release Archive (SIGNED)"
+              echo "- Version: \`${VERSION_NAME}\` (build \`${BUILD_NUMBER}\`)"
+              echo "- Signing: Verified with Apple Developer certificate, valid provisioning profile, and \`codesign --verify --deep --strict\`"
+            } >> "$GITHUB_STEP_SUMMARY"
           else
             xcodebuild archive \
               -project SafeHer.xcodeproj \
@@ -289,29 +390,50 @@ jobs:
               -configuration Release \
               -destination "generic/platform=iOS" \
               -clonedSourcePackagesDirPath .build/SourcePackages \
-              -archivePath "${RUNNER_TEMP}/SafeHer.xcarchive" \
-              MARKETING_VERSION="${{ inputs.version_name }}" \
-              CURRENT_PROJECT_VERSION="${{ inputs.build_number }}" \
+              -archivePath "$ARCHIVE_PATH" \
+              MARKETING_VERSION="$VERSION_NAME" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_IDENTITY="" \
-              CODE_SIGNING_STYLE=Manual
+              CODE_SIGNING_STYLE=Manual \
+              CODE_SIGN_ENTITLEMENTS="" 2>&1 | tee "${RUNNER_TEMP}/ios-release-logs/archive.log"
+            test -d "${ARCHIVE_PATH}/Products/Applications/SafeHer.app" || { echo "::error::Missing SafeHer.app inside unsigned validation xcarchive"; exit 1; }
+            {
+              echo "### SafeHer iOS Archive Validation (UNSIGNED — NOT A SIGNED RELEASE)"
+              echo "- Version: \`${VERSION_NAME}\` (build \`${BUILD_NUMBER}\`)"
+              echo "- Signing: **Unsigned validation build only** (not distributable to TestFlight or App Store)"
+              echo "- Missing GitHub Actions Secrets required for a signed release: \`${MISSING_SECRETS}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload SafeHer.xcarchive artifact (internal validation only)
+      - name: Upload SafeHer.xcarchive artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SafeHer-iOS-v${{ inputs.version_name }}-b${{ inputs.build_number }}-xcarchive
+          name: SafeHer-iOS-v${{ steps.ver.outputs.version_name }}-b${{ steps.ver.outputs.build_number }}-${{ steps.signing.outputs.archive_mode }}-xcarchive
           path: ${{ runner.temp }}/SafeHer.xcarchive
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload iOS release logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-failure-logs
+          path: ${{ runner.temp }}/ios-release-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Clean up temporary Firebase plist and signing keychain
         if: always()
+        env:
+          INSTALLED_PROFILE_PATH: ${{ steps.signing.outputs.profile_path }}
         run: |
           rm -f ios/SafeHer/Resources/GoogleService-Info.plist
-          rm -f "${RUNNER_TEMP}/build_certificate.p12"
-          rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/safeher_ci.mobileprovision"
+          rm -f "${RUNNER_TEMP}/build_certificate.p12" "${RUNNER_TEMP}/safeher_ci.mobileprovision"
+          if [ -n "$INSTALLED_PROFILE_PATH" ]; then
+            rm -f "$INSTALLED_PROFILE_PATH"
+          fi
           if [ -f "${RUNNER_TEMP}/safeher-signing.keychain-db" ]; then
             security delete-keychain "${RUNNER_TEMP}/safeher-signing.keychain-db" || true
           fi

@@ -477,6 +477,14 @@ class SafetyHardwareMonitor(private val context: Context) {
     }
 
     fun stopAndEncryptAudioRecording(targetFileName: String): Triple<File, String, Long>? {
+        val result = stopAndEncryptAudioRecordingWithMode(targetFileName, cloudPassphrase = null) ?: return null
+        return Triple(result.first.file, result.first.checksumSha256, result.second)
+    }
+
+    fun stopAndEncryptAudioRecordingWithMode(
+        targetFileName: String,
+        cloudPassphrase: CharArray? = null
+    ): Pair<VaultEncryptResult, Long>? {
         val rawFile = currentRawAudioFile ?: return null
         val durationSec = ((System.currentTimeMillis() - recordingStartMs) / 1000L).coerceAtLeast(1L)
         return try {
@@ -487,10 +495,10 @@ class SafetyHardwareMonitor(private val context: Context) {
             mediaRecorder = null
             currentRawAudioFile = null
             _status.value = _status.value.copy(recordingAudio = false)
-            val (encFile, checksum) = EvidenceVaultCrypto.encryptExistingFileInPlace(
-                context, rawFile, targetFileName
+            val encrypted = EvidenceVaultCrypto.encryptExistingFileInPlaceWithMode(
+                context, rawFile, targetFileName, cloudPassphrase
             )
-            Triple(encFile, checksum, durationSec)
+            encrypted to durationSec
         } catch (e: Exception) {
             Log.e(HW_TAG, "Failed stopping audio recorder", e)
             stopAudioRecordingAndDiscard()

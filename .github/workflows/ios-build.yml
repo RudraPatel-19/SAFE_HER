@@ -38,12 +38,12 @@ jobs:
 
       - name: Select compatible Xcode version (16.x preferred)
         run: |
+          set -euo pipefail
           python3 - <<'PYEOF'
           import glob
           import os
           import re
           import subprocess
-          import sys
 
           apps = sorted(glob.glob("/Applications/Xcode*.app"))
           parsed = []
@@ -66,8 +66,17 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
+      - name: Validate iOS Info.plist, entitlements, and PrivacyInfo.xcprivacy
+        run: |
+          set -euo pipefail
+          plutil -lint ios/SafeHer/Resources/Info.plist
+          plutil -lint ios/SafeHer/Resources/SafeHer.entitlements
+          plutil -lint ios/SafeHer/Resources/SafeHerRelease.entitlements
+          plutil -lint ios/SafeHer/Resources/PrivacyInfo.xcprivacy
+
       - name: Install XcodeGen
         run: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
@@ -148,14 +157,19 @@ jobs:
       - name: Generate and inspect Xcode project from ios/project.yml
         working-directory: ios
         run: |
+          set -euo pipefail
           xcodegen generate
           test -d SafeHer.xcodeproj
+          plutil -lint SafeHer/Resources/Info.plist
+          grep -q "SafeHerSupabaseURL" SafeHer/Resources/Info.plist || { echo "::error::Info.plist lost SafeHerSupabaseURL after xcodegen generate"; exit 1; }
+          grep -q "SafeHerSupabasePublishableKey" SafeHer/Resources/Info.plist || { echo "::error::Info.plist lost SafeHerSupabasePublishableKey after xcodegen generate"; exit 1; }
+          grep -q "NSLocationWhenInUseUsageDescription" SafeHer/Resources/Info.plist || { echo "::error::Info.plist lost privacy usage keys after xcodegen generate"; exit 1; }
           xcodebuild -list -project SafeHer.xcodeproj
 
       - name: Resolve Swift Package Manager dependencies (Firebase iOS SDK 11.10.0)
         working-directory: ios
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/ios-ci-logs"
           xcodebuild -resolvePackageDependencies \
             -project SafeHer.xcodeproj \
@@ -168,6 +182,7 @@ jobs:
       - name: Resolve available iPhone Simulator destination
         id: sim
         run: |
+          set -euo pipefail
           python3 - <<'PYEOF'
           import json
           import os
@@ -213,39 +228,45 @@ jobs:
 
       - name: Build SafeHer and SafeHerTests for iOS Simulator
         working-directory: ios
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/ios-ci-logs"
           xcodebuild build-for-testing \
             -project SafeHer.xcodeproj \
             -scheme SafeHer \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
-            CODE_SIGNING_STYLE=Manual 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/build-for-testing.log"
+            CODE_SIGNING_STYLE=Manual \
+            CODE_SIGN_ENTITLEMENTS="" 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/build-for-testing.log"
 
       - name: Execute XCTest suite on iOS Simulator
         working-directory: ios
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/ios-ci-logs"
           rm -rf TestResults.xcresult
           xcodebuild test-without-building \
             -project SafeHer.xcodeproj \
             -scheme SafeHer \
             -configuration Debug \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
             -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
-            CODE_SIGNING_STYLE=Manual 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/test-without-building.log"
+            CODE_SIGNING_STYLE=Manual \
+            CODE_SIGN_ENTITLEMENTS="" 2>&1 | tee "${RUNNER_TEMP}/ios-ci-logs/test-without-building.log"
 
       - name: Upload XCTest result bundle
         if: always()

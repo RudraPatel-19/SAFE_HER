@@ -2,9 +2,9 @@ name: Security & Confidentiality Hygiene
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   secret-and-config-hygiene:
-    name: Secret, Tracked File & Rules Hygiene
+    name: Secret, Tracked File, Workflow & Rules Hygiene
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -26,33 +26,166 @@ jobs:
 
       - name: Block tracked credential, keystore, or Firebase config files
         run: |
-          if git ls-files | grep -E '(\.jks|\.keystore|\.p12|\.p8|\.mobileprovision|service-account.*\.json|firebase-adminsdk.*\.json|google-services\.json$|GoogleService-Info\.plist$|^\.env$)'; then
-            echo "::error::Sensitive credential, keystore, or config file is tracked in Git."
+          set -euo pipefail
+          TRACKED_SENSITIVE="$(git ls-files | grep -E '(\.jks$|\.keystore(\.base64)?$|\.p12$|\.p8$|\.key$|\.pem$|\.mobileprovision$|service-account.*\.json$|firebase-adminsdk.*\.json$|google-services\.json$|GoogleService-Info\.plist$|^\.env$)' || true)"
+          if [ -n "$TRACKED_SENSITIVE" ]; then
+            echo "::error::Sensitive credential, keystore, or config file is tracked in Git:"
+            echo "$TRACKED_SENSITIVE"
+            echo "::error::Remove tracked sensitive files with 'git rm --cached <file>', verify .gitignore coverage, and rotate any exposed credentials or keys."
+            exit 1
+          fi
+          echo "No sensitive credential, keystore, or Firebase config files are tracked in Git."
+
+      - name: Scan source & docs for leaked key patterns or forbidden APIs (never echoes secret values)
+        run: |
+          set -euo pipefail
+          SCAN_PATHS=()
+          for path in app/src/main shared ios/SafeHer firebase/functions/src README.md .github docs; do
+            if [ -e "$path" ]; then
+              SCAN_PATHS+=("$path")
+            fi
+          done
+
+          SECRET_PATTERN='AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z\-]{10,}|BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY'
+          SECRET_HITS="$(grep -rnIE "$SECRET_PATTERN" "${SCAN_PATHS[@]}" | cut -d: -f1,2 || true)"
+          if [ -n "$SECRET_HITS" ]; then
+            echo "::error::Potential secret or private key pattern detected (file:line only):"
+            echo "$SECRET_HITS"
             exit 1
           fi
 
-      - name: Scan source & public docs for leaked key patterns or forbidden APIs
-        run: |
-          if grep -rnIE 'AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' \
-            app/src/main/ shared/ ios/SafeHer/ firebase/functions/src/ README.md .github/ docs/; then
-            echo "::error::Potential secret or private key pattern detected in repository."
-            exit 1
+          AUTH_PATHS=()
+          for path in app/src/main ios/SafeHer; do
+            [ -e "$path" ] && AUTH_PATHS+=("$path")
+          done
+          if [ "${#AUTH_PATHS[@]}" -gt 0 ]; then
+            AUTH_HITS="$(grep -rnIE 'signInAnonymously|GoogleSignInClient' "${AUTH_PATHS[@]}" || true)"
+            if [ -n "$AUTH_HITS" ]; then
+              echo "::error::Prohibited authentication pattern detected:"
+              echo "$AUTH_HITS"
+              exit 1
+            fi
           fi
-          if grep -rnIE 'signInAnonymously|GoogleSignInClient' app/src/main/ ios/SafeHer/; then
-            echo "::error::Prohibited authentication pattern detected."
-            exit 1
-          fi
+          echo "No leaked secret patterns or prohibited authentication calls detected."
 
-      - name: Verify Firebase Storage rules forbid wildcard SVG image uploads
+      - name: Verify Firebase Storage & Firestore security rules hygiene
         run: |
+          set -euo pipefail
+          test -s firestore.rules || { echo "::error::Missing firestore.rules"; exit 1; }
+          test -s firebase/storage/storage.rules || { echo "::error::Missing firebase/storage/storage.rules"; exit 1; }
           if grep -nE "contentType\.matches\('image/\.\*'\)" firebase/storage/storage.rules; then
             echo "::error::Storage rules must use explicit raster MIME allowlist instead of wildcard image/.*"
             exit 1
           fi
+          echo "Verified Firestore and Storage security rules hygiene."
 
-      - name: Verify no raw secrets in public documentation
+      - name: Verify no raw internal identifiers in public documentation
         run: |
-          if grep -rnIE 'gen-lang-client|ai-studio-android-safeher-' README.md .github/SECURITY.md docs/public/; then
-            echo "::error::Internal project or database identifier leaked into public documentation."
+          set -euo pipefail
+          PUBLIC_DOCS=()
+          for path in README.md .github/SECURITY.md docs/public; do
+            [ -e "$path" ] && PUBLIC_DOCS+=("$path")
+          done
+          if [ "${#PUBLIC_DOCS[@]}" -gt 0 ]; then
+            LEAK_HITS="$(grep -rnIE 'gen-lang-client|ai-studio-android-safeher-' "${PUBLIC_DOCS[@]}" || true)"
+            if [ -n "$LEAK_HITS" ]; then
+              echo "::error::Internal project or database identifier leaked into public documentation:"
+              echo "$LEAK_HITS"
+              exit 1
+            fi
+          fi
+          echo "Public documentation hygiene verified."
+
+      - name: Lint GitHub Actions workflows for secret/expression & permission hygiene
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import glob
+          import re
+          import sys
+
+          errors = []
+          workflows = sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml"))
+          if not workflows:
+              errors.append("No GitHub Actions workflow files found.")
+
+          unsafe_run_expr = re.compile(
+              r"\$\{\{[^}]*\b(inputs\.[A-Za-z0-9_]+|github\.event\.[A-Za-z0-9_.]+|secrets\.[A-Za-z0-9_]+)"
+          )
+
+          for wf in workflows:
+              with open(wf, "r", encoding="utf-8") as f:
+                  content = f.read()
+              if not re.search(r"^permissions:\s*$", content, re.M):
+                  errors.append(f"{wf}: missing top-level 'permissions:' least-privilege block.")
+              if re.search(r"^permissions:\s*write-all\b", content, re.M):
+                  errors.append(f"{wf}: overly permissive 'permissions: write-all' is prohibited.")
+
+              lines = content.splitlines()
+              in_run_block = False
+              run_indent = 0
+              for lineno, line in enumerate(lines, 1):
+                  stripped = line.strip()
+                  if stripped.startswith("#"):
+                      continue
+                  indent = len(line) - len(line.lstrip(" "))
+                  if in_run_block and stripped and indent <= run_indent:
+                      in_run_block = False
+
+                  if re.match(r"^\s*run:\s*[|>][-+]?\s*$", line):
+                      in_run_block = True
+                      run_indent = indent
+                      continue
+
+                  if re.match(r"^\s*run:\s+\S", line):
+                      if unsafe_run_expr.search(line):
+                          errors.append(f"{wf}:{lineno}: pass secrets/inputs/github.event via env: instead of inline shell interpolation.")
+                      continue
+
+                  if in_run_block and unsafe_run_expr.search(line):
+                      errors.append(f"{wf}:{lineno}: pass secrets/inputs/github.event via env: instead of inline shell interpolation in run: block.")
+
+                  if re.search(r"^\s*if:\s*.*secrets\.[A-Za-z0-9_]+", line):
+                      errors.append(f"{wf}:{lineno}: illegal 'secrets.*' reference inside 'if:' expression.")
+                  if re.search(r"\$\{\{[^}]*\bsecrets\.[A-Za-z0-9_]+", line):
+                      if not re.match(r"^\s*[A-Z0-9_]+:\s*\$\{\{\s*secrets\.[A-Z0-9_]+\s*\}\}\s*$", line):
+                          errors.append(f"{wf}:{lineno}: secret must be passed via an env: mapping, not interpolated inline.")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Validated {len(workflows)} GitHub Actions workflow files.")
+          PYEOF
+
+      - name: Check Gradle & Node dependency security hygiene
+        run: |
+          set -euo pipefail
+          # 1. Ensure Gradle repositories only use HTTPS and never allow insecure protocols or dynamic '+' versions
+          if grep -rnIE 'http://|allowInsecureProtocol\s*=\s*true' settings.gradle.kts build.gradle.kts app/build.gradle.kts shared/build.gradle.kts gradle/libs.versions.toml 2>/dev/null; then
+            echo "::error::Insecure HTTP repository or allowInsecureProtocol detected in Gradle config."
             exit 1
+          fi
+          if grep -rnIE '=\s*"[0-9]+\.\+"' gradle/libs.versions.toml 2>/dev/null; then
+            echo "::error::Unpinned dynamic '+' dependency version detected in gradle/libs.versions.toml."
+            exit 1
+          fi
+
+          # 2. Validate Cloud Functions package.json and run npm audit when lockfile exists
+          if [ -f "firebase/functions/package.json" ]; then
+            node -e 'JSON.parse(require("fs").readFileSync("firebase/functions/package.json", "utf8"))'
+            if [ -f "firebase/functions/package-lock.json" ]; then
+              (cd firebase/functions && npm audit --omit=dev --audit-level=high)
+            else
+              echo "firebase/functions/package.json validated (no package-lock.json committed for offline npm audit)."
+            fi
+          fi
+          echo "Dependency security hygiene checks passed."
+
+      - name: Verify release portal manifests and checksum security rules
+        run: |
+          set -euo pipefail
+          if [ -f "scripts/testing/download-portal.test.js" ]; then
+            node --test scripts/testing/download-portal.test.js
           fi

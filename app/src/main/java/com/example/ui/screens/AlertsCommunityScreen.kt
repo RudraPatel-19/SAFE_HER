@@ -1344,7 +1344,7 @@ fun AlertsCommunityScreen(
                                 }
 
                                 val phases = listOf(
-                                    Triple("Submitted", "Saved to Firestore and visible as unverified on the safety map.", isSubmitted),
+                                    Triple("Submitted", "Saved to Supabase and visible as unverified on the safety map.", isSubmitted),
                                     Triple("Reviewed", "Marked reviewed after community or moderator validation.", isReviewed),
                                     Triple("Resolved", "Marked resolved when the reported condition is cleared.", isResolved)
                                 )
@@ -1399,7 +1399,7 @@ fun AlertsCommunityScreen(
                                 Spacer(Modifier.height(6.dp))
                                 SafeHerCalloutBanner(
                                     icon = Icons.Filled.VerifiedUser,
-                                    text = "Statuses reflect live Firestore document state (OPEN, REVIEWED, or RESOLVED)."
+                                    text = "Statuses reflect live Supabase report state (OPEN, REVIEWED, or RESOLVED)."
                                 )
                             }
                         }

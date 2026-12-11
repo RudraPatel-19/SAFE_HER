@@ -3,6 +3,7 @@ package com.example.auth
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -11,6 +12,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.core.FirebaseErrorMapper
 import com.example.core.SafeHerSecurityLogger
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -112,7 +114,7 @@ internal fun classifyGoogleAuthError(
     ) {
         return ClassifiedGoogleError(
             kind = GoogleAuthErrorKind.NETWORK_UNAVAILABLE,
-            userMessage = "No internet connection detected. Check your network or continue in Local Offline Safety Mode."
+            userMessage = FirebaseErrorMapper.MSG_NETWORK_OFFLINE
         )
     }
     val code = errorCode.trim().uppercase()
@@ -205,6 +207,12 @@ private fun logGoogleWarning(message: String, err: Throwable? = null) {
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 /**
  * Interactive "Continue with Google" flow using Jetpack Credential Manager's
  * [GetSignInWithGoogleOption] (exactly one option per [GetCredentialRequest] for API 36 safety).
@@ -217,7 +225,7 @@ suspend fun performInteractiveGoogleSignIn(
         ?: return GoogleAuthResult.Misconfigured(
             "Google Sign-In configuration missing: default_web_client_id not found."
         )
-    val activityContext = context as? Activity ?: context
+    val activityContext = context.findActivity() ?: context
 
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
     val request = GetCredentialRequest.Builder()
@@ -335,7 +343,7 @@ suspend fun linkGoogleAccountToCurrentUser(
     val webClientId = resolveDefaultWebClientId(context)
         ?: return AccountLinkResult.Failed("Google Sign-In configuration missing.")
 
-    val activityContext = context as? Activity ?: context
+    val activityContext = context.findActivity() ?: context
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)

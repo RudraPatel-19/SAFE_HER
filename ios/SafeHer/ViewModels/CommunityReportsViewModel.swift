@@ -1,4 +1,4 @@
-import FirebaseFirestore
+import Combine
 import Foundation
 
 @MainActor
@@ -12,7 +12,7 @@ final class CommunityReportsViewModel: ObservableObject {
     private let authRepository: AuthRepository
     private let firestoreRepository: FirestoreRepository
     private let locationService: LocationService?
-    private var reportsListener: ListenerRegistration?
+    nonisolated(unsafe) private var reportsListener: ListenerRegistration?
 
     init(
         authRepository: AuthRepository,

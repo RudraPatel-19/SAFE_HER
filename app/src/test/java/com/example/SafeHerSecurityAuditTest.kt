@@ -10,7 +10,6 @@ import com.example.features.sos.duress.PersistedEmergencySession
 import com.example.features.sos.pin.DualPinManager
 import com.example.features.sos.pin.DualPinVerifyResult
 import com.example.workers.OfflineSyncCoordinator
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.safeher.shared.emergency.EmergencyWorkflowRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

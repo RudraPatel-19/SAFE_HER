@@ -343,6 +343,9 @@ private fun SafeHerRootApp(
                         currentUser = activeUser
                         isEmailVerified = activeUser?.isEmailVerified == true
                         authInFlight = false
+                        scope.launch {
+                            rootPrefsStore.setLocalSessionPhone("")
+                        }
                     },
                     onAuthInFlightChange = { inFlight ->
                         authInFlight = inFlight
@@ -513,9 +516,13 @@ private fun AuthenticatedSafeHerShell(
     val simulatedOffline by viewModel.simulatedOffline.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val cloudError by viewModel.cloudError.collectAsStateWithLifecycle()
+    val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
 
-    // Real GIS, Crime Heatmap, Live Sharing, and Community Assistance flows
-    val nearbyPlaces by viewModel.nearbyPlaces.collectAsStateWithLifecycle()
+    // Real GIS, Crime Heatmap, Safety Zones, Live Sharing, and Community Assistance flows
+    val nearbyPlaces by viewModel.mergedNearbySafePlaces.collectAsStateWithLifecycle()
+    val defaultSafetyZones by viewModel.defaultSafetyZones.collectAsStateWithLifecycle()
+    val placesLastUpdatedMs by viewModel.placesLastUpdatedMs.collectAsStateWithLifecycle()
+    val routeComparison by viewModel.routeComparison.collectAsStateWithLifecycle()
     val placesLoading by viewModel.placesLoading.collectAsStateWithLifecycle()
     val placesError by viewModel.placesError.collectAsStateWithLifecycle()
     val mapSearchResults by viewModel.mapSearchResults.collectAsStateWithLifecycle()
@@ -537,6 +544,10 @@ private fun AuthenticatedSafeHerShell(
     val pendingOfflineSosCount by viewModel.pendingOfflineSosCount.collectAsStateWithLifecycle()
     val pendingOfflineSyncCount by viewModel.pendingOfflineSyncCount.collectAsStateWithLifecycle()
     val offlineSyncDiagnosticState by viewModel.offlineSyncDiagnosticState.collectAsStateWithLifecycle()
+    val unifiedEvidenceItems by viewModel.unifiedEvidenceItems.collectAsStateWithLifecycle()
+    val evidenceVaultUiState by viewModel.evidenceVaultUiState.collectAsStateWithLifecycle()
+    val decryptedEvidencePreview by viewModel.decryptedEvidencePreview.collectAsStateWithLifecycle()
+    val locationBreadcrumbs by viewModel.breadcrumbs.collectAsStateWithLifecycle()
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -635,8 +646,7 @@ private fun AuthenticatedSafeHerShell(
     }
 
     LaunchedEffect(cloudError) {
-        cloudError?.let {
-            snackbarHostState.showSnackbar("Cloud sync notice: $it")
+        if (cloudError != null) {
             viewModel.clearCloudError()
         }
     }
@@ -802,21 +812,34 @@ private fun AuthenticatedSafeHerShell(
                 Box(Modifier.padding(inner)) {
                     EvidenceVaultScreen(
                         hardware = hardware,
-                        localEvidence = localEvidence,
+                        evidenceItems = unifiedEvidenceItems,
+                        vaultState = evidenceVaultUiState,
+                        decryptedPreview = decryptedEvidencePreview,
+                        activeEmergency = activeSos.active,
+                        recordedBreadcrumbCount = locationBreadcrumbs.size,
                         onBack = popOverlayOrBack,
                         onToggleAudioRecord = viewModel::toggleManualAudioCapture,
+                        onCaptureCameraPhoto = viewModel::captureEncryptedCameraPhoto,
                         onCaptureEncryptedMedia = { type, title, bytes ->
                             viewModel.saveEncryptedMediaEvidence(type, title, bytes)
                         },
+                        onSealLocationHistory = { viewModel.sealLocationHistorySnapshot() },
+                        onSyncCloudNow = viewModel::syncVaultToCloudNow,
+                        onRestoreCloudItem = viewModel::restoreCloudEvidenceItem,
+                        onVerifyIntegrity = viewModel::verifyEvidenceIntegrity,
+                        onOpenDecryptedPreview = viewModel::openDecryptedEvidencePreview,
+                        onCloseDecryptedPreview = viewModel::closeDecryptedEvidencePreview,
+                        onSetRecoveryPassphrase = viewModel::setVaultRecoveryPassphrase,
+                        onClearRecoveryPassphrase = viewModel::clearVaultRecoveryPassphrase,
                         onExportShare = { item ->
                             val shareIntent = viewModel.buildEvidenceShareIntent(item)
                             if (shareIntent != null) {
                                 context.startActivity(Intent.createChooser(shareIntent, "Authorized Evidence Export"))
                             } else {
-                                viewModel.showMessage("Encrypted file not found on device.")
+                                viewModel.showMessage("Encrypted file not found on device. Restore from cloud first.")
                             }
                         },
-                        onDeleteItem = viewModel::deleteLocalEvidence,
+                        onDeleteItem = viewModel::deleteEvidenceItem,
                         onUploadRejected = viewModel::showMessage
                     )
                 }
@@ -1514,7 +1537,11 @@ private fun AuthenticatedSafeHerShell(
                                 onOpenNotifications = { pushAlertsOverlay(0) },
                                 downloadedMapsCount = offlineMapRegions.size,
                                 onOpenOfflineMaps = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) },
-                                languageCode = prefs.language
+                                languageCode = prefs.language,
+                                cloudSyncStatus = cloudSyncStatus,
+                                pendingOfflineSyncCount = pendingOfflineSyncCount,
+                                isLocalOfflineMode = isLocalOfflineMode,
+                                onRetryCloudSync = { viewModel.retryCloudSync(userInitiated = true) }
                             )
 
                             SafeHerTab.SAFE_ROUTES -> SafeMapNavigatorScreen(
@@ -1563,7 +1590,18 @@ private fun AuthenticatedSafeHerShell(
                                 onOpenLocationSettings = openLocationSettings,
                                 onRefreshGps = viewModel::refreshLiveLocation,
                                 onDialPlace = viewModel::dialEmergency,
-                                onDownloadOfflineMap = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) }
+                                onDownloadOfflineMap = { pushOverlay(SubOverlayScreen.OFFLINE_MAPS) },
+                                safetyZones = defaultSafetyZones,
+                                placesLastUpdatedMs = placesLastUpdatedMs,
+                                routeComparison = routeComparison,
+                                lastKnownGeo = breadcrumbs.firstOrNull {
+                                    com.example.features.maps.RealMapEngine.isUsableRealCoordinate(it.latitude, it.longitude)
+                                }?.let { com.example.features.maps.RealGeoPoint(it.latitude, it.longitude) },
+                                onInspectArea = viewModel::inspectSafetyAreaAt,
+                                onTriggerEmergencySos = {
+                                    viewModel.triggerSos(triggerType = "MAP_SOS_FAB", silentMode = prefs.silentSosDefault)
+                                    switchTab(SafeHerTab.SOS)
+                                }
                             )
 
                             SafeHerTab.SOS -> SosCommandScreen(
@@ -1665,6 +1703,7 @@ private fun AuthenticatedSafeHerShell(
                                         scope = scope,
                                         context = context,
                                         beforeSignOut = {
+                                            com.example.workers.OfflineSyncScheduler.cancelAll(context)
                                             viewModel.clearFcmTokenBeforeSignOut()
                                             localPrefsStore.setLocalSessionPhone("")
                                         }

@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.example.core.AuthBruteForceProtector
 import com.example.core.EncryptedFileThrottleStore
+import com.example.core.FirebaseErrorCategory
+import com.example.core.FirebaseErrorMapper
 import com.example.core.SafeHerNotificationHelper
 import com.example.core.SafeHerSecurityLogger
 import com.example.core.SecurityInputValidator
@@ -82,7 +84,7 @@ fun ensureEmailAuthThrottlePersistence(context: Context) {
  * accounts, wrong passwords, rate limits, or temporary lockouts.
  */
 internal val emailAuthBruteForceProtector = AuthBruteForceProtector(
-    publicFailureMessage = ValidationResult.GENERIC_AUTH_ERROR,
+    publicFailureMessage = FirebaseErrorMapper.MSG_WRONG_PASSWORD,
     onAccountLocked = { normalizedAccount, lockedUntilMs ->
         val masked = SafeHerSecurityLogger.maskEmail(normalizedAccount).ifBlank { "account" }
         SafeHerSecurityLogger.logEvent(
@@ -124,7 +126,10 @@ sealed interface EmailAuthResult {
         val userId: String = ""
     ) : EmailAuthResult
 
-    data class ProviderUnavailable(val userMessage: String) : EmailAuthResult
+    data class ProviderUnavailable(
+        val userMessage: String,
+        val isProviderDisabled: Boolean = false
+    ) : EmailAuthResult
     data class Failed(val userMessage: String) : EmailAuthResult
 }
 
@@ -148,10 +153,14 @@ internal enum class ClassifiedAuthErrorKind {
     NETWORK,
     PROVIDER_DISABLED,
     RECAPTCHA_OR_APP_CHECK,
+    PLAY_SERVICES_UNAVAILABLE,
     TOO_MANY_REQUESTS,
     WEAK_PASSWORD,
     INVALID_EMAIL,
     EMAIL_ALREADY_IN_USE,
+    ACCOUNT_DISABLED,
+    DIFFERENT_CREDENTIAL,
+    REQUIRES_RECENT_LOGIN,
     CREDENTIALS_OR_ACCOUNT
 }
 
@@ -159,21 +168,22 @@ internal data class ClassifiedAuthError(
     val kind: ClassifiedAuthErrorKind,
     val userMessage: String,
     val isProviderUnavailable: Boolean,
-    val shouldCountBruteForceFailure: Boolean
+    val shouldCountBruteForceFailure: Boolean,
+    val isProviderDisabled: Boolean = false
 )
 
 /**
  * Pure field-by-field validation for Email/Password login.
- * Keeps failure messages generic to avoid leaking which field failed or whether an email exists.
+ * Provides clear client-side feedback for malformed email or empty password without leaking backend account state.
  */
 fun validateEmailLoginInput(rawEmail: String, rawPassword: String): EmailLoginValidation {
     val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "email_login")
     if (emailCheck is ValidationResult.Invalid) {
-        return EmailLoginValidation.Invalid(ValidationResult.GENERIC_AUTH_ERROR)
+        return EmailLoginValidation.Invalid(FirebaseErrorMapper.MSG_INVALID_EMAIL)
     }
     if (rawPassword.isEmpty() || rawPassword.length > 128) {
         SecurityInputValidator.recordRejectedSubmission("email_login", "password", "empty_or_oversized")
-        return EmailLoginValidation.Invalid(ValidationResult.GENERIC_AUTH_ERROR)
+        return EmailLoginValidation.Invalid(FirebaseErrorMapper.MSG_EMPTY_PASSWORD)
     }
     return EmailLoginValidation.Valid(
         normalizedEmail = (emailCheck as ValidationResult.Valid).sanitizedValue,
@@ -183,7 +193,8 @@ fun validateEmailLoginInput(rawEmail: String, rawPassword: String): EmailLoginVa
 
 /**
  * Pure field-by-field validation for Email/Password registration.
- * Rejects HTML/script payloads, weak/breached passwords, and mismatched confirmation.
+ * Rejects HTML/script payloads, malformed emails, weak/breached passwords, and mismatched confirmation
+ * with clear actionable messages.
  */
 fun validateEmailRegistrationInput(
     rawFullName: String,
@@ -195,12 +206,12 @@ fun validateEmailRegistrationInput(
 ): EmailRegistrationValidation {
     val nameCheck = SecurityInputValidator.validateName(rawFullName, fieldName = "fullName", context = "email_register")
     if (nameCheck is ValidationResult.Invalid) {
-        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
+        return EmailRegistrationValidation.Invalid(FirebaseErrorMapper.MSG_INVALID_NAME)
     }
 
     val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "email_register")
     if (emailCheck is ValidationResult.Invalid) {
-        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
+        return EmailRegistrationValidation.Invalid(FirebaseErrorMapper.MSG_INVALID_EMAIL)
     }
 
     var sanitizedPhone = ""
@@ -211,19 +222,19 @@ fun validateEmailRegistrationInput(
             context = "email_register"
         )
         if (phoneCheck is ValidationResult.Invalid) {
-            return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
+            return EmailRegistrationValidation.Invalid(FirebaseErrorMapper.MSG_INVALID_PHONE)
         }
         sanitizedPhone = (phoneCheck as ValidationResult.Valid).sanitizedValue
     }
 
     val passwordCheck = SecurityInputValidator.validateStrongPassword(rawPassword, context = "email_register")
     if (passwordCheck is ValidationResult.Invalid) {
-        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
+        return EmailRegistrationValidation.Invalid(FirebaseErrorMapper.MSG_WEAK_PASSWORD)
     }
 
     if (rawPassword != rawConfirmPassword) {
         SecurityInputValidator.recordRejectedSubmission("email_register", "confirmPassword", "password_mismatch")
-        return EmailRegistrationValidation.Invalid(ValidationResult.GENERIC_SIGNUP_ERROR)
+        return EmailRegistrationValidation.Invalid(FirebaseErrorMapper.MSG_PASSWORD_MISMATCH)
     }
 
     return EmailRegistrationValidation.Valid(
@@ -234,24 +245,32 @@ fun validateEmailRegistrationInput(
     )
 }
 
-private fun isNetworkAuthError(e: Throwable): Boolean {
-    val causes = generateSequence(e) { it.cause }
-    return causes.any { cause ->
-        cause is FirebaseNetworkException ||
-            cause is IOException ||
-            cause.message.orEmpty().let { msg ->
-                msg.contains("network", ignoreCase = true) ||
-                    msg.contains("Unable to resolve host", ignoreCase = true) ||
-                    msg.contains("timeout", ignoreCase = true) ||
-                    msg.contains("interrupted connection", ignoreCase = true) ||
-                    msg.contains("unreachable", ignoreCase = true)
-            }
+private fun toClassifiedAuthError(mapped: com.example.core.MappedFirebaseError): ClassifiedAuthError {
+    val kind = when (mapped.category) {
+        FirebaseErrorCategory.NETWORK_OFFLINE -> ClassifiedAuthErrorKind.NETWORK
+        FirebaseErrorCategory.PROVIDER_DISABLED -> ClassifiedAuthErrorKind.PROVIDER_DISABLED
+        FirebaseErrorCategory.RECAPTCHA_OR_APP_CHECK -> ClassifiedAuthErrorKind.RECAPTCHA_OR_APP_CHECK
+        FirebaseErrorCategory.PLAY_SERVICES_UNAVAILABLE -> ClassifiedAuthErrorKind.PLAY_SERVICES_UNAVAILABLE
+        FirebaseErrorCategory.TOO_MANY_REQUESTS -> ClassifiedAuthErrorKind.TOO_MANY_REQUESTS
+        FirebaseErrorCategory.WEAK_PASSWORD -> ClassifiedAuthErrorKind.WEAK_PASSWORD
+        FirebaseErrorCategory.INVALID_EMAIL -> ClassifiedAuthErrorKind.INVALID_EMAIL
+        FirebaseErrorCategory.ACCOUNT_EXISTS -> ClassifiedAuthErrorKind.EMAIL_ALREADY_IN_USE
+        FirebaseErrorCategory.ACCOUNT_DISABLED -> ClassifiedAuthErrorKind.ACCOUNT_DISABLED
+        FirebaseErrorCategory.DIFFERENT_CREDENTIAL -> ClassifiedAuthErrorKind.DIFFERENT_CREDENTIAL
+        FirebaseErrorCategory.REQUIRES_RECENT_LOGIN -> ClassifiedAuthErrorKind.REQUIRES_RECENT_LOGIN
+        else -> ClassifiedAuthErrorKind.CREDENTIALS_OR_ACCOUNT
     }
+    return ClassifiedAuthError(
+        kind = kind,
+        userMessage = mapped.userMessage,
+        isProviderUnavailable = mapped.isProviderUnavailable,
+        shouldCountBruteForceFailure = mapped.shouldCountBruteForceFailure,
+        isProviderDisabled = mapped.isProviderDisabled
+    )
 }
 
 /**
- * Pure classifier for Firebase Email/Password authentication errors so every failure mode
- * maps deterministically without leaking sensitive credentials or enumerating accounts.
+ * Pure classifier for Firebase Email/Password authentication errors backed by [FirebaseErrorMapper].
  */
 internal fun classifyFirebaseAuthError(
     errorCode: String,
@@ -261,116 +280,20 @@ internal fun classifyFirebaseAuthError(
     isWeakPasswordException: Boolean,
     isRegistration: Boolean
 ): ClassifiedAuthError {
-    if (isNetwork) {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.NETWORK,
-            userMessage = "No internet connection detected. Check your network or continue in Local Offline Safety Mode.",
-            isProviderUnavailable = true,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    val normalizedCode = errorCode.trim().uppercase()
-    val providerDisabled = normalizedCode == "ERROR_OPERATION_NOT_ALLOWED" ||
-        normalizedCode == "OPERATION_NOT_ALLOWED" ||
-        normalizedCode == "ERROR_ADMIN_RESTRICTED_OPERATION" ||
-        rawMessage.contains("17006") ||
-        rawMessage.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
-        rawMessage.contains("CONFIGURATION_NOT_FOUND", ignoreCase = true) ||
-        rawMessage.contains("PASSWORD_LOGIN_DISABLED", ignoreCase = true) ||
-        rawMessage.contains("ADMIN_RESTRICTED_OPERATION", ignoreCase = true)
-
-    if (providerDisabled) {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.PROVIDER_DISABLED,
-            userMessage = "Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method). Enable it there or continue in Local Offline Safety Mode.",
-            isProviderUnavailable = true,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    val recaptchaOrAppCheckFailure = rawMessage.contains("recaptcha", ignoreCase = true) ||
-        rawMessage.contains("app-check", ignoreCase = true) ||
-        rawMessage.contains("app_check", ignoreCase = true) ||
-        normalizedCode == "ERROR_APP_NOT_AUTHORIZED" ||
-        normalizedCode == "ERROR_MISSING_APP_CREDENTIAL"
-
-    if (recaptchaOrAppCheckFailure) {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.RECAPTCHA_OR_APP_CHECK,
-            userMessage = "Security verification with Firebase failed. Check internet/Google Play services and Firebase Authentication settings, or continue in Local Offline Safety Mode.",
-            isProviderUnavailable = true,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    if (isTooManyRequests ||
-        normalizedCode == "ERROR_TOO_MANY_REQUESTS" ||
-        rawMessage.contains("TOO_MANY_ATTEMPTS_TRY_LATER", ignoreCase = true)
-    ) {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.TOO_MANY_REQUESTS,
-            userMessage = "Too many authentication attempts. Please wait a few minutes and try again.",
-            isProviderUnavailable = false,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    if (isRegistration && (isWeakPasswordException || normalizedCode == "ERROR_WEAK_PASSWORD")) {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.WEAK_PASSWORD,
-            userMessage = ValidationResult.GENERIC_SIGNUP_ERROR,
-            isProviderUnavailable = false,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    if (isRegistration && (
-            normalizedCode == "ERROR_EMAIL_ALREADY_IN_USE" ||
-                normalizedCode == "EMAIL_EXISTS" ||
-                rawMessage.contains("already in use", ignoreCase = true) ||
-                rawMessage.contains("EMAIL_EXISTS", ignoreCase = true)
-            )
-    ) {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.EMAIL_ALREADY_IN_USE,
-            // Anti-enumeration: never confirm whether an email address is already registered.
-            userMessage = ValidationResult.GENERIC_SIGNUP_ERROR,
-            isProviderUnavailable = false,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    if (isRegistration && normalizedCode == "ERROR_INVALID_EMAIL") {
-        return ClassifiedAuthError(
-            kind = ClassifiedAuthErrorKind.INVALID_EMAIL,
-            userMessage = ValidationResult.GENERIC_SIGNUP_ERROR,
-            isProviderUnavailable = false,
-            shouldCountBruteForceFailure = false
-        )
-    }
-
-    return ClassifiedAuthError(
-        kind = ClassifiedAuthErrorKind.CREDENTIALS_OR_ACCOUNT,
-        userMessage = if (isRegistration) {
-            ValidationResult.GENERIC_SIGNUP_ERROR
-        } else {
-            ValidationResult.GENERIC_AUTH_ERROR
-        },
-        isProviderUnavailable = false,
-        shouldCountBruteForceFailure = true
+    val mapped = FirebaseErrorMapper.mapAuthError(
+        errorCode = errorCode,
+        rawMessage = rawMessage,
+        isNetwork = isNetwork,
+        isTooManyRequests = isTooManyRequests,
+        isWeakPasswordException = isWeakPasswordException,
+        isRegistration = isRegistration
     )
+    return toClassifiedAuthError(mapped)
 }
 
 internal fun classifyAuthException(e: Exception, isRegistration: Boolean): ClassifiedAuthError {
-    val authCode = (e as? FirebaseAuthException)?.errorCode.orEmpty()
-    return classifyFirebaseAuthError(
-        errorCode = authCode,
-        rawMessage = e.message.orEmpty(),
-        isNetwork = isNetworkAuthError(e),
-        isTooManyRequests = e is FirebaseTooManyRequestsException,
-        isWeakPasswordException = e is FirebaseAuthWeakPasswordException,
-        isRegistration = isRegistration
+    return toClassifiedAuthError(
+        FirebaseErrorMapper.mapAuthException(e, isRegistration = isRegistration)
     )
 }
 
@@ -422,7 +345,12 @@ fun signInWithEmailPassword(
             Log.w(EMAIL_AUTH_TAG, "Email sign-in failed [${e::class.java.simpleName}, code=$errorCode]")
             val classified = classifyAuthException(e, isRegistration = false)
             if (classified.isProviderUnavailable) {
-                onResult(EmailAuthResult.ProviderUnavailable(classified.userMessage))
+                onResult(
+                    EmailAuthResult.ProviderUnavailable(
+                        userMessage = classified.userMessage,
+                        isProviderDisabled = classified.isProviderDisabled
+                    )
+                )
             } else if (classified.shouldCountBruteForceFailure) {
                 val blocked = emailAuthBruteForceProtector.recordFailure(input.normalizedEmail)
                 onResult(EmailAuthResult.Failed(blocked.publicMessage))
@@ -514,7 +442,12 @@ fun registerWithEmailPassword(
             Log.w(EMAIL_AUTH_TAG, "Email registration failed [${e::class.java.simpleName}, code=$errorCode]")
             val classified = classifyAuthException(e, isRegistration = true)
             if (classified.isProviderUnavailable) {
-                onResult(EmailAuthResult.ProviderUnavailable(classified.userMessage))
+                onResult(
+                    EmailAuthResult.ProviderUnavailable(
+                        userMessage = classified.userMessage,
+                        isProviderDisabled = classified.isProviderDisabled
+                    )
+                )
             } else {
                 if (classified.shouldCountBruteForceFailure) {
                     emailAuthBruteForceProtector.recordFailure(input.normalizedEmail)
@@ -536,7 +469,7 @@ fun sendPasswordResetEmailSafe(
 ) {
     val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "password_reset")
     if (emailCheck is ValidationResult.Invalid) {
-        onComplete(PasswordResetResult.Failed(ValidationResult.GENERIC_RESET_INPUT_ERROR))
+        onComplete(PasswordResetResult.Failed(FirebaseErrorMapper.MSG_INVALID_EMAIL))
         return
     }
     val cleanEmail = (emailCheck as ValidationResult.Valid).sanitizedValue

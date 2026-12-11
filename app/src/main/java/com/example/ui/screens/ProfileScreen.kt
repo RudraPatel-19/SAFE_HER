@@ -1354,7 +1354,7 @@ fun ProfileScreen(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Text(
-                        text = "• Security: PBKDF2-HMAC-SHA256 PIN hashing, AES-256-GCM local vault, Firebase App Check & zero-trust Firestore rules.\n• Helplines: 112 (Emergency), 181 (Women), 1091 (Police Women Desk).",
+                        text = "• Security: PBKDF2-HMAC-SHA256 PIN hashing, AES-256-GCM local vault, Firebase Auth & Supabase Row Level Security.\n• Helplines: 112 (Emergency), 181 (Women), 1091 (Police Women Desk).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )

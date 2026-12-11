@@ -3,8 +3,9 @@ package com.example.data.cloud
 import android.util.Log
 import com.example.BuildConfig
 import com.example.core.SafeHerSecurityLogger
+import com.example.data.supabase.SupabasePermissionException
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestoreException
+import io.github.jan.supabase.exceptions.RestException
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,7 +25,7 @@ fun handleFirestoreError(
     path: String?
 ): String {
     val causes = generateSequence(exception) { it.cause }
-    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+    val rootError = causes.firstOrNull { it is RestException || it is SupabasePermissionException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
@@ -59,12 +60,12 @@ fun handleFirestoreError(
 
     val jsonString = errorInfoJson.toString()
     SafeHerSecurityLogger.logEvent(
-        category = "FIRESTORE_ERROR",
+        category = "SUPABASE_ERROR",
         message = "Cloud operation ${operationType.value} failed: $safeErrorMsg",
         severity = "ERROR"
     )
     if (BuildConfig.DEBUG) {
-        Log.e("FirestoreError", "Firestore Error: $jsonString")
+        Log.e("SupabaseError", "Supabase Error: $jsonString")
     }
     return jsonString
 }

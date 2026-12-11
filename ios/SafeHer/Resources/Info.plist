@@ -54,7 +54,9 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>SafeHerFirestoreDatabaseID</key>
-	<string>ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c</string>
+	<key>SafeHerSupabaseURL</key>
+	<string></string>
+	<key>SafeHerSupabasePublishableKey</key>
+	<string></string>
 </dict>
 </plist>

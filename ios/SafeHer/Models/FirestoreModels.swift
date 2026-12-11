@@ -1,29 +1,120 @@
-import FirebaseFirestore
 import Foundation
 
-/// Exact Firestore collection paths matching `firestore.rules` and Android `FirestoreModels.kt`.
-enum SafeHerCollection {
-    static let users = "users"
-    static let guardians = "guardians"
-    static let incidents = "incidents"
-    static let journeys = "journeys"
-    static let evidence = "evidence"
-    static let usage = "usage"
-    static let communityReports = "community_reports"
-    static let volunteers = "volunteers"
-    static let emergencyEvents = "emergency_events"
-    static let emergencyRelayLogs = "emergency_relay_logs"
-    static let locationShares = "location_shares"
-    static let assistanceRequests = "assistance_requests"
-    static let notifications = "notifications"
-    static let fcmTokens = "fcm_tokens"
-    static let confirmations = "confirmations"
-    static let flags = "flags"
-    static let acknowledgments = "acknowledgments"
-    static let feedback = "feedback"
+/// Cancellation token returned by polling / live observation helpers (replaces Firestore ListenerRegistration).
+final class SafeHerObservationToken {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    init(task: Task<Void, Never>) {
+        self.task = task
+    }
+
+    func remove() {
+        lock.lock()
+        let active = task
+        task = nil
+        lock.unlock()
+        active?.cancel()
+    }
+
+    deinit {
+        remove()
+    }
 }
 
-// MARK: - Enums (Exact wire strings validated by firestore.rules)
+typealias ListenerRegistration = SafeHerObservationToken
+
+/// Exact Supabase PostgreSQL table names matching `supabase/migrations/20261211000001_safeher_firebase_auth_schema_and_rls.sql`
+/// and Android `SafeHerCloudRepository.kt`.
+enum SafeHerTable {
+    static let userProfiles = "user_profiles"
+    static let userAiUsage = "user_ai_usage"
+    static let guardians = "guardians"
+    static let sosIncidents = "sos_incidents"
+    static let safeJourneys = "safe_journeys"
+    static let evidenceMetadata = "evidence_metadata"
+    static let communityReports = "community_reports"
+    static let communityReportConfirmations = "community_report_confirmations"
+    static let communityReportFlags = "community_report_flags"
+    static let safetyAreas = "safety_areas"
+    static let verifiedSafePlaces = "verified_safe_places"
+    static let volunteerProfiles = "volunteer_profiles"
+    static let emergencyEvents = "emergency_events"
+    static let emergencyAcknowledgments = "emergency_acknowledgments"
+    static let emergencyRelayLogs = "emergency_relay_logs"
+    static let liveLocationShares = "live_location_shares"
+    static let communityAssistanceRequests = "community_assistance_requests"
+    static let userNotifications = "user_notifications"
+    static let fcmTokens = "fcm_tokens"
+    static let userFeedback = "user_feedback"
+}
+
+enum SafeHerSupabaseCodec {
+    private static let isoWithFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func nowISOString() -> String {
+        isoWithFraction.string(from: Date())
+    }
+
+    static func parseDate(_ value: Any?) -> Date? {
+        guard let str = value as? String, !str.isEmpty else { return nil }
+        return isoWithFraction.date(from: str) ?? isoBasic.date(from: str)
+    }
+
+    static func doubleValue(_ value: Any?, default fallback: Double = 0.0) -> Double {
+        if let d = value as? Double { return d }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String, let d = Double(s) { return d }
+        return fallback
+    }
+
+    static func intValue(_ value: Any?, default fallback: Int = 0) -> Int {
+        if let i = value as? Int { return i }
+        if let n = value as? NSNumber { return n.intValue }
+        if let s = value as? String, let i = Int(s) { return i }
+        return fallback
+    }
+
+    static func int64Value(_ value: Any?, default fallback: Int64 = 0) -> Int64 {
+        if let i = value as? Int64 { return i }
+        if let n = value as? NSNumber { return n.int64Value }
+        if let s = value as? String, let i = Int64(s) { return i }
+        return fallback
+    }
+
+    static func boolValue(_ value: Any?, default fallback: Bool = false) -> Bool {
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber { return n.boolValue }
+        return fallback
+    }
+
+    static func stringArray(_ value: Any?) -> [String] {
+        if let arr = value as? [String] { return arr }
+        if let arr = value as? [Any] { return arr.compactMap { $0 as? String } }
+        return []
+    }
+
+    static func decodeRowArray(from data: Data) -> [[String: Any]] {
+        guard !data.isEmpty,
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
+              let rows = parsed as? [[String: Any]] else {
+            return []
+        }
+        return rows
+    }
+}
+
+// MARK: - Enums (Exact wire strings validated by Supabase PostgreSQL CHECK constraints)
 
 enum SupportedLanguage: String, Codable, CaseIterable, Identifiable {
     case en
@@ -75,8 +166,6 @@ enum IncidentDeliveryStatus: String, Codable, CaseIterable {
     case delivered = "DELIVERED"
 }
 
-/// Explicit 7-state client emergency delivery lifecycle matching KMP `:shared` `EmergencyDeliveryState`.
-/// Strictly distinguishes backend cloud acceptance (`submittedToBackend`) from external SMS/responder confirmation (`deliveryConfirmed`).
 enum EmergencyDeliveryState: String, Codable, CaseIterable {
     case created = "CREATED"
     case storedLocally = "STORED_LOCALLY"
@@ -102,7 +191,7 @@ enum EmergencyDeliveryState: String, Codable, CaseIterable {
         self == .submittedToBackend || self == .deliveryConfirmed
     }
 
-    func toFirestoreDeliveryStatus(meshRelayed: Bool = false) -> IncidentDeliveryStatus {
+    func toCloudDeliveryStatus(meshRelayed: Bool = false) -> IncidentDeliveryStatus {
         switch self {
         case .created, .storedLocally, .pendingSync, .deliveryFailed:
             return meshRelayed ? .relayedMesh : .queuedOffline
@@ -111,6 +200,10 @@ enum EmergencyDeliveryState: String, Codable, CaseIterable {
         case .deliveryConfirmed:
             return .delivered
         }
+    }
+
+    func toFirestoreDeliveryStatus(meshRelayed: Bool = false) -> IncidentDeliveryStatus {
+        toCloudDeliveryStatus(meshRelayed: meshRelayed)
     }
 }
 
@@ -226,20 +319,20 @@ struct EmergencyAcknowledgmentRecord: Identifiable, Equatable {
     var note: String = ""
     var acknowledgedAt: Date?
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> EmergencyAcknowledgmentRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> EmergencyAcknowledgmentRecord? {
+        guard let responderUid = row["responder_uid"] as? String, !responderUid.isEmpty else { return nil }
         return EmergencyAcknowledgmentRecord(
-            incidentId: (data["incidentId"] as? String) ?? "",
-            responderUid: (data["responderUid"] as? String) ?? doc.documentID,
-            responderName: (data["responderName"] as? String) ?? "Trusted Contact",
-            responseStatus: (data["responseStatus"] as? String) ?? "ACKNOWLEDGED",
-            note: (data["note"] as? String) ?? "",
-            acknowledgedAt: (data["acknowledgedAt"] as? Timestamp)?.dateValue()
+            incidentId: (row["incident_id"] as? String) ?? "",
+            responderUid: responderUid,
+            responderName: (row["responder_name"] as? String) ?? "Trusted Contact",
+            responseStatus: (row["response_status"] as? String) ?? "ACKNOWLEDGED",
+            note: (row["note"] as? String) ?? "",
+            acknowledgedAt: SafeHerSupabaseCodec.parseDate(row["acknowledged_at"])
         )
     }
 }
 
-// MARK: - 1. users/{uid}
+// MARK: - 1. public.user_profiles
 
 struct UserProfileRecord: Identifiable, Equatable {
     var id: String { userId }
@@ -269,7 +362,7 @@ struct UserProfileRecord: Identifiable, Equatable {
 
     static let defaultMemberName = "SafeHer Member"
 
-    /// Merges incoming authentication metadata into an existing `users/{uid}` document
+    /// Merges incoming authentication metadata into an existing `user_profiles` row
     /// without ever overwriting non-empty existing fields with blank returning Apple login values.
     static func mergedNonDestructively(
         existing: UserProfileRecord?,
@@ -369,74 +462,75 @@ struct UserProfileRecord: Identifiable, Equatable {
         return base
     }
 
-    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+    func toSupabaseRow(isCreate: Bool) -> [String: Any] {
         let allowedProviders = ["google.com", "apple.com", "password", "multi"]
         let safeProvider = allowedProviders.contains(authProvider) ? authProvider : "password"
         let allowedStatuses = ["ACTIVE", "PENDING_VERIFICATION", "DEACTIVATED"]
         let safeStatus = allowedStatuses.contains(accountStatus) ? accountStatus : "ACTIVE"
         let safeLinked = Array(linkedProviders.prefix(5))
+        let now = SafeHerSupabaseCodec.nowISOString()
 
         var data: [String: Any] = [
-            "userId": userId,
-            "fullName": InputValidator.sanitizePlainText(fullName.isEmpty ? Self.defaultMemberName : fullName, maxLength: 80),
+            "user_id": userId,
+            "full_name": InputValidator.sanitizePlainText(fullName.isEmpty ? Self.defaultMemberName : fullName, maxLength: 80),
             "email": InputValidator.sanitizePlainText(email, maxLength: 120),
             "phone": InputValidator.sanitizePlainText(phone, maxLength: 24),
             "dob": InputValidator.sanitizePlainText(dob, maxLength: 32),
             "address": InputValidator.sanitizePlainText(address, maxLength: 200),
-            "bloodGroup": InputValidator.sanitizePlainText(bloodGroup, maxLength: 16),
-            "medicalNotes": InputValidator.sanitizePlainText(medicalNotes, maxLength: 300),
-            "photoUri": InputValidator.sanitizePlainText(photoUri, maxLength: 500),
+            "blood_group": InputValidator.sanitizePlainText(bloodGroup, maxLength: 16),
+            "medical_notes": InputValidator.sanitizePlainText(medicalNotes, maxLength: 300),
+            "photo_uri": InputValidator.sanitizePlainText(photoUri, maxLength: 500),
             "language": language.rawValue,
-            "twoFactorEnabled": twoFactorEnabled,
-            "volunteerMode": volunteerMode,
-            "shakeSosEnabled": shakeSosEnabled,
-            "silentSosDefault": silentSosDefault,
-            "autoAudioRecord": autoAudioRecord,
-            "trustedDevicesCount": min(20, max(0, trustedDevicesCount)),
-            "authProvider": safeProvider,
-            "linkedProviders": safeLinked,
-            "profileCompleted": profileCompleted,
-            "accountStatus": safeStatus,
-            "isPrivateRelayEmail": isPrivateRelayEmail,
-            "updatedAt": FieldValue.serverTimestamp()
+            "two_factor_enabled": twoFactorEnabled,
+            "volunteer_mode": volunteerMode,
+            "shake_sos_enabled": shakeSosEnabled,
+            "silent_sos_default": silentSosDefault,
+            "auto_audio_record": autoAudioRecord,
+            "trusted_devices_count": min(20, max(1, trustedDevicesCount)),
+            "auth_provider": safeProvider,
+            "linked_providers": safeLinked,
+            "profile_completed": profileCompleted,
+            "account_status": safeStatus,
+            "is_private_relay_email": isPrivateRelayEmail,
+            "updated_at": now
         ]
         if isCreate {
-            data["createdAt"] = FieldValue.serverTimestamp()
+            data["created_at"] = now
         }
         return data
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> UserProfileRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> UserProfileRecord? {
+        guard let uid = row["user_id"] as? String, !uid.isEmpty else { return nil }
         return UserProfileRecord(
-            userId: (data["userId"] as? String) ?? doc.documentID,
-            fullName: (data["fullName"] as? String) ?? "",
-            email: (data["email"] as? String) ?? "",
-            phone: (data["phone"] as? String) ?? "",
-            dob: (data["dob"] as? String) ?? "",
-            address: (data["address"] as? String) ?? "",
-            bloodGroup: (data["bloodGroup"] as? String) ?? "",
-            medicalNotes: (data["medicalNotes"] as? String) ?? "",
-            photoUri: (data["photoUri"] as? String) ?? "",
-            language: SupportedLanguage(rawValue: (data["language"] as? String) ?? "en") ?? .en,
-            twoFactorEnabled: (data["twoFactorEnabled"] as? Bool) ?? false,
-            volunteerMode: (data["volunteerMode"] as? Bool) ?? false,
-            shakeSosEnabled: (data["shakeSosEnabled"] as? Bool) ?? true,
-            silentSosDefault: (data["silentSosDefault"] as? Bool) ?? false,
-            autoAudioRecord: (data["autoAudioRecord"] as? Bool) ?? false,
-            trustedDevicesCount: (data["trustedDevicesCount"] as? Int) ?? 1,
-            authProvider: (data["authProvider"] as? String) ?? "password",
-            linkedProviders: (data["linkedProviders"] as? [String]) ?? [],
-            profileCompleted: (data["profileCompleted"] as? Bool) ?? false,
-            accountStatus: (data["accountStatus"] as? String) ?? "ACTIVE",
-            isPrivateRelayEmail: (data["isPrivateRelayEmail"] as? Bool) ?? false,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            userId: uid,
+            fullName: (row["full_name"] as? String) ?? "",
+            email: (row["email"] as? String) ?? "",
+            phone: (row["phone"] as? String) ?? "",
+            dob: (row["dob"] as? String) ?? "",
+            address: (row["address"] as? String) ?? "",
+            bloodGroup: (row["blood_group"] as? String) ?? "",
+            medicalNotes: (row["medical_notes"] as? String) ?? "",
+            photoUri: (row["photo_uri"] as? String) ?? "",
+            language: SupportedLanguage(rawValue: (row["language"] as? String) ?? "en") ?? .en,
+            twoFactorEnabled: SafeHerSupabaseCodec.boolValue(row["two_factor_enabled"]),
+            volunteerMode: SafeHerSupabaseCodec.boolValue(row["volunteer_mode"]),
+            shakeSosEnabled: SafeHerSupabaseCodec.boolValue(row["shake_sos_enabled"], default: true),
+            silentSosDefault: SafeHerSupabaseCodec.boolValue(row["silent_sos_default"]),
+            autoAudioRecord: SafeHerSupabaseCodec.boolValue(row["auto_audio_record"]),
+            trustedDevicesCount: max(1, SafeHerSupabaseCodec.intValue(row["trusted_devices_count"], default: 1)),
+            authProvider: (row["auth_provider"] as? String) ?? "password",
+            linkedProviders: SafeHerSupabaseCodec.stringArray(row["linked_providers"]),
+            profileCompleted: SafeHerSupabaseCodec.boolValue(row["profile_completed"]),
+            accountStatus: (row["account_status"] as? String) ?? "ACTIVE",
+            isPrivateRelayEmail: SafeHerSupabaseCodec.boolValue(row["is_private_relay_email"]),
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 2. users/{uid}/guardians/{guardianId}
+// MARK: - 2. public.guardians
 
 struct GuardianRecord: Identifiable, Equatable {
     var id: String
@@ -447,51 +541,53 @@ struct GuardianRecord: Identifiable, Equatable {
     var relation: String
     var priority: Int = 1
     var verified: Bool = false
-    /// Preference toggle only — does NOT grant cross-user Firestore live-tracking access.
     var liveShareEnabled: Bool = false
     var inviteStatus: GuardianInviteStatus = .invited
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+    func toSupabaseRow(uid: String, isCreate: Bool) -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
         var data: [String: Any] = [
+            "id": id,
+            "user_id": uid,
             "name": InputValidator.sanitizePlainText(name, maxLength: 80),
             "phone": InputValidator.sanitizePlainText(phone, maxLength: 30),
             "email": InputValidator.sanitizePlainText(email.lowercased(), maxLength: 160),
-            "guardianUid": InputValidator.sanitizePlainText(guardianUid, maxLength: 128),
+            "guardian_uid": InputValidator.sanitizePlainText(guardianUid, maxLength: 128),
             "relation": InputValidator.sanitizePlainText(relation, maxLength: 40),
             "priority": min(10, max(1, priority)),
             "verified": verified,
-            "liveShareEnabled": liveShareEnabled,
-            "inviteStatus": inviteStatus.rawValue,
-            "updatedAt": FieldValue.serverTimestamp()
+            "live_share_enabled": liveShareEnabled,
+            "invite_status": inviteStatus.rawValue,
+            "updated_at": now
         ]
         if isCreate {
-            data["createdAt"] = FieldValue.serverTimestamp()
+            data["created_at"] = now
         }
         return data
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> GuardianRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> GuardianRecord? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
         return GuardianRecord(
-            id: doc.documentID,
-            name: (data["name"] as? String) ?? "",
-            phone: (data["phone"] as? String) ?? "",
-            email: (data["email"] as? String) ?? "",
-            guardianUid: (data["guardianUid"] as? String) ?? "",
-            relation: (data["relation"] as? String) ?? "",
-            priority: (data["priority"] as? Int) ?? 1,
-            verified: (data["verified"] as? Bool) ?? false,
-            liveShareEnabled: (data["liveShareEnabled"] as? Bool) ?? false,
-            inviteStatus: GuardianInviteStatus(rawValue: (data["inviteStatus"] as? String) ?? "INVITED") ?? .invited,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            id: id,
+            name: (row["name"] as? String) ?? "",
+            phone: (row["phone"] as? String) ?? "",
+            email: (row["email"] as? String) ?? "",
+            guardianUid: (row["guardian_uid"] as? String) ?? "",
+            relation: (row["relation"] as? String) ?? "",
+            priority: SafeHerSupabaseCodec.intValue(row["priority"], default: 1),
+            verified: SafeHerSupabaseCodec.boolValue(row["verified"]),
+            liveShareEnabled: SafeHerSupabaseCodec.boolValue(row["live_share_enabled"]),
+            inviteStatus: GuardianInviteStatus(rawValue: (row["invite_status"] as? String) ?? "INVITED") ?? .invited,
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 3. users/{uid}/incidents/{incidentId}
+// MARK: - 3. public.sos_incidents
 
 struct IncidentRecord: Identifiable, Equatable {
     var id: String
@@ -509,46 +605,49 @@ struct IncidentRecord: Identifiable, Equatable {
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreCreateData() -> [String: Any] {
-        [
-            "triggerType": triggerType.rawValue,
+    func toSupabaseRow(uid: String) -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
+        return [
+            "id": id,
+            "user_id": uid,
+            "trigger_type": triggerType.rawValue,
             "status": status.rawValue,
-            "silentMode": silentMode,
+            "silent_mode": silentMode,
             "latitude": latitude,
             "longitude": longitude,
-            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 180),
-            "deliveryStatus": deliveryStatus.rawValue,
-            "meshHops": min(50, max(0, meshHops)),
-            "aiSummary": InputValidator.sanitizePlainText(aiSummary, maxLength: 500),
-            "audioEvidenceId": InputValidator.sanitizePlainText(audioEvidenceId, maxLength: 80),
+            "location_label": InputValidator.sanitizePlainText(locationLabel, maxLength: 180),
+            "delivery_status": deliveryStatus.rawValue,
+            "mesh_hops": min(50, max(0, meshHops)),
+            "ai_summary": InputValidator.sanitizePlainText(aiSummary, maxLength: 500),
+            "audio_evidence_id": InputValidator.sanitizePlainText(audioEvidenceId, maxLength: 80),
             "notes": InputValidator.sanitizePlainText(notes, maxLength: 500),
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp()
+            "created_at": now,
+            "updated_at": now
         ]
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> IncidentRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> IncidentRecord? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
         return IncidentRecord(
-            id: doc.documentID,
-            triggerType: IncidentTriggerType(rawValue: (data["triggerType"] as? String) ?? "BUTTON") ?? .button,
-            status: IncidentStatus(rawValue: (data["status"] as? String) ?? "ACTIVE") ?? .active,
-            silentMode: (data["silentMode"] as? Bool) ?? false,
-            latitude: (data["latitude"] as? Double) ?? 0.0,
-            longitude: (data["longitude"] as? Double) ?? 0.0,
-            locationLabel: (data["locationLabel"] as? String) ?? "",
-            deliveryStatus: IncidentDeliveryStatus(rawValue: (data["deliveryStatus"] as? String) ?? "SYNCED_CLOUD") ?? .syncedCloud,
-            meshHops: (data["meshHops"] as? Int) ?? 0,
-            aiSummary: (data["aiSummary"] as? String) ?? "",
-            audioEvidenceId: (data["audioEvidenceId"] as? String) ?? "",
-            notes: (data["notes"] as? String) ?? "",
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            id: id,
+            triggerType: IncidentTriggerType(rawValue: (row["trigger_type"] as? String) ?? "BUTTON") ?? .button,
+            status: IncidentStatus(rawValue: (row["status"] as? String) ?? "ACTIVE") ?? .active,
+            silentMode: SafeHerSupabaseCodec.boolValue(row["silent_mode"]),
+            latitude: SafeHerSupabaseCodec.doubleValue(row["latitude"]),
+            longitude: SafeHerSupabaseCodec.doubleValue(row["longitude"]),
+            locationLabel: (row["location_label"] as? String) ?? "",
+            deliveryStatus: IncidentDeliveryStatus(rawValue: (row["delivery_status"] as? String) ?? "SYNCED_CLOUD") ?? .syncedCloud,
+            meshHops: SafeHerSupabaseCodec.intValue(row["mesh_hops"]),
+            aiSummary: (row["ai_summary"] as? String) ?? "",
+            audioEvidenceId: (row["audio_evidence_id"] as? String) ?? "",
+            notes: (row["notes"] as? String) ?? "",
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 4. users/{uid}/journeys/{journeyId}
+// MARK: - 4. public.safe_journeys
 
 struct SafeJourneyRecord: Identifiable, Equatable {
     var id: String
@@ -561,48 +660,51 @@ struct SafeJourneyRecord: Identifiable, Equatable {
     var sharedWithGuardians: Bool = false
     var autoSosEnabled: Bool = false
     var missedCheckIns: Int = 0
-    /// Strictly local display field — NEVER persisted to Firestore (mirrors Android `@Exclude`).
+    /// Strictly local display field — NEVER persisted to Supabase PostgreSQL.
     var localDistanceMeters: Double? = nil
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreCreateData() -> [String: Any] {
-        [
-            "originLabel": InputValidator.sanitizePlainText(originLabel, maxLength: 140),
-            "destinationLabel": InputValidator.sanitizePlainText(destinationLabel, maxLength: 140),
-            "routeType": routeType.rawValue,
-            "etaMinutes": min(600, max(1, etaMinutes)),
-            "checkInMinutes": min(120, max(1, checkInMinutes)),
+    func toSupabaseRow(uid: String) -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
+        return [
+            "id": id,
+            "user_id": uid,
+            "origin_label": InputValidator.sanitizePlainText(originLabel, maxLength: 140),
+            "destination_label": InputValidator.sanitizePlainText(destinationLabel, maxLength: 140),
+            "route_type": routeType.rawValue,
+            "eta_minutes": min(600, max(1, etaMinutes)),
+            "check_in_minutes": min(120, max(1, checkInMinutes)),
             "status": status.rawValue,
-            "sharedWithGuardians": sharedWithGuardians,
-            "autoSosEnabled": autoSosEnabled,
-            "missedCheckIns": min(50, max(0, missedCheckIns)),
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp()
+            "shared_with_guardians": sharedWithGuardians,
+            "auto_sos_enabled": autoSosEnabled,
+            "missed_check_ins": min(50, max(0, missedCheckIns)),
+            "created_at": now,
+            "updated_at": now
         ]
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> SafeJourneyRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> SafeJourneyRecord? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
         return SafeJourneyRecord(
-            id: doc.documentID,
-            originLabel: (data["originLabel"] as? String) ?? "",
-            destinationLabel: (data["destinationLabel"] as? String) ?? "",
-            routeType: JourneyRouteType(rawValue: (data["routeType"] as? String) ?? "BALANCED") ?? .balanced,
-            etaMinutes: (data["etaMinutes"] as? Int) ?? 15,
-            checkInMinutes: (data["checkInMinutes"] as? Int) ?? 10,
-            status: JourneyStatus(rawValue: (data["status"] as? String) ?? "ACTIVE") ?? .active,
-            sharedWithGuardians: (data["sharedWithGuardians"] as? Bool) ?? false,
-            autoSosEnabled: (data["autoSosEnabled"] as? Bool) ?? false,
-            missedCheckIns: (data["missedCheckIns"] as? Int) ?? 0,
+            id: id,
+            originLabel: (row["origin_label"] as? String) ?? "",
+            destinationLabel: (row["destination_label"] as? String) ?? "",
+            routeType: JourneyRouteType(rawValue: (row["route_type"] as? String) ?? "BALANCED") ?? .balanced,
+            etaMinutes: SafeHerSupabaseCodec.intValue(row["eta_minutes"], default: 15),
+            checkInMinutes: SafeHerSupabaseCodec.intValue(row["check_in_minutes"], default: 10),
+            status: JourneyStatus(rawValue: (row["status"] as? String) ?? "ACTIVE") ?? .active,
+            sharedWithGuardians: SafeHerSupabaseCodec.boolValue(row["shared_with_guardians"]),
+            autoSosEnabled: SafeHerSupabaseCodec.boolValue(row["auto_sos_enabled"]),
+            missedCheckIns: SafeHerSupabaseCodec.intValue(row["missed_check_ins"]),
             localDistanceMeters: nil,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 5. users/{uid}/evidence/{evidenceId}
+// MARK: - 5. public.evidence_metadata
 
 struct EvidenceVaultRecord: Identifiable, Equatable {
     var id: String
@@ -619,25 +721,28 @@ struct EvidenceVaultRecord: Identifiable, Equatable {
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreCreateData() -> [String: Any] {
-        [
-            "incidentId": InputValidator.sanitizePlainText(incidentId, maxLength: 80),
-            "mediaType": mediaType.rawValue,
+    func toSupabaseRow(uid: String) -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
+        return [
+            "id": id,
+            "user_id": uid,
+            "incident_id": InputValidator.sanitizePlainText(incidentId, maxLength: 80),
+            "media_type": mediaType.rawValue,
             "title": InputValidator.sanitizePlainText(title, maxLength: 120),
-            "durationSec": min(14_400, max(0, durationSec)),
+            "duration_sec": min(14_400, max(0, durationSec)),
             "encrypted": encrypted,
             "checksum": InputValidator.sanitizePlainText(checksum, maxLength: 128),
             "latitude": latitude,
             "longitude": longitude,
-            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 180),
-            "localFileName": localFileName,
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp()
+            "location_label": InputValidator.sanitizePlainText(locationLabel, maxLength: 180),
+            "local_file_name": localFileName,
+            "created_at": now,
+            "updated_at": now
         ]
     }
 }
 
-// MARK: - 6. users/{uid}/usage/{yyyy-MM-dd}
+// MARK: - 6. public.user_ai_usage
 
 struct DailyUsageRecord: Identifiable, Equatable {
     var id: String { dayKey }
@@ -647,7 +752,7 @@ struct DailyUsageRecord: Identifiable, Equatable {
     var updatedAt: Date?
 }
 
-// MARK: - 7. community_reports/{reportId}
+// MARK: - 7. public.community_reports
 
 struct CommunityReportRecord: Identifiable, Equatable {
     var id: String
@@ -670,67 +775,66 @@ struct CommunityReportRecord: Identifiable, Equatable {
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreCreateData() -> [String: Any] {
+    func toSupabaseRow() -> [String: Any] {
         let validCoords = hasRealCoordinates &&
             !latitude.isNaN && !longitude.isNaN &&
             latitude >= -90.0 && latitude <= 90.0 &&
             longitude >= -180.0 && longitude <= 180.0 &&
             !(latitude == 0.0 && longitude == 0.0)
-        var data: [String: Any] = [
-            "authorUid": authorUid,
+        let now = SafeHerSupabaseCodec.nowISOString()
+        return [
+            "id": id,
+            "author_uid": authorUid,
             "visibility": "COMMUNITY",
             "anonymous": anonymous,
-            "reporterLabel": anonymous ? "Anonymous" : InputValidator.sanitizePlainText(reporterLabel, maxLength: 80),
+            "reporter_label": anonymous ? "Anonymous" : InputValidator.sanitizePlainText(reporterLabel, maxLength: 80),
             "category": category.rawValue,
             "severity": severity.rawValue,
-            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
-            "mapX": min(1.0, max(0.0, mapX)),
-            "mapY": min(1.0, max(0.0, mapY)),
+            "location_label": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
+            "map_x": min(1.0, max(0.0, mapX)),
+            "map_y": min(1.0, max(0.0, mapY)),
             "latitude": validCoords ? latitude : 0.0,
             "longitude": validCoords ? longitude : 0.0,
-            "hasRealCoordinates": validCoords,
+            "has_real_coordinates": validCoords,
             "description": InputValidator.sanitizePlainText(description, maxLength: 600),
-            "hasEvidencePhoto": hasEvidencePhoto,
+            "has_evidence_photo": hasEvidencePhoto,
+            "media_url": InputValidator.sanitizePlainText(mediaUrl, maxLength: 500),
             "status": CommunityReportStatus.open.rawValue,
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp()
+            "created_at": now,
+            "updated_at": now
         ]
-        if !mediaUrl.isEmpty {
-            data["mediaUrl"] = InputValidator.sanitizePlainText(mediaUrl, maxLength: 500)
-        }
-        return data
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> CommunityReportRecord? {
-        guard let data = doc.data() else { return nil }
-        let lat = (data["latitude"] as? Double) ?? 0.0
-        let lng = (data["longitude"] as? Double) ?? 0.0
-        let hasCoords = (data["hasRealCoordinates"] as? Bool) ?? (!(lat == 0.0 && lng == 0.0))
+    static func fromSupabaseRow(_ row: [String: Any]) -> CommunityReportRecord? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+        let lat = SafeHerSupabaseCodec.doubleValue(row["latitude"])
+        let lng = SafeHerSupabaseCodec.doubleValue(row["longitude"])
+        let hasCoords = SafeHerSupabaseCodec.boolValue(row["has_real_coordinates"], default: !(lat == 0.0 && lng == 0.0))
         return CommunityReportRecord(
-            id: doc.documentID,
-            authorUid: (data["authorUid"] as? String) ?? "",
-            visibility: (data["visibility"] as? String) ?? "COMMUNITY",
-            anonymous: (data["anonymous"] as? Bool) ?? true,
-            reporterLabel: (data["reporterLabel"] as? String) ?? "Anonymous",
-            category: CommunityReportCategory(rawValue: (data["category"] as? String) ?? "UNSAFE_LOCATION") ?? .unsafeLocation,
-            severity: CommunityReportSeverity(rawValue: (data["severity"] as? String) ?? "MEDIUM") ?? .medium,
-            locationLabel: (data["locationLabel"] as? String) ?? "",
-            mapX: (data["mapX"] as? Double) ?? 0.5,
-            mapY: (data["mapY"] as? Double) ?? 0.5,
+            id: id,
+            authorUid: (row["author_uid"] as? String) ?? "",
+            visibility: (row["visibility"] as? String) ?? "COMMUNITY",
+            anonymous: SafeHerSupabaseCodec.boolValue(row["anonymous"], default: true),
+            reporterLabel: (row["reporter_label"] as? String) ?? "Anonymous",
+            category: CommunityReportCategory(rawValue: (row["category"] as? String) ?? "UNSAFE_LOCATION") ?? .unsafeLocation,
+            severity: CommunityReportSeverity(rawValue: (row["severity"] as? String) ?? "MEDIUM") ?? .medium,
+            locationLabel: (row["location_label"] as? String) ?? "",
+            mapX: SafeHerSupabaseCodec.doubleValue(row["map_x"], default: 0.5),
+            mapY: SafeHerSupabaseCodec.doubleValue(row["map_y"], default: 0.5),
             latitude: lat,
             longitude: lng,
             hasRealCoordinates: hasCoords,
-            description: (data["description"] as? String) ?? "",
-            hasEvidencePhoto: (data["hasEvidencePhoto"] as? Bool) ?? false,
-            mediaUrl: (data["mediaUrl"] as? String) ?? "",
-            status: CommunityReportStatus(rawValue: (data["status"] as? String) ?? "OPEN") ?? .open,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            description: (row["description"] as? String) ?? "",
+            hasEvidencePhoto: SafeHerSupabaseCodec.boolValue(row["has_evidence_photo"]),
+            mediaUrl: (row["media_url"] as? String) ?? "",
+            status: CommunityReportStatus(rawValue: (row["status"] as? String) ?? "OPEN") ?? .open,
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 8. volunteers/{volunteerId}
+// MARK: - 8. public.volunteer_profiles
 
 struct VolunteerProfileRecord: Identifiable, Equatable {
     var id: String
@@ -748,74 +852,65 @@ struct VolunteerProfileRecord: Identifiable, Equatable {
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+    func toSupabaseRow(isCreate: Bool) -> [String: Any] {
         let validCoords = locationSharingEnabled &&
             !latitude.isNaN && !longitude.isNaN &&
             latitude >= -90.0 && latitude <= 90.0 &&
             longitude >= -180.0 && longitude <= 180.0 &&
             !(latitude == 0.0 && longitude == 0.0)
+        let now = SafeHerSupabaseCodec.nowISOString()
         var data: [String: Any] = [
-            "userId": userId,
+            "user_id": userId,
             "visibility": "PUBLIC",
-            "displayName": InputValidator.sanitizePlainText(displayName, maxLength: 80),
-            "areaLabel": InputValidator.sanitizePlainText(areaLabel, maxLength: 140),
+            "display_name": InputValidator.sanitizePlainText(displayName, maxLength: 80),
+            "area_label": InputValidator.sanitizePlainText(areaLabel, maxLength: 140),
             "available": available,
-            "radiusKm": min(25, max(1, radiusKm)),
+            "radius_km": min(25, max(1, radiusKm)),
             "skills": InputValidator.sanitizePlainText(skills, maxLength: 200),
-            "verificationStatus": "SELF_REGISTERED",
+            "verification_status": "SELF_REGISTERED",
             "latitude": validCoords ? latitude : 0.0,
             "longitude": validCoords ? longitude : 0.0,
-            "locationSharingEnabled": validCoords,
-            "updatedAt": FieldValue.serverTimestamp()
+            "location_sharing_enabled": validCoords,
+            "updated_at": now
         ]
         if isCreate {
-            data["createdAt"] = FieldValue.serverTimestamp()
+            data["created_at"] = now
         }
         return data
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> VolunteerProfileRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> VolunteerProfileRecord? {
+        guard let uid = row["user_id"] as? String, !uid.isEmpty else { return nil }
         return VolunteerProfileRecord(
-            id: doc.documentID,
-            userId: (data["userId"] as? String) ?? doc.documentID,
-            visibility: (data["visibility"] as? String) ?? "PUBLIC",
-            displayName: (data["displayName"] as? String) ?? "",
-            areaLabel: (data["areaLabel"] as? String) ?? "",
-            available: (data["available"] as? Bool) ?? false,
-            radiusKm: (data["radiusKm"] as? Int) ?? 3,
-            skills: (data["skills"] as? String) ?? "",
-            verificationStatus: (data["verificationStatus"] as? String) ?? "SELF_REGISTERED",
-            latitude: (data["latitude"] as? Double) ?? 0.0,
-            longitude: (data["longitude"] as? Double) ?? 0.0,
-            locationSharingEnabled: (data["locationSharingEnabled"] as? Bool) ?? false,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            id: uid,
+            userId: uid,
+            visibility: (row["visibility"] as? String) ?? "PUBLIC",
+            displayName: (row["display_name"] as? String) ?? "",
+            areaLabel: (row["area_label"] as? String) ?? "",
+            available: SafeHerSupabaseCodec.boolValue(row["available"]),
+            radiusKm: SafeHerSupabaseCodec.intValue(row["radius_km"], default: 3),
+            skills: (row["skills"] as? String) ?? "",
+            verificationStatus: (row["verification_status"] as? String) ?? "SELF_REGISTERED",
+            latitude: SafeHerSupabaseCodec.doubleValue(row["latitude"]),
+            longitude: SafeHerSupabaseCodec.doubleValue(row["longitude"]),
+            locationSharingEnabled: SafeHerSupabaseCodec.boolValue(row["location_sharing_enabled"]),
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 9. emergency_events/{incidentId} (STRICTLY OWNER WRITE-ONLY ON iOS)
+// MARK: - 9. public.emergency_events
 
 struct EmergencyLocationPayload: Equatable {
     var latitude: Double
     var longitude: Double
     var label: String
     var available: Bool
-
-    /// Exact 4-key map required by `firestore.rules` `validEmergencyLocation`.
-    func toFirestoreMap() -> [String: Any] {
-        [
-            "latitude": latitude,
-            "longitude": longitude,
-            "label": InputValidator.sanitizePlainText(label, maxLength: 180),
-            "available": available
-        ]
-    }
 }
 
-/// Strictly write-only model for `emergency_events/{incidentId}`.
-/// Never includes Normal PIN, Duress PIN, or PIN hashes. Never read by iOS clients.
+/// Write payload for `public.emergency_events`.
+/// Never includes Normal PIN, Duress PIN, or PIN hashes.
 struct EmergencyEventWritePayload: Equatable {
     var incidentId: String
     var userId: String
@@ -827,35 +922,43 @@ struct EmergencyEventWritePayload: Equatable {
     var locationAccuracy: Double
     var relayStatus: EmergencyRelayStatus
 
-    func toFirestoreCreateData() -> [String: Any] {
-        [
-            "incidentId": incidentId,
-            "userId": userId,
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp(),
-            "emergencyType": emergencyType.rawValue,
+    func toSupabaseCreateRow() -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
+        return [
+            "id": incidentId,
+            "incident_id": incidentId,
+            "user_id": userId,
+            "created_at": now,
+            "updated_at": now,
+            "emergency_type": emergencyType.rawValue,
             "status": status.rawValue,
-            "lifecycleStatus": lifecycleStatus.rawValue,
-            "authorizedRecipientUids": Array(Set(authorizedRecipientUids.filter { !$0.isEmpty && $0 != userId })).prefix(10).map { $0 },
-            "location": location.toFirestoreMap(),
-            "locationAccuracy": min(50_000.0, max(-1.0, locationAccuracy)),
-            "relayStatus": relayStatus.rawValue
+            "lifecycle_status": lifecycleStatus.rawValue,
+            "authorized_recipient_uids": Array(Set(authorizedRecipientUids.filter { !$0.isEmpty && $0 != userId })).prefix(10).map { $0 },
+            "location_latitude": location.latitude,
+            "location_longitude": location.longitude,
+            "location_label": InputValidator.sanitizePlainText(location.label, maxLength: 180),
+            "location_available": location.available,
+            "location_accuracy": min(50_000.0, max(-1.0, locationAccuracy)),
+            "relay_status": relayStatus.rawValue
         ]
     }
 
-    func toFirestoreUpdateData() -> [String: Any] {
+    func toSupabaseUpdateRow() -> [String: Any] {
         [
-            "updatedAt": FieldValue.serverTimestamp(),
+            "updated_at": SafeHerSupabaseCodec.nowISOString(),
             "status": status.rawValue,
-            "lifecycleStatus": lifecycleStatus.rawValue,
-            "location": location.toFirestoreMap(),
-            "locationAccuracy": min(50_000.0, max(-1.0, locationAccuracy)),
-            "relayStatus": relayStatus.rawValue
+            "lifecycle_status": lifecycleStatus.rawValue,
+            "location_latitude": location.latitude,
+            "location_longitude": location.longitude,
+            "location_label": InputValidator.sanitizePlainText(location.label, maxLength: 180),
+            "location_available": location.available,
+            "location_accuracy": min(50_000.0, max(-1.0, locationAccuracy)),
+            "relay_status": relayStatus.rawValue
         ]
     }
 }
 
-// MARK: - 10. emergency_relay_logs/{relayLogId}
+// MARK: - 10. public.emergency_relay_logs
 
 struct EmergencyRelayLogRecord: Identifiable, Equatable {
     var id: String
@@ -865,20 +968,22 @@ struct EmergencyRelayLogRecord: Identifiable, Equatable {
     var relayStatus: RelayLogStatus
     var hopCount: Int
 
-    func toFirestoreCreateData() -> [String: Any] {
-        [
-            "incidentId": InputValidator.sanitizePlainText(incidentId, maxLength: 80),
-            "relayUserId": relayUserId,
-            "relayDeviceReference": InputValidator.sanitizePlainText(relayDeviceReference, maxLength: 80),
-            "receivedAt": FieldValue.serverTimestamp(),
-            "forwardedAt": FieldValue.serverTimestamp(),
-            "relayStatus": relayStatus.rawValue,
-            "hopCount": min(10, max(0, hopCount))
+    func toSupabaseRow() -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
+        return [
+            "id": id,
+            "incident_id": InputValidator.sanitizePlainText(incidentId, maxLength: 80),
+            "relay_user_id": relayUserId,
+            "relay_device_reference": InputValidator.sanitizePlainText(relayDeviceReference, maxLength: 80),
+            "received_at": now,
+            "forwarded_at": now,
+            "relay_status": relayStatus.rawValue,
+            "hop_count": min(10, max(0, hopCount))
         ]
     }
 }
 
-// MARK: - 11. location_shares/{shareId}
+// MARK: - 11. public.live_location_shares
 
 struct LiveLocationShareRecord: Identifiable, Equatable {
     var id: String
@@ -895,47 +1000,48 @@ struct LiveLocationShareRecord: Identifiable, Equatable {
     var createdAt: Date?
     var updatedAt: Date?
 
-    func toFirestoreData(isCreate: Bool) -> [String: Any] {
+    func toSupabaseRow(isCreate: Bool) -> [String: Any] {
+        let now = SafeHerSupabaseCodec.nowISOString()
         var data: [String: Any] = [
-            "ownerUid": ownerUid,
-            "ownerName": InputValidator.sanitizePlainText(ownerName, maxLength: 80),
+            "owner_uid": ownerUid,
+            "owner_name": InputValidator.sanitizePlainText(ownerName, maxLength: 80),
             "active": active,
             "latitude": latitude,
             "longitude": longitude,
-            "accuracyMeters": max(-1.0, accuracyMeters),
-            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
-            "sharedWithEmails": Array(Set(sharedWithEmails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })).prefix(10).map { $0 },
-            "sharedWithUids": Array(Set(sharedWithUids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).prefix(10).map { $0 },
-            "expiresAtMs": expiresAtMs,
-            "updatedAt": FieldValue.serverTimestamp()
+            "accuracy_meters": max(-1.0, accuracyMeters),
+            "location_label": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
+            "shared_with_emails": Array(Set(sharedWithEmails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })).prefix(10).map { $0 },
+            "shared_with_uids": Array(Set(sharedWithUids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).prefix(10).map { $0 },
+            "expires_at_ms": expiresAtMs,
+            "updated_at": now
         ]
         if isCreate {
-            data["createdAt"] = FieldValue.serverTimestamp()
+            data["created_at"] = now
         }
         return data
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> LiveLocationShareRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> LiveLocationShareRecord? {
+        guard let ownerUid = row["owner_uid"] as? String, !ownerUid.isEmpty else { return nil }
         return LiveLocationShareRecord(
-            id: doc.documentID,
-            ownerUid: (data["ownerUid"] as? String) ?? doc.documentID,
-            ownerName: (data["ownerName"] as? String) ?? "",
-            active: (data["active"] as? Bool) ?? false,
-            latitude: (data["latitude"] as? Double) ?? 0.0,
-            longitude: (data["longitude"] as? Double) ?? 0.0,
-            accuracyMeters: (data["accuracyMeters"] as? Double) ?? -1.0,
-            locationLabel: (data["locationLabel"] as? String) ?? "",
-            sharedWithEmails: (data["sharedWithEmails"] as? [String]) ?? [],
-            sharedWithUids: (data["sharedWithUids"] as? [String]) ?? [],
-            expiresAtMs: (data["expiresAtMs"] as? Int64) ?? 0,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue(),
-            updatedAt: (data["updatedAt"] as? Timestamp)?.dateValue()
+            id: ownerUid,
+            ownerUid: ownerUid,
+            ownerName: (row["owner_name"] as? String) ?? "",
+            active: SafeHerSupabaseCodec.boolValue(row["active"]),
+            latitude: SafeHerSupabaseCodec.doubleValue(row["latitude"]),
+            longitude: SafeHerSupabaseCodec.doubleValue(row["longitude"]),
+            accuracyMeters: SafeHerSupabaseCodec.doubleValue(row["accuracy_meters"], default: -1.0),
+            locationLabel: (row["location_label"] as? String) ?? "",
+            sharedWithEmails: SafeHerSupabaseCodec.stringArray(row["shared_with_emails"]),
+            sharedWithUids: SafeHerSupabaseCodec.stringArray(row["shared_with_uids"]),
+            expiresAtMs: SafeHerSupabaseCodec.int64Value(row["expires_at_ms"]),
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"]),
+            updatedAt: SafeHerSupabaseCodec.parseDate(row["updated_at"])
         )
     }
 }
 
-// MARK: - 12. assistance_requests/{requestId}
+// MARK: - 12. public.community_assistance_requests
 
 struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
     var id: String
@@ -951,46 +1057,48 @@ struct CommunityAssistanceRequestRecord: Identifiable, Equatable {
     var expiresAtMs: Int64 = 0
     var createdAt: Date?
 
-    func toFirestoreCreateData() -> [String: Any] {
+    func toSupabaseRow() -> [String: Any] {
         let computedExpiry = expiresAtMs > 0
             ? expiresAtMs
             : Int64((Date().timeIntervalSince1970 + 3600) * 1000)
+        let now = SafeHerSupabaseCodec.nowISOString()
         return [
-            "requesterUid": requesterUid,
-            "requesterName": InputValidator.sanitizePlainText(requesterName, maxLength: 80),
-            "volunteerUid": volunteerUid,
-            "volunteerName": InputValidator.sanitizePlainText(volunteerName, maxLength: 80),
+            "id": id,
+            "requester_uid": requesterUid,
+            "requester_name": InputValidator.sanitizePlainText(requesterName, maxLength: 80),
+            "volunteer_uid": volunteerUid,
+            "volunteer_name": InputValidator.sanitizePlainText(volunteerName, maxLength: 80),
             "message": InputValidator.sanitizePlainText(message, maxLength: 300),
-            "locationLabel": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
+            "location_label": InputValidator.sanitizePlainText(locationLabel, maxLength: 160),
             "latitude": latitude,
             "longitude": longitude,
             "status": "PENDING",
-            "expiresAtMs": computedExpiry,
-            "createdAt": FieldValue.serverTimestamp(),
-            "updatedAt": FieldValue.serverTimestamp()
+            "expires_at_ms": computedExpiry,
+            "created_at": now,
+            "updated_at": now
         ]
     }
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> CommunityAssistanceRequestRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> CommunityAssistanceRequestRecord? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
         return CommunityAssistanceRequestRecord(
-            id: doc.documentID,
-            requesterUid: (data["requesterUid"] as? String) ?? "",
-            requesterName: (data["requesterName"] as? String) ?? "",
-            volunteerUid: (data["volunteerUid"] as? String) ?? "",
-            volunteerName: (data["volunteerName"] as? String) ?? "",
-            message: (data["message"] as? String) ?? "",
-            locationLabel: (data["locationLabel"] as? String) ?? "",
-            latitude: (data["latitude"] as? Double) ?? 0.0,
-            longitude: (data["longitude"] as? Double) ?? 0.0,
-            status: (data["status"] as? String) ?? "PENDING",
-            expiresAtMs: (data["expiresAtMs"] as? Int64) ?? 0,
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
+            id: id,
+            requesterUid: (row["requester_uid"] as? String) ?? "",
+            requesterName: (row["requester_name"] as? String) ?? "",
+            volunteerUid: (row["volunteer_uid"] as? String) ?? "",
+            volunteerName: (row["volunteer_name"] as? String) ?? "",
+            message: (row["message"] as? String) ?? "",
+            locationLabel: (row["location_label"] as? String) ?? "",
+            latitude: SafeHerSupabaseCodec.doubleValue(row["latitude"]),
+            longitude: SafeHerSupabaseCodec.doubleValue(row["longitude"]),
+            status: (row["status"] as? String) ?? "PENDING",
+            expiresAtMs: SafeHerSupabaseCodec.int64Value(row["expires_at_ms"]),
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"])
         )
     }
 }
 
-// MARK: - 13. users/{uid}/notifications/{notificationId}
+// MARK: - 13. public.user_notifications
 
 struct UserNotificationRecord: Identifiable, Equatable {
     var id: String
@@ -1004,19 +1112,19 @@ struct UserNotificationRecord: Identifiable, Equatable {
     var requestId: String = ""
     var createdAt: Date?
 
-    static func fromDocument(_ doc: DocumentSnapshot) -> UserNotificationRecord? {
-        guard let data = doc.data() else { return nil }
+    static func fromSupabaseRow(_ row: [String: Any]) -> UserNotificationRecord? {
+        guard let id = row["id"] as? String, !id.isEmpty else { return nil }
         return UserNotificationRecord(
-            id: doc.documentID,
-            title: (data["title"] as? String) ?? "",
-            body: (data["body"] as? String) ?? "",
-            category: (data["category"] as? String) ?? "SYSTEM",
-            severity: (data["severity"] as? String) ?? "INFO",
-            status: (data["status"] as? String) ?? "CREATED",
-            read: (data["read"] as? Bool) ?? false,
-            incidentId: (data["incidentId"] as? String) ?? "",
-            requestId: (data["requestId"] as? String) ?? "",
-            createdAt: (data["createdAt"] as? Timestamp)?.dateValue()
+            id: id,
+            title: (row["title"] as? String) ?? "",
+            body: (row["body"] as? String) ?? "",
+            category: (row["category"] as? String) ?? "SYSTEM",
+            severity: (row["severity"] as? String) ?? "INFO",
+            status: (row["status"] as? String) ?? "CREATED",
+            read: SafeHerSupabaseCodec.boolValue(row["read"]),
+            incidentId: (row["incident_id"] as? String) ?? "",
+            requestId: (row["request_id"] as? String) ?? "",
+            createdAt: SafeHerSupabaseCodec.parseDate(row["created_at"])
         )
     }
 }

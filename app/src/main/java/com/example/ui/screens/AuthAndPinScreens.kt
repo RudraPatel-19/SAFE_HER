@@ -100,6 +100,9 @@ import com.example.ui.components.VioletGradientButton
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.BrandEmergencySoft
 import com.example.ui.theme.BrandPrimary
+import com.example.viewmodel.resolveDisplayName
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 private enum class AuthTab(val label: String, val tag: String) {
@@ -145,7 +148,9 @@ fun SafeHerAuthScreen(
     var validatedIdentifier by remember { mutableStateOf("") }
 
     val isLoading = authState is AuthOperationState.Loading
-    val showOfflineModeOption = (authState as? AuthOperationState.Error)?.providerUnavailable == true
+    val errorState = authState as? AuthOperationState.Error
+    val showOfflineModeOption = errorState?.providerUnavailable == true
+    val showGoogleRecoveryOption = errorState?.isProviderDisabled == true
 
     var showTermsDialog by remember { mutableStateOf(false) }
     var activeLegalTab by remember { mutableStateOf(LegalDocumentTab.PRIVACY_POLICY) }
@@ -210,7 +215,27 @@ fun SafeHerAuthScreen(
         scope.launch {
             onAuthInFlightChange(true)
             try {
-                when (val result = authRepository.login(email = email, password = password)) {
+                when (
+                    val result = authRepository.login(
+                        email = email,
+                        password = password,
+                        onEnsureProfile = { _, mail, verified ->
+                            val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                            val displayName = resolveDisplayName(
+                                explicitName = fbUser?.displayName.orEmpty(),
+                                email = mail,
+                                isCloudSignedIn = true
+                            )
+                            cloudRepo?.ensureUserProfile(
+                                fullName = displayName,
+                                email = mail,
+                                photoUri = fbUser?.photoUrl?.toString().orEmpty(),
+                                authProvider = "password",
+                                emailVerified = verified
+                            ) ?: Result.success(Unit)
+                        }
+                    )
+                ) {
                     is EmailAuthResult.SignedIn -> {
                         password = ""
                         onAuthInFlightChange(false)
@@ -791,6 +816,18 @@ fun SafeHerAuthScreen(
                         AuthOperationState.Idle, is AuthOperationState.Loading -> Unit
                     }
 
+                    if (showGoogleRecoveryOption && !isLoading) {
+                        Spacer(Modifier.height(10.dp))
+                        VioletGradientButton(
+                            text = "Continue with Google",
+                            trailingArrow = true,
+                            onClick = { submitGoogleSignIn() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("provider_disabled_google_signin_button")
+                        )
+                    }
+
                     if (showOfflineModeOption && !isLoading) {
                         Spacer(Modifier.height(10.dp))
                         SafeHerOutlinedButton(
@@ -929,7 +966,7 @@ fun SafeHerAuthScreen(
             text = {
                 Text(
                     text = if (activeLegalTab == LegalDocumentTab.PRIVACY_POLICY) {
-                        "SafeHer stores only essential safety profile metadata in your private Firestore document (users/{uid}), encrypts Evidence Vault media locally with AES-256-GCM, never stores passwords or auth tokens in Firestore, and lets you permanently delete your account and cloud records anytime from Profile."
+                        "SafeHer stores only essential safety profile metadata in your private Supabase profile row (protected by Firebase Auth + PostgreSQL RLS), encrypts Evidence Vault media locally with AES-256-GCM, never stores passwords or auth tokens in Supabase, and lets you permanently delete your account and cloud records anytime from Profile."
                     } else {
                         "SafeHer is a personal safety companion that supports emergency SOS alerts, live location sharing, and community safety reports. Emergency dispatch depends on cellular/internet connectivity and device GPS; always dial 112 or your local emergency number directly when possible."
                     },

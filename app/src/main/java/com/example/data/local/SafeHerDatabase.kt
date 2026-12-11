@@ -16,9 +16,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OfflineMapRegionEntity::class,
         OfflineCommunityReportEntity::class,
         CachedGuardianEntity::class,
-        CachedCommunityReportEntity::class
+        CachedCommunityReportEntity::class,
+        CachedSafetyAreaEntity::class,
+        CachedSafePlaceEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class SafeHerDatabase : RoomDatabase() {
@@ -187,6 +189,79 @@ abstract class SafeHerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_safety_areas` (" +
+                        "`areaId` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`centerLat` REAL NOT NULL, " +
+                        "`centerLng` REAL NOT NULL, " +
+                        "`radiusMeters` REAL NOT NULL, " +
+                        "`baselineScore` INTEGER, " +
+                        "`riskClassification` TEXT NOT NULL, " +
+                        "`confidenceLevel` TEXT NOT NULL, " +
+                        "`verifiedSafePlacesCount` INTEGER NOT NULL, " +
+                        "`emergencyServicesCount` INTEGER NOT NULL, " +
+                        "`recentReportsCount` INTEGER NOT NULL, " +
+                        "`highSeverityReportsCount` INTEGER NOT NULL, " +
+                        "`dataSampleCount` INTEGER NOT NULL, " +
+                        "`verified` INTEGER NOT NULL, " +
+                        "`updatedAtMs` INTEGER NOT NULL, " +
+                        "`cachedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`areaId`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_safety_areas_updatedAtMs` " +
+                        "ON `cached_safety_areas` (`updatedAtMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_safety_areas_cachedAtMs` " +
+                        "ON `cached_safety_areas` (`cachedAtMs`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_safe_places` (" +
+                        "`placeId` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`type` TEXT NOT NULL, " +
+                        "`phone` TEXT NOT NULL, " +
+                        "`address` TEXT NOT NULL, " +
+                        "`latitude` REAL NOT NULL, " +
+                        "`longitude` REAL NOT NULL, " +
+                        "`open24x7` INTEGER NOT NULL, " +
+                        "`verifiedSource` INTEGER NOT NULL, " +
+                        "`source` TEXT NOT NULL, " +
+                        "`cachedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`placeId`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_safe_places_type` " +
+                        "ON `cached_safe_places` (`type`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cached_safe_places_cachedAtMs` " +
+                        "ON `cached_safe_places` (`cachedAtMs`)"
+                )
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `local_evidence_items` ADD COLUMN `storageUrl` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `local_evidence_items` ADD COLUMN `fileSizeBytes` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `local_evidence_items` ADD COLUMN `encryptionMode` TEXT NOT NULL DEFAULT 'DEVICE_KEYSTORE_AES256_GCM'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `local_evidence_items` ADD COLUMN `pointCount` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SafeHerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -194,7 +269,7 @@ abstract class SafeHerDatabase : RoomDatabase() {
                     SafeHerDatabase::class.java,
                     "safeher_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

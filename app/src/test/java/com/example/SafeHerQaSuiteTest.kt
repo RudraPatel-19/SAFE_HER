@@ -122,9 +122,9 @@ class SafeHerQaSuiteTest {
         assertTrue(badEmail is EmailLoginValidation.Invalid)
         assertTrue(emptyPass is EmailLoginValidation.Invalid)
         assertTrue(scriptEmail is EmailLoginValidation.Invalid)
-        assertEquals(ValidationResult.GENERIC_AUTH_ERROR, (badEmail as EmailLoginValidation.Invalid).publicMessage)
-        assertEquals(ValidationResult.GENERIC_AUTH_ERROR, (emptyPass as EmailLoginValidation.Invalid).publicMessage)
-        assertEquals(ValidationResult.GENERIC_AUTH_ERROR, (scriptEmail as EmailLoginValidation.Invalid).publicMessage)
+        assertEquals(com.example.core.FirebaseErrorMapper.MSG_INVALID_EMAIL, (badEmail as EmailLoginValidation.Invalid).publicMessage)
+        assertEquals(com.example.core.FirebaseErrorMapper.MSG_EMPTY_PASSWORD, (emptyPass as EmailLoginValidation.Invalid).publicMessage)
+        assertEquals(com.example.core.FirebaseErrorMapper.MSG_INVALID_EMAIL, (scriptEmail as EmailLoginValidation.Invalid).publicMessage)
     }
 
     @Test

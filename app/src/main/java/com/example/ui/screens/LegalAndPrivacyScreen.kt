@@ -131,7 +131,7 @@ fun LegalAndPrivacyScreen(
                     LegalSectionCard(
                         icon = Icons.Filled.Shield,
                         title = "2. Location Privacy & Live Sharing",
-                        body = "GPS coordinates are captured only when you grant Location permission. Live Location Shares are opt-in, time-limited (15m–8h), revocable per recipient at any time, and protected by Firestore security rules so only your listed verified recipients can read active unexpired shares."
+                        body = "GPS coordinates are captured only when you grant Location permission. Live Location Shares are opt-in, time-limited (15m–8h), revocable per recipient at any time, and protected by Supabase Row Level Security policies so only your listed verified recipients can read active unexpired shares."
                     )
                 }
                 item {

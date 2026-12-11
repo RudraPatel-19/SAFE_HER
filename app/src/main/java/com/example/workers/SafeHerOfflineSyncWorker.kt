@@ -17,15 +17,19 @@ import com.example.data.cloud.SafeHerCloudRepository
 import com.example.data.cloud.SafeHerStorageRepository
 import com.example.data.local.SafeHerDatabase
 import com.example.data.local.SecurityPrefsStore
+import com.example.data.supabase.SafeHerSupabaseClient
+import com.example.data.supabase.SupabaseAuthRequiredException
+import com.example.data.supabase.SupabasePermissionException
+import com.example.data.supabase.SupabaseSessionExpiredException
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.safeher.shared.core.AppResult
 import com.safeher.shared.sync.ConflictResolutionOutcome
 import com.safeher.shared.sync.OfflineSyncConflictPolicy
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 private const val WORKER_TAG = "SafeHerOfflineSyncWorker"
@@ -50,25 +54,38 @@ object OfflineSyncCoordinator {
 
     fun isPermanentAuthOrPermissionCode(codeName: String): Boolean {
         val upper = codeName.trim().uppercase()
-        return upper == "UNAUTHENTICATED" || upper == "PERMISSION_DENIED"
+        return upper == "UNAUTHENTICATED" ||
+            upper == "PERMISSION_DENIED" ||
+            upper == "42501" ||
+            upper == "PGRST301" ||
+            upper == "PGRST303"
     }
 
     /**
      * Classifies whether a cloud sync error represents an expired/revoked session or
-     * permission error that should stop background retries immediately rather than
+     * RLS permission error that should stop background retries immediately rather than
      * looping under exponential backoff.
      */
     fun isPermanentAuthOrPermissionFailure(error: Throwable): Boolean {
-        val root = generateSequence(error) { it.cause }.firstOrNull {
-            it is FirebaseFirestoreException
-        } as? FirebaseFirestoreException
-        if (root != null) {
-            return isPermanentAuthOrPermissionCode(root.code.name)
+        val causes = generateSequence(error) { it.cause }.toList()
+        if (causes.any {
+                it is SupabaseAuthRequiredException ||
+                    it is SupabaseSessionExpiredException ||
+                    it is SupabasePermissionException
+            }
+        ) {
+            return true
+        }
+        if (SafeHerSupabaseClient.isPermissionDenied(error) ||
+            SafeHerSupabaseClient.isJwtExpiredOrUnauthorized(error)
+        ) {
+            return true
         }
         val msg = error.message.orEmpty().lowercase()
         return msg.contains("unauthenticated") ||
             msg.contains("permission_denied") ||
             msg.contains("permission denied") ||
+            msg.contains("42501") ||
             msg.contains("token expired") ||
             msg.contains("user-token-expired") ||
             msg.contains("user-disabled")
@@ -232,10 +249,32 @@ class SafeHerOfflineSyncWorker(
             return@withLock Result.failure()
         }
 
-        // 2. Sync unsynced local encrypted evidence metadata (idempotent by evidenceId)
+        // 2. Sync unsynced local encrypted evidence blobs (Storage) + metadata (Firestore)
         val pendingEvidence = dao.getUnsyncedEvidence()
         if (pendingEvidence.isNotEmpty()) {
+            val uploadedUrls = mutableMapOf<String, String>()
             val evBatch = pendingEvidence.map { ev ->
+                var storageUrl = ev.storageUrl
+                if (storageUrl.isBlank()) {
+                    val encFile = File(ev.filePath)
+                    if (encFile.exists() && encFile.length() in 13L..SafeHerStorageRepository.MAX_EVIDENCE_BLOB_BYTES.toLong()) {
+                        val encBytes = runCatching { encFile.readBytes() }.getOrNull()
+                        if (encBytes != null) {
+                            when (val uploadRes = storageRepo.uploadEncryptedEvidenceBlob(ev.evidenceId, ev.fileName, encBytes)) {
+                                is AppResult.Success -> {
+                                    storageUrl = uploadRes.value
+                                    uploadedUrls[ev.evidenceId] = storageUrl
+                                }
+                                is AppResult.Failure -> {
+                                    anyTransientFailure = true
+                                    lastErrorMsg = "Encrypted evidence blob upload waiting for network."
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    uploadedUrls[ev.evidenceId] = storageUrl
+                }
                 OfflineEvidenceBatchItem(
                     evidenceId = ev.evidenceId,
                     mediaType = ev.mediaType,
@@ -246,12 +285,23 @@ class SafeHerOfflineSyncWorker(
                     locationLabel = ev.locationLabel,
                     localFileName = ev.fileName,
                     durationSec = ev.durationSec,
-                    incidentId = ev.incidentId
+                    incidentId = ev.incidentId,
+                    storageUrl = storageUrl,
+                    fileSizeBytes = ev.fileSizeBytes,
+                    encryptionMode = ev.encryptionMode,
+                    pointCount = ev.pointCount
                 )
             }
             cloudRepo.batchSyncEvidenceMetadata(evBatch)
                 .onSuccess { syncedIds ->
-                    dao.markSyncedBatch(packetIds = emptyList(), evidenceIds = syncedIds)
+                    syncedIds.forEach { id ->
+                        val url = uploadedUrls[id].orEmpty()
+                        if (url.isNotBlank()) {
+                            dao.markEvidenceSyncedWithStorage(id, url)
+                        } else {
+                            dao.markEvidenceSynced(id)
+                        }
+                    }
                 }
                 .onFailure { err ->
                     Log.w(WORKER_TAG, "Offline evidence sync deferred: ${err::class.java.simpleName}")

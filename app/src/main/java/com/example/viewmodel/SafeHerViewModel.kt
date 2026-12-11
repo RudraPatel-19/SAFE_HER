@@ -18,9 +18,18 @@ import com.example.core.AiSafetyEngine
 import com.example.core.AllowedMediaKind
 import com.example.core.AuthBruteForceProtector
 import com.example.core.CircuitHealthSnapshot
+import com.example.core.DecryptedEvidencePreview
+import com.example.core.EvidenceEncryptionMode
+import com.example.core.EvidenceLocationTrailCodec
 import com.example.core.EvidenceVaultCrypto
+import com.example.core.EvidenceVaultItem
+import com.example.core.EvidenceVaultUiState
+import com.example.core.FirebaseErrorCategory
+import com.example.core.FirebaseErrorMapper
 import com.example.core.HardwareStatus
 import com.example.core.LocationValidator
+import com.example.core.VaultEncryptResult
+import com.example.core.VaultIntegrityResult
 import com.example.core.MediaUploadValidator
 import com.example.core.MediaValidationResult
 import com.example.core.MeshEngineState
@@ -49,12 +58,16 @@ import com.example.data.cloud.OfflineEvidenceBatchItem
 import com.example.data.cloud.OfflineIncidentBatchItem
 import com.example.data.cloud.SafeHerCloudRepository
 import com.example.data.cloud.SafeJourneyRecord
+import com.example.data.cloud.SafetyAreaRecord
 import com.example.data.cloud.SosIncident
 import com.example.data.cloud.TrustedGuardian
 import com.example.data.cloud.UserProfile
+import com.example.data.cloud.VerifiedSafePlaceRecord
 import com.example.data.cloud.VolunteerProfile
 import com.example.data.local.CachedCommunityReportEntity
 import com.example.data.local.CachedGuardianEntity
+import com.example.data.local.CachedSafePlaceEntity
+import com.example.data.local.CachedSafetyAreaEntity
 import com.example.data.local.LocalEvidenceEntity
 import com.example.data.local.LocationBreadcrumbEntity
 import com.example.data.local.OfflineCommunityReportEntity
@@ -74,6 +87,9 @@ import com.example.features.maps.RealMapEngine
 import com.example.features.maps.RealPlaceItem
 import com.example.features.maps.RealRouteResult
 import com.example.features.maps.RealSearchResult
+import com.example.features.maps.RouteComparisonSummary
+import com.example.features.maps.SafetyZoneArea
+import com.example.features.maps.SafetyZoneEngine
 import com.example.features.maps.StorageStats
 import com.example.features.sos.duress.EmergencyBackgroundService
 import com.example.features.sos.duress.PersistedEmergencySession
@@ -91,12 +107,13 @@ import com.safeher.shared.sync.SyncConnectivityState
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -162,6 +179,56 @@ data class ActiveJourneyUiState(
     val currentStepIndex: Int = 0,
     val startedAtMillis: Long = 0L
 )
+
+enum class CloudSyncMode {
+    SYNCED,
+    SYNCING,
+    OFFLINE_LOCAL_ONLY,
+    PERMISSION_ERROR,
+    AUTH_REQUIRED,
+    TRANSIENT_ERROR
+}
+
+data class CloudSyncStatus(
+    val mode: CloudSyncMode = CloudSyncMode.SYNCED,
+    val message: String? = null,
+    val canRetry: Boolean = false
+)
+
+/**
+ * Resolves a real, human-readable display name from profile/auth metadata:
+ * 1. Explicit non-blank profile or Firebase display name (ignoring generic placeholders when email is available).
+ * 2. Formatted email local-part (e.g., "don.sharma@gmail.com" -> "Don Sharma").
+ * 3. SafeHer Member fallback (never "Friend" for signed-in users).
+ */
+fun resolveDisplayName(
+    explicitName: String,
+    email: String,
+    isCloudSignedIn: Boolean
+): String {
+    val cleanExplicit = explicitName.trim()
+    val isPlaceholder = cleanExplicit.equals("Friend", ignoreCase = true) ||
+        cleanExplicit.equals("SafeHer Member", ignoreCase = true)
+    if (cleanExplicit.isNotBlank() && (!isPlaceholder || email.isBlank())) {
+        return cleanExplicit
+    }
+    val localPart = email.trim().substringBefore("@").trim()
+    if (localPart.isNotBlank()) {
+        val formatted = localPart
+            .split('.', '_', '-', '+')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { token ->
+                token.lowercase(Locale.ROOT).replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+                }
+            }
+            .trim()
+        if (formatted.isNotBlank()) {
+            return formatted.take(80)
+        }
+    }
+    return if (isCloudSignedIn) "SafeHer Member" else "Offline Safety Mode"
+}
 
 data class AiAssistantMessage(
     val id: String = UUID.randomUUID().toString(),
@@ -245,6 +312,12 @@ class SafeHerViewModel(
     private val _cloudError = MutableStateFlow<String?>(null)
     val cloudError: StateFlow<String?> = _cloudError.asStateFlow()
 
+    private val _cloudSyncStatus = MutableStateFlow(
+        if (isCloudSignedIn) CloudSyncStatus(CloudSyncMode.SYNCED)
+        else CloudSyncStatus(CloudSyncMode.OFFLINE_LOCAL_ONLY)
+    )
+    val cloudSyncStatus: StateFlow<CloudSyncStatus> = _cloudSyncStatus.asStateFlow()
+
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
@@ -291,6 +364,8 @@ class SafeHerViewModel(
     // Real GIS / Places / Routing StateFlows (zero static/predefined locations)
     private val _nearbyPlaces = MutableStateFlow<List<RealPlaceItem>>(emptyList())
     val nearbyPlaces: StateFlow<List<RealPlaceItem>> = _nearbyPlaces.asStateFlow()
+    private val _placesLastUpdatedMs = MutableStateFlow<Long?>(null)
+    val placesLastUpdatedMs: StateFlow<Long?> = _placesLastUpdatedMs.asStateFlow()
     private val _placesLoading = MutableStateFlow(false)
     val placesLoading: StateFlow<Boolean> = _placesLoading.asStateFlow()
     private val _placesError = MutableStateFlow<String?>(null)
@@ -347,15 +422,49 @@ class SafeHerViewModel(
     val offlineCommunityReports: StateFlow<List<OfflineCommunityReportEntity>> = dao.observeOfflineCommunityReports()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private fun buildFallbackAuthProfile(): UserProfile {
+        val fbUser = if (isCloudSignedIn) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        val email = fbUser?.email.orEmpty().trim()
+        val derivedName = resolveDisplayName(
+            explicitName = fbUser?.displayName.orEmpty(),
+            email = email,
+            isCloudSignedIn = isCloudSignedIn
+        )
+        return UserProfile(
+            id = currentUserId,
+            userId = currentUserId,
+            fullName = derivedName,
+            email = email,
+            photoUri = fbUser?.photoUrl?.toString().orEmpty()
+        )
+    }
+
     val userProfile: StateFlow<UserProfile?> = combine(
         if (isCloudSignedIn) {
-            cloudRepo.observeUserProfile().safeCloudFlow("Failed to sync user profile")
+            cloudRepo.observeUserProfile()
+                .onEach { profile ->
+                    if (profile != null && _cloudSyncStatus.value.mode != CloudSyncMode.SYNCING) {
+                        _cloudSyncStatus.value = CloudSyncStatus(CloudSyncMode.SYNCED)
+                    }
+                }
+                .safeCloudFlow("Failed to sync user profile")
         } else {
-            flowOf(UserProfile(id = currentUserId, userId = currentUserId, fullName = "SafeHer Member"))
+            flowOf(buildFallbackAuthProfile())
         },
         _optimisticProfile
-    ) { server, overlay -> overlay.merge(server) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+    ) { server, overlay ->
+        val fallback = buildFallbackAuthProfile()
+        val effectiveServer = if (server == null) {
+            fallback
+        } else {
+            server.copy(
+                fullName = server.fullName.trim().ifBlank { fallback.fullName },
+                email = server.email.trim().ifBlank { fallback.email },
+                photoUri = server.photoUri.trim().ifBlank { fallback.photoUri }
+            )
+        }
+        overlay.merge(effectiveServer)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), buildFallbackAuthProfile())
 
     val guardians: StateFlow<List<TrustedGuardian>> = combine(
         if (isCloudSignedIn) {
@@ -431,6 +540,23 @@ class SafeHerViewModel(
             flowOf(emptyList())
         }
         ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val unifiedEvidenceItems: StateFlow<List<EvidenceVaultItem>> = combine(
+        localEvidence,
+        cloudEvidence
+    ) { local, cloud ->
+        EvidenceVaultItem.mergeLocalAndCloud(local, cloud)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _evidenceVaultUiState = MutableStateFlow(EvidenceVaultUiState())
+    val evidenceVaultUiState: StateFlow<EvidenceVaultUiState> = _evidenceVaultUiState.asStateFlow()
+
+    private val _decryptedEvidencePreview = MutableStateFlow<DecryptedEvidencePreview?>(null)
+    val decryptedEvidencePreview: StateFlow<DecryptedEvidencePreview?> = _decryptedEvidencePreview.asStateFlow()
+
+    // Strictly in-memory session passphrase for portable PBKDF2 + AES-256-GCM cloud backups (never persisted to disk)
+    @Volatile
+    private var sessionVaultPassphrase: CharArray? = null
 
     val communityReports: StateFlow<List<CommunityReport>> = combine(
         if (isCloudSignedIn) {
@@ -599,6 +725,198 @@ class SafeHerViewModel(
         RealMapEngine.computeCrimeHeatmapPoints(reports, (events + incoming).distinctBy { it.id })
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val safetyAreas: StateFlow<List<SafetyAreaRecord>> = combine(
+        if (isCloudSignedIn) {
+            cloudRepo.observeSafetyAreas()
+                .onEach { list ->
+                    if (list.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        dao.replaceCachedSafetyAreas(
+                            list.map { area ->
+                                CachedSafetyAreaEntity(
+                                    areaId = area.areaId.ifBlank { area.id },
+                                    name = area.name,
+                                    centerLat = area.centerLat,
+                                    centerLng = area.centerLng,
+                                    radiusMeters = area.radiusMeters,
+                                    baselineScore = area.baselineScore,
+                                    riskClassification = area.source,
+                                    confidenceLevel = area.confidenceLevel,
+                                    verifiedSafePlacesCount = area.verifiedSafePlacesCount,
+                                    emergencyServicesCount = area.emergencyServicesCount,
+                                    recentReportsCount = area.recentReportsCount,
+                                    highSeverityReportsCount = area.highSeverityReportsCount,
+                                    dataSampleCount = area.dataSampleCount,
+                                    verified = area.verified,
+                                    updatedAtMs = area.updatedAt?.toDate()?.time ?: now,
+                                    cachedAtMs = now
+                                )
+                            }
+                        )
+                    }
+                }
+                .safeCloudFlow("Failed to sync safety areas")
+        } else {
+            flowOf(emptyList())
+        },
+        dao.observeCachedSafetyAreas()
+    ) { server, cached ->
+        if (server.isNotEmpty()) {
+            server
+        } else {
+            cached.map { c ->
+                SafetyAreaRecord(
+                    id = c.areaId,
+                    areaId = c.areaId,
+                    visibility = "COMMUNITY",
+                    name = c.name,
+                    centerLat = c.centerLat,
+                    centerLng = c.centerLng,
+                    radiusMeters = c.radiusMeters,
+                    baselineScore = c.baselineScore,
+                    source = c.riskClassification.ifBlank { "FIRESTORE_AGGREGATE" },
+                    confidenceLevel = c.confidenceLevel,
+                    verifiedSafePlacesCount = c.verifiedSafePlacesCount,
+                    emergencyServicesCount = c.emergencyServicesCount,
+                    recentReportsCount = c.recentReportsCount,
+                    highSeverityReportsCount = c.highSeverityReportsCount,
+                    dataSampleCount = c.dataSampleCount,
+                    verified = c.verified,
+                    updatedAt = if (c.updatedAtMs > 0L) Timestamp(c.updatedAtMs / 1000L, 0) else null
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val verifiedSafePlaces: StateFlow<List<VerifiedSafePlaceRecord>> = combine(
+        if (isCloudSignedIn) {
+            cloudRepo.observeVerifiedSafePlaces()
+                .onEach { list ->
+                    if (list.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        dao.replaceCachedSafePlacesBySource(
+                            source = "FIRESTORE",
+                            places = list.map { p ->
+                                CachedSafePlaceEntity(
+                                    placeId = "fs_${p.placeId.ifBlank { p.id }}",
+                                    name = p.name,
+                                    type = p.category.ifBlank { "VERIFIED_SAFE_PLACE" },
+                                    phone = p.phone,
+                                    address = p.address,
+                                    latitude = p.latitude,
+                                    longitude = p.longitude,
+                                    open24x7 = p.open24x7,
+                                    verifiedSource = p.verified,
+                                    source = "FIRESTORE",
+                                    cachedAtMs = now
+                                )
+                            }
+                        )
+                    }
+                }
+                .safeCloudFlow("Failed to sync verified safe places")
+        } else {
+            flowOf(emptyList())
+        },
+        dao.observeCachedSafePlaces()
+    ) { server, cached ->
+        if (server.isNotEmpty()) {
+            server
+        } else {
+            cached.filter { it.source == "FIRESTORE" && it.verifiedSource }.map { c ->
+                VerifiedSafePlaceRecord(
+                    id = c.placeId.removePrefix("fs_"),
+                    placeId = c.placeId.removePrefix("fs_"),
+                    visibility = "PUBLIC",
+                    name = c.name,
+                    category = c.type,
+                    phone = c.phone,
+                    address = c.address,
+                    latitude = c.latitude,
+                    longitude = c.longitude,
+                    open24x7 = c.open24x7,
+                    verified = c.verifiedSource
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val mergedNearbySafePlaces: StateFlow<List<RealPlaceItem>> = combine(
+        hardwareStatus,
+        breadcrumbs,
+        nearbyPlaces,
+        verifiedSafePlaces,
+        communityReports
+    ) { hw, crumbs, osmPlaces, cloudVerified, reports ->
+        val anchorLat = if (hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            hw.latitude
+        } else {
+            crumbs.firstOrNull { RealMapEngine.isUsableRealCoordinate(it.latitude, it.longitude) }?.latitude ?: 0.0
+        }
+        val anchorLng = if (hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            hw.longitude
+        } else {
+            crumbs.firstOrNull { RealMapEngine.isUsableRealCoordinate(it.latitude, it.longitude) }?.longitude ?: 0.0
+        }
+        SafetyZoneEngine.mergeNearbySafeLocations(
+            originLat = anchorLat,
+            originLng = anchorLng,
+            osmPlaces = osmPlaces,
+            verifiedCloudPlaces = cloudVerified,
+            communityReports = reports
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val defaultSafetyZones: StateFlow<List<SafetyZoneArea>> = combine(
+        combine(hardwareStatus, breadcrumbs, placesLastUpdatedMs) { hw, crumbs, updatedMs ->
+            Triple(hw, crumbs, updatedMs)
+        },
+        combine(safetyAreas, communityReports, myEmergencyEvents, incomingEmergencyAlerts, mergedNearbySafePlaces) { areas, reports, myEv, incEv, places ->
+            SafetyZoneInputs(
+                areas = areas,
+                reports = reports,
+                activeEvents = (myEv + incEv).distinctBy { it.id },
+                safePlaces = places
+            )
+        }
+    ) { (hw, crumbs, placesUpdatedMs), inputs ->
+        val anchorLat = if (hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            hw.latitude
+        } else {
+            crumbs.firstOrNull { RealMapEngine.isUsableRealCoordinate(it.latitude, it.longitude) }?.latitude ?: Double.NaN
+        }
+        val anchorLng = if (hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            hw.longitude
+        } else {
+            crumbs.firstOrNull { RealMapEngine.isUsableRealCoordinate(it.latitude, it.longitude) }?.longitude ?: Double.NaN
+        }
+        if (anchorLat.isNaN() || anchorLng.isNaN()) {
+            emptyList()
+        } else {
+            SafetyZoneEngine.computeSafetyZonesAround(
+                anchorLat = anchorLat,
+                anchorLng = anchorLng,
+                safetyAreas = inputs.areas,
+                reports = inputs.reports,
+                activeEvents = inputs.activeEvents,
+                safePlaces = inputs.safePlaces,
+                placesLastUpdatedMs = placesUpdatedMs,
+                isOfflineMode = !hw.online
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val routeComparison: StateFlow<RouteComparisonSummary?> = calculatedRoutes
+        .map { routes -> SafetyZoneEngine.buildRouteComparison(routes) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    private data class SafetyZoneInputs(
+        val areas: List<SafetyAreaRecord>,
+        val reports: List<CommunityReport>,
+        val activeEvents: List<EmergencyEventRecord>,
+        val safePlaces: List<RealPlaceItem>
+    )
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val activeIncidentAcknowledgments: StateFlow<List<EmergencyAcknowledgmentRecord>> = _activeSos
         .flatMapLatest { sos ->
@@ -699,13 +1017,56 @@ class SafeHerViewModel(
     }
 
     private fun <T> Flow<T>.safeCloudFlow(fallbackMessage: String): Flow<T> = catch { error ->
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val rootError = firestoreError ?: error
-        SafeHerSecurityLogger.logInternalError("CLOUD_SYNC", fallbackMessage, rootError)
-        _cloudError.value = SafeHerSecurityLogger.toPublicErrorMessage(rootError, fallbackMessage)
+        if (error is CancellationException) throw error
+        if (!isCloudSignedIn) return@catch
+        val isOnline = hardwareStatus.value.online && !OfflineSyncCoordinator.simulatedOfflineMode
+        val mapped = FirebaseErrorMapper.mapCloudError(
+            error = error,
+            isDeviceOnline = isOnline,
+            fallback = fallbackMessage
+        )
+        SafeHerSecurityLogger.logInternalError("CLOUD_SYNC", fallbackMessage, error)
+        when (mapped.category) {
+            FirebaseErrorCategory.NETWORK_OFFLINE -> {
+                // Offline or transient connectivity issue: never show permission errors or spam snackbars.
+                _cloudSyncStatus.value = CloudSyncStatus(
+                    mode = CloudSyncMode.OFFLINE_LOCAL_ONLY,
+                    message = mapped.userMessage,
+                    canRetry = true
+                )
+            }
+            FirebaseErrorCategory.FAILED_PRECONDITION -> {
+                // Secondary index still building or query precondition; keep local features quiet and usable.
+                if (_cloudSyncStatus.value.mode == CloudSyncMode.SYNCED) {
+                    _cloudSyncStatus.value = CloudSyncStatus(
+                        mode = CloudSyncMode.TRANSIENT_ERROR,
+                        message = mapped.userMessage,
+                        canRetry = true
+                    )
+                }
+            }
+            FirebaseErrorCategory.PERMISSION_DENIED -> {
+                _cloudSyncStatus.value = CloudSyncStatus(
+                    mode = CloudSyncMode.PERMISSION_ERROR,
+                    message = mapped.userMessage,
+                    canRetry = true
+                )
+            }
+            FirebaseErrorCategory.UNAUTHENTICATED -> {
+                _cloudSyncStatus.value = CloudSyncStatus(
+                    mode = CloudSyncMode.AUTH_REQUIRED,
+                    message = mapped.userMessage,
+                    canRetry = false
+                )
+            }
+            else -> {
+                _cloudSyncStatus.value = CloudSyncStatus(
+                    mode = CloudSyncMode.TRANSIENT_ERROR,
+                    message = mapped.userMessage,
+                    canRetry = true
+                )
+            }
+        }
     }
 
     private fun bootstrapSession() {
@@ -714,6 +1075,30 @@ class SafeHerViewModel(
 
             // 1. Load local offline state & start real continuous GPS + hardware monitoring
             val lastLoc = dao.getLastKnownLocation()
+            // Hydrate cached Overpass emergency locations from Room immediately for offline/instant Safe Areas
+            val cachedOverpass = dao.getCachedSafePlacesBySource("OVERPASS")
+            if (cachedOverpass.isNotEmpty() && _nearbyPlaces.value.isEmpty()) {
+                val originLat = lastLoc?.latitude ?: 0.0
+                val originLng = lastLoc?.longitude ?: 0.0
+                val hasOrigin = RealMapEngine.isUsableRealCoordinate(originLat, originLng)
+                _nearbyPlaces.value = cachedOverpass.map { c ->
+                    val dist = if (hasOrigin) RealMapEngine.haversineMeters(originLat, originLng, c.latitude, c.longitude) else 0.0
+                    RealPlaceItem(
+                        id = c.placeId,
+                        name = c.name,
+                        type = c.type,
+                        phone = c.phone,
+                        address = c.address,
+                        latitude = c.latitude,
+                        longitude = c.longitude,
+                        distanceMeters = dist,
+                        etaMinutes = RealMapEngine.estimateWalkingEtaMinutes(dist),
+                        open24x7 = c.open24x7,
+                        verifiedSource = c.verifiedSource
+                    )
+                }.sortedBy { it.distanceMeters }
+                _placesLastUpdatedMs.value = cachedOverpass.maxOfOrNull { it.cachedAtMs }
+            }
             hardwareMonitor.refreshLocation(
                 fallbackLat = lastLoc?.latitude,
                 fallbackLng = lastLoc?.longitude,
@@ -783,7 +1168,11 @@ class SafeHerViewModel(
                     }
                 },
                 onOnlineRestored = {
-                    syncPendingOfflineData()
+                    if (isCloudSignedIn) {
+                        retryCloudSync(userInitiated = false)
+                    } else {
+                        syncPendingOfflineData()
+                    }
                 }
             )
 
@@ -816,16 +1205,108 @@ class SafeHerViewModel(
             val user = runCatching { Firebase.auth.currentUser }.getOrNull()
             if (user != null && user.uid == currentUserId && hardwareMonitor.status.value.online) {
                 viewModelScope.launch {
-                    cloudRepo.ensureUserProfile(
-                        fullName = user.displayName?.takeIf { it.isNotBlank() } ?: "SafeHer Member",
+                    val ensuredName = resolveDisplayName(
+                        explicitName = user.displayName.orEmpty(),
+                        email = user.email.orEmpty(),
+                        isCloudSignedIn = true
+                    )
+                    val res = cloudRepo.ensureUserProfile(
+                        fullName = ensuredName,
                         email = user.email.orEmpty(),
                         phone = prefs.cachedPhone,
                         photoUri = user.photoUrl?.toString().orEmpty()
                     )
+                    if (res.isSuccess) {
+                        _cloudSyncStatus.value = CloudSyncStatus(CloudSyncMode.SYNCED)
+                    } else {
+                        val mapped = FirebaseErrorMapper.mapFirestoreError(
+                            error = res.exceptionOrNull(),
+                            isDeviceOnline = hardwareMonitor.status.value.online
+                        )
+                        if (mapped.category == FirebaseErrorCategory.PERMISSION_DENIED) {
+                            _cloudSyncStatus.value = CloudSyncStatus(
+                                mode = CloudSyncMode.PERMISSION_ERROR,
+                                message = mapped.userMessage,
+                                canRetry = true
+                            )
+                        }
+                    }
                     syncCurrentFcmToken()
                 }
             }
             syncPendingOfflineData()
+        }
+    }
+
+    fun retryCloudSync(userInitiated: Boolean = true) {
+        if (!isCloudSignedIn) {
+            _cloudSyncStatus.value = CloudSyncStatus(CloudSyncMode.OFFLINE_LOCAL_ONLY)
+            return
+        }
+        val isOnline = hardwareMonitor.status.value.online && !OfflineSyncCoordinator.simulatedOfflineMode
+        if (!isOnline) {
+            _cloudSyncStatus.value = CloudSyncStatus(
+                mode = CloudSyncMode.OFFLINE_LOCAL_ONLY,
+                message = FirebaseErrorMapper.MSG_NETWORK_OFFLINE,
+                canRetry = true
+            )
+            if (userInitiated) {
+                showMessage(FirebaseErrorMapper.MSG_NETWORK_OFFLINE)
+            }
+            return
+        }
+        viewModelScope.launch {
+            _cloudSyncStatus.value = CloudSyncStatus(
+                mode = CloudSyncMode.SYNCING,
+                message = "Syncing your safety data...",
+                canRetry = false
+            )
+            val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (user == null || user.uid != currentUserId) {
+                _cloudSyncStatus.value = CloudSyncStatus(
+                    mode = CloudSyncMode.AUTH_REQUIRED,
+                    message = FirebaseErrorMapper.MSG_UNAUTHENTICATED,
+                    canRetry = false
+                )
+                return@launch
+            }
+            val prefs = prefsStore.prefsFlow.first()
+            val ensuredName = resolveDisplayName(
+                explicitName = user.displayName.orEmpty(),
+                email = user.email.orEmpty(),
+                isCloudSignedIn = true
+            )
+            val profileRes = cloudRepo.ensureUserProfile(
+                fullName = ensuredName,
+                email = user.email.orEmpty(),
+                phone = prefs.cachedPhone,
+                photoUri = user.photoUrl?.toString().orEmpty()
+            )
+            syncCurrentFcmToken()
+            syncPendingOfflineDataNow()
+            if (profileRes.isSuccess) {
+                _cloudError.value = null
+                _cloudSyncStatus.value = CloudSyncStatus(CloudSyncMode.SYNCED)
+                if (userInitiated) {
+                    showMessage("Cloud sync is up to date.")
+                }
+            } else {
+                val mapped = FirebaseErrorMapper.mapFirestoreError(
+                    error = profileRes.exceptionOrNull(),
+                    isDeviceOnline = hardwareMonitor.status.value.online
+                )
+                val nextMode = when (mapped.category) {
+                    FirebaseErrorCategory.NETWORK_OFFLINE -> CloudSyncMode.OFFLINE_LOCAL_ONLY
+                    FirebaseErrorCategory.PERMISSION_DENIED -> CloudSyncMode.PERMISSION_ERROR
+                    FirebaseErrorCategory.UNAUTHENTICATED -> CloudSyncMode.AUTH_REQUIRED
+                    else -> CloudSyncMode.TRANSIENT_ERROR
+                }
+                _cloudSyncStatus.value = CloudSyncStatus(
+                    mode = nextMode,
+                    message = mapped.userMessage,
+                    canRetry = nextMode != CloudSyncMode.AUTH_REQUIRED
+                )
+            }
         }
     }
 
@@ -1429,6 +1910,17 @@ class SafeHerViewModel(
                 packetId = packetId
             )
             dao.upsertSosPacket(offlinePacket)
+            if (hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+                dao.insertBreadcrumb(
+                    LocationBreadcrumbEntity(
+                        latitude = hw.latitude,
+                        longitude = hw.longitude,
+                        accuracyMeters = hw.locationAccuracyMeters.takeIf { it >= 0f } ?: 25f,
+                        locationLabel = hw.locationLabel,
+                        source = "SOS_START"
+                    )
+                )
+            }
             if (!hw.online || !isCloudSignedIn) {
                 OfflineSyncScheduler.enqueueWhenConnected(appContext)
             }
@@ -1588,21 +2080,33 @@ class SafeHerViewModel(
             meshController.stopMeshOperations()
 
             // Stop & AES-GCM encrypt SOS audio recording if active
+            val activeIncidentRef = current.incidentId ?: current.eventId.takeIf { it.isNotBlank() }
             if (current.audioRecordingActive || hardwareMonitor.status.value.recordingAudio) {
                 val fileName = "sos_audio_${System.currentTimeMillis()}.enc"
-                val encrypted = hardwareMonitor.stopAndEncryptAudioRecording(fileName)
+                val encrypted = hardwareMonitor.stopAndEncryptAudioRecordingWithMode(
+                    targetFileName = fileName,
+                    cloudPassphrase = sessionVaultPassphrase?.copyOf()
+                )
                 if (encrypted != null) {
-                    val (file, checksum, duration) = encrypted
+                    val (encRes, duration) = encrypted
                     saveEncryptedEvidenceRecord(
                         mediaType = "AUDIO",
                         title = "SOS Audio (${current.packetId})",
-                        file = file,
-                        checksum = checksum,
+                        encryptResult = encRes,
                         durationSec = duration,
-                        incidentId = current.incidentId
+                        incidentId = activeIncidentRef
                     )
                 }
             }
+
+            // Automatically seal an encrypted emergency Location History trail into Evidence Vault
+            val sosStartWindowMs = System.currentTimeMillis() - (current.elapsedSeconds.coerceAtLeast(1) * 1000L) - 60_000L
+            sealLocationHistoryInternal(
+                customTitle = "SOS Location Trail (${current.packetId.ifBlank { "Emergency" }})",
+                sinceMs = sosStartWindowMs,
+                incidentId = activeIncidentRef,
+                notifyUser = false
+            )
 
             val terminal = if (resolvedSafely) "RESOLVED" else "CANCELLED"
             prefsStore.saveActiveEmergencySnapshot("")
@@ -1841,7 +2345,28 @@ class SafeHerViewModel(
                     }
                 }
 
+                val uploadedEvidenceUrls = mutableMapOf<String, String>()
                 val evidenceBatch = unsyncedEvidence.map { ev ->
+                    var storageUrl = ev.storageUrl
+                    if (storageUrl.isBlank()) {
+                        val encFile = File(ev.filePath)
+                        if (encFile.exists() && encFile.length() in 13L..SafeHerStorageRepository.MAX_EVIDENCE_BLOB_BYTES.toLong()) {
+                            val encBytes = withContext(Dispatchers.IO) {
+                                runCatching { encFile.readBytes() }.getOrNull()
+                            }
+                            if (encBytes != null) {
+                                when (val up = storageRepo.uploadEncryptedEvidenceBlob(ev.evidenceId, ev.fileName, encBytes)) {
+                                    is AppResult.Success -> {
+                                        storageUrl = up.value
+                                        uploadedEvidenceUrls[ev.evidenceId] = storageUrl
+                                    }
+                                    is AppResult.Failure -> Unit
+                                }
+                            }
+                        }
+                    } else {
+                        uploadedEvidenceUrls[ev.evidenceId] = storageUrl
+                    }
                     OfflineEvidenceBatchItem(
                         evidenceId = ev.evidenceId,
                         mediaType = ev.mediaType,
@@ -1852,13 +2377,23 @@ class SafeHerViewModel(
                         locationLabel = ev.locationLabel,
                         localFileName = ev.fileName,
                         durationSec = ev.durationSec,
-                        incidentId = ev.incidentId
+                        incidentId = ev.incidentId,
+                        storageUrl = storageUrl,
+                        fileSizeBytes = ev.fileSizeBytes,
+                        encryptionMode = ev.encryptionMode,
+                        pointCount = ev.pointCount
                     )
                 }
                 val syncedEvidenceIds = if (evidenceBatch.isNotEmpty()) {
                     cloudRepo.batchSyncEvidenceMetadata(evidenceBatch).getOrDefault(emptyList())
                 } else {
                     emptyList()
+                }
+                syncedEvidenceIds.forEach { evId ->
+                    val url = uploadedEvidenceUrls[evId].orEmpty()
+                    if (url.isNotBlank()) {
+                        dao.markEvidenceSyncedWithStorage(evId, url)
+                    }
                 }
 
                 var syncedReportCount = 0
@@ -2162,8 +2697,9 @@ class SafeHerViewModel(
 
     fun loadNearbyEmergencyPlaces(lat: Double? = null, lng: Double? = null) {
         val hw = hardwareMonitor.status.value
-        val targetLat = lat ?: hw.latitude
-        val targetLng = lng ?: hw.longitude
+        val fallbackCrumb = breadcrumbs.value.firstOrNull { RealMapEngine.isUsableRealCoordinate(it.latitude, it.longitude) }
+        val targetLat = lat ?: if (hw.locationAvailable) hw.latitude else (fallbackCrumb?.latitude ?: 0.0)
+        val targetLng = lng ?: if (hw.locationAvailable) hw.longitude else (fallbackCrumb?.longitude ?: 0.0)
         if (!RealMapEngine.isUsableRealCoordinate(targetLat, targetLng)) {
             _placesError.value = "Waiting for valid GPS coordinates to find nearby emergency places."
             return
@@ -2175,14 +2711,56 @@ class SafeHerViewModel(
             lastPlacesQueryLng = targetLng
             realMapService.fetchNearbyEmergencyPlaces(targetLat, targetLng, radiusMeters = 5000)
                 .onSuccess { list ->
+                    val now = System.currentTimeMillis()
                     _nearbyPlaces.value = list
+                    _placesLastUpdatedMs.value = now
                     _placesLoading.value = false
+                    if (list.isNotEmpty()) {
+                        dao.replaceCachedSafePlacesBySource(
+                            source = "OVERPASS",
+                            places = list.map { p ->
+                                CachedSafePlaceEntity(
+                                    placeId = p.id,
+                                    name = p.name,
+                                    type = p.type,
+                                    phone = p.phone,
+                                    address = p.address,
+                                    latitude = p.latitude,
+                                    longitude = p.longitude,
+                                    open24x7 = p.open24x7,
+                                    verifiedSource = p.verifiedSource,
+                                    source = "OVERPASS",
+                                    cachedAtMs = now
+                                )
+                            }
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _placesLoading.value = false
-                    _placesError.value = err.message ?: "Unable to fetch nearby emergency services."
+                    _placesError.value = if (_nearbyPlaces.value.isNotEmpty()) {
+                        "Offline or network unavailable — showing cached nearby safe places."
+                    } else {
+                        err.message ?: "Unable to fetch nearby emergency services."
+                    }
                 }
         }
+    }
+
+    fun inspectSafetyAreaAt(lat: Double, lng: Double): SafetyZoneArea {
+        val hw = hardwareMonitor.status.value
+        val allActiveEvents = (myEmergencyEvents.value + incomingEmergencyAlerts.value).distinctBy { it.id }
+        return SafetyZoneEngine.inspectAreaAt(
+            lat = lat,
+            lng = lng,
+            existingZones = defaultSafetyZones.value,
+            safetyAreas = safetyAreas.value,
+            reports = communityReports.value,
+            activeEvents = allActiveEvents,
+            safePlaces = mergedNearbySafePlaces.value,
+            placesLastUpdatedMs = _placesLastUpdatedMs.value,
+            isOfflineMode = !hw.online
+        )
     }
 
     fun searchMapArea(query: String) {
@@ -2234,6 +2812,7 @@ class SafeHerViewModel(
         viewModelScope.launch {
             _routeLoading.value = true
             _routeError.value = null
+            val allActiveEvents = (myEmergencyEvents.value + incomingEmergencyAlerts.value).distinctBy { it.id }
             realMapService.calculateRoutes(
                 originLat = hw.latitude,
                 originLng = hw.longitude,
@@ -2241,8 +2820,9 @@ class SafeHerViewModel(
                 destLng = destLng,
                 destinationName = destName,
                 reports = communityReports.value,
-                activeEvents = myEmergencyEvents.value,
-                nearbyPlaces = _nearbyPlaces.value
+                activeEvents = allActiveEvents,
+                nearbyPlaces = mergedNearbySafePlaces.value,
+                safetyZones = defaultSafetyZones.value
             ).onSuccess { routes ->
                 _calculatedRoutes.value = routes
                 _selectedMapRoute.value = routes.firstOrNull()
@@ -3088,7 +3668,7 @@ class SafeHerViewModel(
             return
         }
         if (!isCloudSignedIn) {
-            showMessage("Sign in with a cloud account to broadcast real-time Firestore location sharing.")
+            showMessage("Sign in with a cloud account to broadcast real-time Supabase location sharing.")
             return
         }
         val expiresAtMs = System.currentTimeMillis() + (durationMinutes.coerceIn(5L, 720L) * 60_000L)
@@ -3310,28 +3890,82 @@ class SafeHerViewModel(
         }
     }
 
-    // --- MODULE 10: ENCRYPTED EVIDENCE VAULT ---
+    // --- MODULE 10: ENCRYPTED LOCAL & CLOUD EVIDENCE VAULT ---
+    fun setVaultRecoveryPassphrase(passphrase: String) {
+        val trimmed = passphrase.trim()
+        if (trimmed.length < 8) {
+            showMessage("Vault Recovery Passphrase must be at least 8 characters.")
+            return
+        }
+        sessionVaultPassphrase?.fill('\u0000')
+        sessionVaultPassphrase = trimmed.toCharArray()
+        _evidenceVaultUiState.update { it.copy(passphraseModeActive = true) }
+        showMessage("Portable Passphrase E2EE enabled for this session (never stored on disk).")
+    }
+
+    fun clearVaultRecoveryPassphrase() {
+        sessionVaultPassphrase?.fill('\u0000')
+        sessionVaultPassphrase = null
+        _evidenceVaultUiState.update { it.copy(passphraseModeActive = false) }
+        showMessage("Switched back to Hardware Keystore E2EE.")
+    }
+
     fun toggleManualAudioCapture() {
         viewModelScope.launch {
             if (hardwareMonitor.status.value.recordingAudio) {
                 val fileName = "vault_audio_${System.currentTimeMillis()}.enc"
-                val rec = hardwareMonitor.stopAndEncryptAudioRecording(fileName)
+                val rec = hardwareMonitor.stopAndEncryptAudioRecordingWithMode(
+                    targetFileName = fileName,
+                    cloudPassphrase = sessionVaultPassphrase?.copyOf()
+                )
                 if (rec != null) {
+                    val activeIncidentRef = _activeSos.value.incidentId ?: _activeSos.value.eventId.takeIf { it.isNotBlank() }
                     saveEncryptedEvidenceRecord(
                         mediaType = "AUDIO",
-                        title = "Encrypted Voice Evidence",
-                        file = rec.first,
-                        checksum = rec.second,
-                        durationSec = rec.third,
-                        incidentId = _activeSos.value.incidentId
+                        title = if (_activeSos.value.active) "Emergency Voice Evidence" else "Encrypted Voice Evidence",
+                        encryptResult = rec.first,
+                        durationSec = rec.second,
+                        incidentId = activeIncidentRef
                     )
-                    showMessage("Audio encrypted & saved to Evidence Vault.")
+                    showMessage("Audio encrypted (AES-256-GCM) & vaulted.")
                 }
             } else {
                 val started = hardwareMonitor.startAudioRecording()
                 showMessage(
                     if (started) "Recording encrypted audio..." else "Grant Microphone permission to record audio."
                 )
+            }
+        }
+    }
+
+    fun captureEncryptedCameraPhoto(tempPhotoFile: File) {
+        viewModelScope.launch {
+            val validation = withContext(Dispatchers.IO) {
+                try {
+                    if (!tempPhotoFile.exists() || tempPhotoFile.length() <= 0L) {
+                        MediaValidationResult.Rejected("Camera photo capture was empty.")
+                    } else {
+                        tempPhotoFile.inputStream().use { stream ->
+                            MediaUploadValidator.readAndValidateStream(stream, AllowedMediaKind.PHOTO)
+                        }
+                    }
+                } catch (_: Exception) {
+                    MediaValidationResult.Rejected("Unable to process captured camera photo.")
+                } finally {
+                    // Always erase plaintext temporary camera capture from cache immediately
+                    runCatching { tempPhotoFile.delete() }
+                }
+            }
+            when (validation) {
+                is MediaValidationResult.Rejected -> showMessage(validation.reason)
+                is MediaValidationResult.Accepted -> {
+                    val title = if (_activeSos.value.active) {
+                        "Emergency Camera Photo"
+                    } else {
+                        "Encrypted Camera Photo"
+                    }
+                    saveEncryptedMediaEvidence("PHOTO", title, validation.bytes)
+                }
             }
         }
     }
@@ -3357,68 +3991,447 @@ class SafeHerViewModel(
         viewModelScope.launch {
             val ext = mediaType.lowercase()
             val fileName = "vault_${ext}_${System.currentTimeMillis()}.enc"
-            val (encFile, checksum) = EvidenceVaultCrypto.encryptBytesToVault(
-                appContext, fileName, payloadBytes
-            )
+            val encResult = withContext(Dispatchers.IO) {
+                EvidenceVaultCrypto.encryptBytesToVaultWithMode(
+                    context = appContext,
+                    fileName = fileName,
+                    plainBytes = payloadBytes,
+                    cloudPassphrase = sessionVaultPassphrase?.copyOf()
+                )
+            }
+            val activeIncidentRef = _activeSos.value.incidentId ?: _activeSos.value.eventId.takeIf { it.isNotBlank() }
             saveEncryptedEvidenceRecord(
                 mediaType = mediaType,
                 title = SecurityInputValidator.stripHtmlTags(title).ifBlank { "Encrypted Evidence" },
-                file = encFile,
-                checksum = checksum,
+                encryptResult = encResult,
                 durationSec = durationSec,
-                incidentId = _activeSos.value.incidentId
+                incidentId = activeIncidentRef
             )
             showMessage("$mediaType evidence encrypted & vaulted.")
+        }
+    }
+
+    fun sealLocationHistorySnapshot(customTitle: String? = null) {
+        viewModelScope.launch {
+            val activeIncidentRef = _activeSos.value.incidentId ?: _activeSos.value.eventId.takeIf { it.isNotBlank() }
+            sealLocationHistoryInternal(
+                customTitle = customTitle,
+                sinceMs = null,
+                incidentId = activeIncidentRef,
+                notifyUser = true
+            )
+        }
+    }
+
+    private suspend fun sealLocationHistoryInternal(
+        customTitle: String?,
+        sinceMs: Long?,
+        incidentId: String?,
+        notifyUser: Boolean
+    ) {
+        val hw = hardwareMonitor.status.value
+        val existingBreadcrumbs = if (sinceMs != null) {
+            dao.getBreadcrumbsSince(sinceMs)
+        } else {
+            dao.getRecentBreadcrumbs(100).sortedBy { it.timestampMs }
+        }.toMutableList()
+
+        if (hw.locationAvailable && RealMapEngine.isUsableRealCoordinate(hw.latitude, hw.longitude)) {
+            val latest = existingBreadcrumbs.lastOrNull()
+            val shouldAppendCurrent = latest == null ||
+                (System.currentTimeMillis() - latest.timestampMs > 5_000L) ||
+                kotlin.math.abs(latest.latitude - hw.latitude) > 0.00005 ||
+                kotlin.math.abs(latest.longitude - hw.longitude) > 0.00005
+            if (shouldAppendCurrent) {
+                val livePoint = LocationBreadcrumbEntity(
+                    latitude = hw.latitude,
+                    longitude = hw.longitude,
+                    accuracyMeters = hw.locationAccuracyMeters.takeIf { it >= 0f } ?: 25f,
+                    locationLabel = hw.locationLabel,
+                    source = if (_activeSos.value.active) "SOS_LIVE" else hw.gpsSource
+                )
+                dao.insertBreadcrumb(livePoint)
+                existingBreadcrumbs.add(livePoint)
+            }
+        }
+
+        val snapshot = EvidenceLocationTrailCodec.fromBreadcrumbs(
+            breadcrumbs = existingBreadcrumbs,
+            incidentId = incidentId,
+            fallbackLabel = hw.locationLabel
+        )
+        if (snapshot.points.isEmpty()) {
+            if (notifyUser) {
+                showMessage("No GPS location points available yet. Enable Location Services first.")
+            }
+            return
+        }
+
+        val jsonBytes = EvidenceLocationTrailCodec.encodeToUtf8Bytes(snapshot)
+        val fileName = "vault_loc_${System.currentTimeMillis()}.enc"
+        val encResult = withContext(Dispatchers.IO) {
+            EvidenceVaultCrypto.encryptBytesToVaultWithMode(
+                context = appContext,
+                fileName = fileName,
+                plainBytes = jsonBytes,
+                cloudPassphrase = sessionVaultPassphrase?.copyOf()
+            )
+        }
+        val durationSec = if (snapshot.points.size >= 2) {
+            ((snapshot.points.last().timestampMs - snapshot.points.first().timestampMs) / 1000L).coerceAtLeast(1L)
+        } else {
+            0L
+        }
+        val resolvedTitle = SecurityInputValidator.stripHtmlTags(
+            customTitle ?: "Location History (${snapshot.points.size} pts)"
+        ).ifBlank { "Encrypted Location Trail" }
+
+        val anchor = snapshot.points.last()
+        saveEncryptedEvidenceRecord(
+            mediaType = "LOCATION_HISTORY",
+            title = resolvedTitle,
+            encryptResult = encResult,
+            durationSec = durationSec,
+            incidentId = incidentId,
+            overrideLat = anchor.latitude,
+            overrideLng = anchor.longitude,
+            overrideLocationLabel = anchor.locationLabel,
+            pointCount = snapshot.points.size
+        )
+        if (notifyUser) {
+            showMessage("Encrypted Location History (${snapshot.points.size} GPS points) vaulted.")
         }
     }
 
     private suspend fun saveEncryptedEvidenceRecord(
         mediaType: String,
         title: String,
-        file: File,
-        checksum: String,
+        encryptResult: VaultEncryptResult,
         durationSec: Long,
-        incidentId: String?
+        incidentId: String?,
+        overrideLat: Double? = null,
+        overrideLng: Double? = null,
+        overrideLocationLabel: String? = null,
+        pointCount: Int = 0
     ) {
         val hw = hardwareMonitor.status.value
+        val lat = overrideLat ?: hw.latitude
+        val lng = overrideLng ?: hw.longitude
+        val locLabel = (overrideLocationLabel ?: hw.locationLabel).ifBlank { "Recorded Location" }
         val evidenceId = "EV-${UUID.randomUUID().toString().take(8).uppercase()}"
+
         dao.upsertEvidence(
             LocalEvidenceEntity(
                 evidenceId = evidenceId,
                 mediaType = mediaType,
                 title = title,
-                filePath = file.absolutePath,
-                fileName = file.name,
-                checksumSha256 = checksum,
+                filePath = encryptResult.file.absolutePath,
+                fileName = encryptResult.file.name,
+                checksumSha256 = encryptResult.checksumSha256,
                 encrypted = true,
-                latitude = hw.latitude,
-                longitude = hw.longitude,
-                locationLabel = hw.locationLabel,
+                latitude = lat,
+                longitude = lng,
+                locationLabel = locLabel,
                 durationSec = durationSec,
                 incidentId = incidentId,
-                syncedToCloud = false
+                syncedToCloud = false,
+                storageUrl = "",
+                fileSizeBytes = encryptResult.fileSizeBytes,
+                encryptionMode = encryptResult.encryptionMode,
+                pointCount = pointCount
             )
         )
-        if (hw.online && isCloudSignedIn) {
-            cloudRepo.syncEvidenceMetadata(
+
+        if (hw.online && isCloudSignedIn && !OfflineSyncCoordinator.simulatedOfflineMode) {
+            uploadAndSyncSingleEvidence(
+                evidenceId = evidenceId,
                 mediaType = mediaType,
                 title = title,
-                checksum = checksum,
-                latitude = hw.latitude,
-                longitude = hw.longitude,
-                locationLabel = hw.locationLabel,
-                localFileName = file.name,
+                fileName = encryptResult.file.name,
+                encryptedBytes = encryptResult.encryptedBytes,
+                checksum = encryptResult.checksumSha256,
+                latitude = lat,
+                longitude = lng,
+                locationLabel = locLabel,
                 durationSec = durationSec,
                 incidentId = incidentId,
-                documentId = evidenceId
-            ).onSuccess {
-                dao.markEvidenceSynced(evidenceId)
-            }.onFailure {
-                OfflineSyncScheduler.enqueueWhenConnected(appContext)
-            }
+                fileSizeBytes = encryptResult.fileSizeBytes,
+                encryptionMode = encryptResult.encryptionMode,
+                pointCount = pointCount
+            )
         } else {
             OfflineSyncScheduler.enqueueWhenConnected(appContext)
         }
+    }
+
+    private suspend fun uploadAndSyncSingleEvidence(
+        evidenceId: String,
+        mediaType: String,
+        title: String,
+        fileName: String,
+        encryptedBytes: ByteArray,
+        checksum: String,
+        latitude: Double,
+        longitude: Double,
+        locationLabel: String,
+        durationSec: Long,
+        incidentId: String?,
+        fileSizeBytes: Long,
+        encryptionMode: String,
+        pointCount: Int
+    ): Boolean {
+        var uploadedUrl = ""
+        when (val uploadRes = storageRepo.uploadEncryptedEvidenceBlob(evidenceId, fileName, encryptedBytes)) {
+            is AppResult.Success -> uploadedUrl = uploadRes.value
+            is AppResult.Failure -> Unit // Still sync metadata and retry blob upload on next sync
+        }
+        val metaRes = cloudRepo.syncEvidenceMetadata(
+            mediaType = mediaType,
+            title = title,
+            checksum = checksum,
+            latitude = latitude,
+            longitude = longitude,
+            locationLabel = locationLabel,
+            localFileName = fileName,
+            durationSec = durationSec,
+            incidentId = incidentId,
+            documentId = evidenceId,
+            storageUrl = uploadedUrl,
+            fileSizeBytes = fileSizeBytes,
+            encryptionMode = encryptionMode,
+            pointCount = pointCount
+        )
+        return if (metaRes.isSuccess) {
+            if (uploadedUrl.isNotBlank()) {
+                dao.markEvidenceSyncedWithStorage(evidenceId, uploadedUrl)
+            } else {
+                // Keep syncedToCloud=false if blob upload didn't finish so retry uploads ciphertext too
+                OfflineSyncScheduler.enqueueWhenConnected(appContext)
+            }
+            uploadedUrl.isNotBlank()
+        } else {
+            OfflineSyncScheduler.enqueueWhenConnected(appContext)
+            false
+        }
+    }
+
+    fun syncVaultToCloudNow() {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in with Google to back up encrypted evidence to the cloud.")
+            return
+        }
+        if (!hardwareMonitor.status.value.online || OfflineSyncCoordinator.simulatedOfflineMode) {
+            showMessage("Offline — encrypted evidence stays safe on device and will sync when online.")
+            return
+        }
+        viewModelScope.launch {
+            _evidenceVaultUiState.update { it.copy(isSyncing = true) }
+            try {
+                val allLocal = localEvidence.value
+                val needingSync = allLocal.filter { !it.syncedToCloud || it.storageUrl.isBlank() }
+                if (needingSync.isEmpty()) {
+                    showMessage("All encrypted evidence items are already backed up to the cloud.")
+                    return@launch
+                }
+                var uploadedCount = 0
+                for (ev in needingSync) {
+                    val file = File(ev.filePath)
+                    val bytes = withContext(Dispatchers.IO) {
+                        if (file.exists()) runCatching { file.readBytes() }.getOrNull() else null
+                    }
+                    if (bytes != null) {
+                        val ok = uploadAndSyncSingleEvidence(
+                            evidenceId = ev.evidenceId,
+                            mediaType = ev.mediaType,
+                            title = ev.title,
+                            fileName = ev.fileName,
+                            encryptedBytes = bytes,
+                            checksum = ev.checksumSha256,
+                            latitude = ev.latitude,
+                            longitude = ev.longitude,
+                            locationLabel = ev.locationLabel,
+                            durationSec = ev.durationSec,
+                            incidentId = ev.incidentId,
+                            fileSizeBytes = ev.fileSizeBytes.takeIf { it > 0L } ?: bytes.size.toLong(),
+                            encryptionMode = ev.encryptionMode,
+                            pointCount = ev.pointCount
+                        )
+                        if (ok) uploadedCount++
+                    }
+                }
+                if (uploadedCount == needingSync.size) {
+                    showMessage("Synced $uploadedCount encrypted item(s) to cloud Evidence Vault.")
+                } else {
+                    showMessage("Backed up $uploadedCount of ${needingSync.size} items. Remaining queued for retry.")
+                }
+            } finally {
+                _evidenceVaultUiState.update { it.copy(isSyncing = false) }
+            }
+        }
+    }
+
+    fun restoreCloudEvidenceItem(item: EvidenceVaultItem) {
+        if (!isCloudSignedIn) {
+            showMessage("Sign in to restore encrypted cloud evidence.")
+            return
+        }
+        if (item.storageUrl.isBlank()) {
+            showMessage("This cloud record has metadata only; no encrypted file blob is uploaded yet.")
+            return
+        }
+        viewModelScope.launch {
+            _evidenceVaultUiState.update { it.copy(restoringEvidenceId = item.evidenceId) }
+            try {
+                when (val dl = storageRepo.downloadEncryptedEvidenceBlob(item.storageUrl)) {
+                    is AppResult.Failure -> showMessage(dl.error.userMessage)
+                    is AppResult.Success -> {
+                        val safeName = item.localFileName.ifBlank { "restored_${item.evidenceId.lowercase()}.enc" }
+                        val restoredFile = withContext(Dispatchers.IO) {
+                            EvidenceVaultCrypto.writeCiphertextToVault(appContext, safeName, dl.value)
+                        }
+                        dao.upsertEvidence(
+                            LocalEvidenceEntity(
+                                evidenceId = item.evidenceId,
+                                mediaType = item.mediaType,
+                                title = item.title,
+                                filePath = restoredFile.absolutePath,
+                                fileName = restoredFile.name,
+                                checksumSha256 = item.checksumSha256,
+                                encrypted = true,
+                                latitude = item.latitude,
+                                longitude = item.longitude,
+                                locationLabel = item.locationLabel,
+                                durationSec = item.durationSec,
+                                incidentId = item.incidentId,
+                                syncedToCloud = true,
+                                createdAtMs = item.createdAtMs,
+                                storageUrl = item.storageUrl,
+                                fileSizeBytes = dl.value.size.toLong(),
+                                encryptionMode = item.encryptionMode,
+                                pointCount = item.pointCount
+                            )
+                        )
+                        showMessage("Restored encrypted blob to device vault. Tap Verify or Open to inspect.")
+                    }
+                }
+            } finally {
+                _evidenceVaultUiState.update { it.copy(restoringEvidenceId = null) }
+            }
+        }
+    }
+
+    fun verifyEvidenceIntegrity(item: EvidenceVaultItem, passphraseOverride: String? = null) {
+        if (!item.localFileExists) {
+            showMessage("Restore the encrypted blob from cloud first to verify its integrity.")
+            return
+        }
+        viewModelScope.launch {
+            _evidenceVaultUiState.update { it.copy(verifyingEvidenceId = item.evidenceId) }
+            val passChars = passphraseOverride?.trim()?.takeIf { it.isNotEmpty() }?.toCharArray()
+                ?: sessionVaultPassphrase?.copyOf()
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    EvidenceVaultCrypto.verifyVaultFileIntegrity(
+                        context = appContext,
+                        encryptedFile = File(item.localFilePath),
+                        expectedChecksum = item.checksumSha256,
+                        passphrase = passChars
+                    )
+                } finally {
+                    passChars?.fill('\u0000')
+                }
+            }
+            _evidenceVaultUiState.update { cur ->
+                cur.copy(
+                    verifyingEvidenceId = null,
+                    integrityResults = cur.integrityResults + (item.evidenceId to result)
+                )
+            }
+            when (result) {
+                is VaultIntegrityResult.Verified ->
+                    showMessage("Integrity verified: AES-256-GCM tag & SHA-256 digest match (${result.decryptedByteCount} bytes).")
+                is VaultIntegrityResult.PassphraseRequired ->
+                    showMessage(result.message)
+                is VaultIntegrityResult.Failed ->
+                    showMessage("Integrity check failed: ${result.reason}")
+            }
+        }
+    }
+
+    fun openDecryptedEvidencePreview(item: EvidenceVaultItem, passphraseOverride: String? = null) {
+        if (!item.localFileExists) {
+            showMessage("Encrypted file is only in cloud backup. Tap Restore first.")
+            return
+        }
+        viewModelScope.launch {
+            val passChars = passphraseOverride?.trim()?.takeIf { it.isNotEmpty() }?.toCharArray()
+                ?: sessionVaultPassphrase?.copyOf()
+            val preview = withContext(Dispatchers.IO) {
+                try {
+                    val encFile = File(item.localFilePath)
+                    val rawBytes = encFile.readBytes()
+                    if (EvidenceVaultCrypto.isPassphraseEncryptedPayload(rawBytes) && (passChars == null || passChars.isEmpty())) {
+                        return@withContext DecryptedEvidencePreview.PassphraseRequired(item.evidenceId, item.title)
+                    }
+                    val plainBytes = EvidenceVaultCrypto.decryptVaultFileSmart(appContext, encFile, passChars)
+                    when (item.mediaType.uppercase()) {
+                        "AUDIO" -> DecryptedEvidencePreview.Audio(
+                            evidenceId = item.evidenceId,
+                            title = item.title,
+                            audioBytes = plainBytes,
+                            durationSec = item.durationSec
+                        )
+                        "PHOTO" -> DecryptedEvidencePreview.Photo(
+                            evidenceId = item.evidenceId,
+                            title = item.title,
+                            imageBytes = plainBytes
+                        )
+                        "LOCATION_HISTORY" -> {
+                            val trail = EvidenceLocationTrailCodec.decodeFromUtf8Bytes(plainBytes)
+                            if (trail != null) {
+                                DecryptedEvidencePreview.LocationHistory(
+                                    evidenceId = item.evidenceId,
+                                    title = item.title,
+                                    snapshot = trail
+                                )
+                            } else {
+                                DecryptedEvidencePreview.Error(
+                                    item.evidenceId,
+                                    item.title,
+                                    "Decrypted location trail payload could not be parsed."
+                                )
+                            }
+                        }
+                        else -> DecryptedEvidencePreview.Error(
+                            item.evidenceId,
+                            item.title,
+                            "In-app preview is available for Audio, Photos, and Location History. Use Authorized Export for video clips."
+                        )
+                    }
+                } catch (e: Exception) {
+                    val reason = if (e.javaClass.simpleName.contains("AEADBadTag", ignoreCase = true)) {
+                        "Decryption failed — wrong recovery passphrase or encrypted with another device's Hardware Keystore."
+                    } else {
+                        e.localizedMessage ?: "Unable to decrypt evidence item."
+                    }
+                    DecryptedEvidencePreview.Error(item.evidenceId, item.title, reason)
+                } finally {
+                    passChars?.fill('\u0000')
+                }
+            }
+            _decryptedEvidencePreview.value = preview
+        }
+    }
+
+    fun closeDecryptedEvidencePreview() {
+        _decryptedEvidencePreview.value = null
+    }
+
+    fun buildEvidenceShareIntent(item: EvidenceVaultItem): Intent? {
+        if (!item.localFileExists) return null
+        val file = File(item.localFilePath)
+        if (!file.exists()) return null
+        return EvidenceVaultCrypto.createAuthorizedShareIntent(appContext, file, item.title)
     }
 
     fun buildEvidenceShareIntent(item: LocalEvidenceEntity): Intent? {
@@ -3427,12 +4440,29 @@ class SafeHerViewModel(
         return EvidenceVaultCrypto.createAuthorizedShareIntent(appContext, file, item.title)
     }
 
-    fun deleteLocalEvidence(item: LocalEvidenceEntity) {
+    fun deleteEvidenceItem(item: EvidenceVaultItem) {
         viewModelScope.launch {
-            File(item.filePath).delete()
+            if (item.localFilePath.isNotBlank()) {
+                withContext(Dispatchers.IO) { runCatching { File(item.localFilePath).delete() } }
+            }
             dao.deleteEvidence(item.evidenceId)
-            showMessage("Evidence item deleted from device vault.")
+            _evidenceVaultUiState.update { cur ->
+                cur.copy(integrityResults = cur.integrityResults - item.evidenceId)
+            }
+            if (isCloudSignedIn) {
+                if (item.storageUrl.isNotBlank()) {
+                    storageRepo.deleteByStorageUrl(item.storageUrl)
+                }
+                cloudRepo.deleteEvidenceMetadata(item.evidenceId)
+            }
+            showMessage("Encrypted evidence permanently deleted from device and cloud vault.")
         }
+    }
+
+    fun deleteLocalEvidence(item: LocalEvidenceEntity) {
+        deleteEvidenceItem(
+            EvidenceVaultItem.mergeLocalAndCloud(listOf(item), emptyList()).first()
+        )
     }
 
     // --- MODULE 1 & 15: PROFILE, SECURITY PIN & SETTINGS (Optimistic UI + Security Validation) ---
@@ -3776,10 +4806,15 @@ class SafeHerViewModel(
         val cloudRes = if (isCloudSignedIn) cloudRepo.deleteAccountData() else Result.success(Unit)
 
         // 3. Wipe local SQLite (Room), encrypted DataStore preferences, caches, encrypted vault files, and offline map tiles
+        sessionVaultPassphrase?.fill('\u0000')
+        sessionVaultPassphrase = null
+        _evidenceVaultUiState.value = EvidenceVaultUiState()
+        _decryptedEvidencePreview.value = null
         dao.clearAllTablesInTransaction()
         prefsStore.clearAll()
         RenderedFragmentCache.shared.invalidateAll()
         runCatching { EvidenceVaultCrypto.vaultDirectory(appContext).deleteRecursively() }
+        runCatching { EvidenceVaultCrypto.cameraCaptureDirectory(appContext).deleteRecursively() }
         runCatching { File(appContext.filesDir, "offline_maps").deleteRecursively() }
 
         // 4. Best-effort deletion of the Firebase Auth user account (if recently authenticated)
@@ -3843,6 +4878,8 @@ class SafeHerViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        sessionVaultPassphrase?.fill('\u0000')
+        sessionVaultPassphrase = null
         sosTimerJob?.cancel()
         journeyTimerJob?.cancel()
         hardwareMonitor.stopMonitoring()

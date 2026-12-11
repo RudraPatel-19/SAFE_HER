@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.GppGood
@@ -31,9 +32,11 @@ import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +81,9 @@ import com.example.ui.theme.BrandSuccessDark
 import com.example.ui.theme.BrandSuccessSoft
 import com.example.viewmodel.ActiveJourneyUiState
 import com.example.viewmodel.ActiveSosState
+import com.example.viewmodel.CloudSyncMode
+import com.example.viewmodel.CloudSyncStatus
+import com.example.viewmodel.resolveDisplayName
 import java.util.Calendar
 
 private data class QuickFeatureCardData(
@@ -120,15 +127,24 @@ fun HomeDashboardScreen(
     onOpenNotifications: () -> Unit,
     downloadedMapsCount: Int = 0,
     onOpenOfflineMaps: () -> Unit = {},
-    languageCode: String = "en"
+    languageCode: String = "en",
+    cloudSyncStatus: CloudSyncStatus = CloudSyncStatus(),
+    pendingOfflineSyncCount: Int = 0,
+    isLocalOfflineMode: Boolean = false,
+    onRetryCloudSync: () -> Unit = {}
 ) {
     val isHindi = languageCode == "hi"
     val isGujarati = languageCode == "gu"
-    val firstName = userProfile?.fullName
-        ?.trim()
-        ?.substringBefore(" ")
-        ?.ifBlank { "Friend" } ?: "Friend"
-    val initials = firstName.take(1).uppercase()
+    val resolvedName = resolveDisplayName(
+        explicitName = userProfile?.fullName.orEmpty(),
+        email = userProfile?.email.orEmpty(),
+        isCloudSignedIn = !isLocalOfflineMode
+    )
+    val firstName = resolvedName
+        .trim()
+        .substringBefore(" ")
+        .ifBlank { resolvedName }
+    val initials = firstName.take(1).uppercase().ifBlank { "S" }
 
     val greeting = remember(languageCode) {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
@@ -392,6 +408,90 @@ fun HomeDashboardScreen(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // 2b. Subtle, non-intrusive Cloud Sync Status indicator (shown ONLY when relevant, never during discreet Duress SOS)
+        val showSyncNotice = !activeSos.discreetMode && !isLocalOfflineMode && (
+            cloudSyncStatus.mode == CloudSyncMode.SYNCING ||
+                cloudSyncStatus.mode == CloudSyncMode.PERMISSION_ERROR ||
+                cloudSyncStatus.mode == CloudSyncMode.AUTH_REQUIRED ||
+                cloudSyncStatus.mode == CloudSyncMode.TRANSIENT_ERROR ||
+                (!hardwareStatus.online && pendingOfflineSyncCount > 0)
+            )
+        if (showSyncNotice) {
+            item {
+                val isErrorNotice = cloudSyncStatus.mode == CloudSyncMode.PERMISSION_ERROR ||
+                    cloudSyncStatus.mode == CloudSyncMode.AUTH_REQUIRED
+                val noticeBg = if (isErrorNotice) {
+                    BrandEmergencySoft.copy(alpha = 0.7f)
+                } else {
+                    BrandPrimarySoft.copy(alpha = 0.7f)
+                }
+                val noticeFg = if (isErrorNotice) BrandEmergencyDark else BrandPrimaryDark
+                val noticeText = when {
+                    !hardwareStatus.online && pendingOfflineSyncCount > 0 ->
+                        "$pendingOfflineSyncCount safety item(s) saved locally · Will sync when online"
+                    cloudSyncStatus.mode == CloudSyncMode.SYNCING ->
+                        "Syncing safety data..."
+                    !cloudSyncStatus.message.isNullOrBlank() ->
+                        cloudSyncStatus.message
+                    else -> "Cloud sync paused"
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = noticeBg,
+                    border = BorderStroke(1.dp, noticeFg.copy(alpha = 0.22f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_cloud_sync_status_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    !hardwareStatus.online -> Icons.Filled.CloudOff
+                                    cloudSyncStatus.mode == CloudSyncMode.SYNCING -> Icons.Filled.Sync
+                                    else -> Icons.Filled.Refresh
+                                },
+                                contentDescription = "Cloud sync status",
+                                tint = noticeFg,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = noticeText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = noticeFg,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (cloudSyncStatus.canRetry && hardwareStatus.online) {
+                            TextButton(
+                                onClick = onRetryCloudSync,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("home_cloud_sync_retry_button")
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = noticeFg
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -1,7 +1,6 @@
 package com.example.core
 
 import android.util.Log
-import com.google.firebase.firestore.FirebaseFirestoreException
 
 data class SecurityAuditEvent(
     val timestampMs: Long,
@@ -27,8 +26,12 @@ object SafeHerSecurityLogger {
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]+") to "$1[REDACTED]",
         Regex("(?i)(password|passwd|pin|secret|token|apikey|api_key|authorization)\\s*[:=]\\s*\\S+") to "$1=[REDACTED]",
         Regex("\\bAIza[0-9A-Za-z\\-_]{20,}\\b") to "[REDACTED_KEY]",
+        Regex("\\bsb_secret_[0-9A-Za-z\\-_]{10,}\\b") to "[REDACTED_KEY]",
+        Regex("\\bsb_publishable_[0-9A-Za-z\\-_]{10,}\\b") to "[REDACTED_KEY]",
         Regex("\\bsk-[A-Za-z0-9]{16,}\\b") to "[REDACTED_KEY]",
         Regex("\\bghp_[A-Za-z0-9]{20,}\\b") to "[REDACTED_KEY]",
+        Regex("\\bsb_secret_[A-Za-z0-9_\\-]+\\b") to "[REDACTED_KEY]",
+        Regex("\\bsb_publishable_[A-Za-z0-9_\\-]+\\b") to "[REDACTED_KEY]",
         Regex("\\beyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\b") to "[REDACTED_JWT]",
         Regex("([A-Za-z0-9+_.-])[A-Za-z0-9+_.-]*@([A-Za-z0-9.-]+\\.[A-Za-z]{2,24})") to "$1***@$2"
     )
@@ -112,26 +115,16 @@ object SafeHerSecurityLogger {
      * Converts any internal exception into a safe, generic user-facing message
      * so production users never see stack traces, Firestore paths, or raw exception details.
      */
-    fun toPublicErrorMessage(error: Throwable?, fallback: String = "Something went wrong. Please try again."): String {
-        if (error == null) return fallback
-        if (error is AiQuotaExceededException) {
-            return error.publicMessage
-        }
-        if (error is FirebaseFirestoreException) {
-            return when (error.code) {
-                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                    "You don't have permission to complete this action. Please verify your account and try again."
-                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
-                    "Please sign in again to continue."
-                FirebaseFirestoreException.Code.UNAVAILABLE,
-                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
-                    "Service is temporarily unavailable. Your changes will retry when connection improves."
-                FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
-                    "Usage limit reached. Please wait a moment and try again."
-                else -> fallback
-            }
-        }
-        return fallback
+    fun toPublicErrorMessage(
+        error: Throwable?,
+        fallback: String = FirebaseErrorMapper.MSG_UNKNOWN_FALLBACK,
+        isDeviceOnline: Boolean = true
+    ): String {
+        return FirebaseErrorMapper.mapFirestoreError(
+            error = error,
+            isDeviceOnline = isDeviceOnline,
+            fallback = fallback
+        ).userMessage
     }
 
     fun recentEvents(): List<SecurityAuditEvent> = synchronized(lock) {

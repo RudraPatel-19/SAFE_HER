@@ -51,14 +51,15 @@ data class RealGeoPoint(
 data class RealPlaceItem(
     val id: String,
     val name: String,
-    val type: String, // POLICE, HOSPITAL, PHARMACY, FIRE_STATION, TRANSIT
+    val type: String, // POLICE, HOSPITAL, PHARMACY, FIRE_STATION, TRANSIT, VERIFIED_SAFE_PLACE, EMERGENCY_ASSISTANCE
     val phone: String,
     val address: String,
     val latitude: Double,
     val longitude: Double,
     val distanceMeters: Double,
     val etaMinutes: Int,
-    val open24x7: Boolean
+    val open24x7: Boolean,
+    val verifiedSource: Boolean = false
 ) {
     val distanceLabel: String
         get() = "${RealMapEngine.formatDistance(distanceMeters)} • $etaMinutes min walk"
@@ -108,7 +109,11 @@ data class RealRouteResult(
     val safetyScore: Int,
     val explanation: String,
     val travelMode: String = "Walking",
-    val routeProvider: String = "OSRM Foot Routing"
+    val routeProvider: String = "OSRM Foot Routing",
+    val isShortest: Boolean = false,
+    val riskyLocations: List<RouteRiskPoint> = emptyList(),
+    val nearbyEmergencyPlaces: List<RealPlaceItem> = emptyList(),
+    val safetyConfidence: DataConfidenceLevel = DataConfidenceLevel.INSUFFICIENT
 )
 
 /**
@@ -242,7 +247,8 @@ object RealMapEngine {
         if (polyline.isEmpty() || places.isEmpty()) return 0
         val sampled = samplePolyline(polyline, maxSamples = 60)
         return places.count { place ->
-            (place.type == "POLICE" || place.type == "HOSPITAL" || place.type == "FIRE_STATION") &&
+            val t = place.type.uppercase(Locale.US)
+            (t == "POLICE" || t == "HOSPITAL" || t == "FIRE_STATION" || t == "VERIFIED_SAFE_PLACE" || t == "EMERGENCY_ASSISTANCE") &&
                 sampled.any { pt ->
                     haversineMeters(pt.latitude, pt.longitude, place.latitude, place.longitude) <= radiusMeters
                 }
@@ -463,13 +469,18 @@ object RealMapEngine {
             val amenity = tags.str("amenity").lowercase(Locale.US)
             val healthcare = tags.str("healthcare").lowercase(Locale.US)
             val emergency = tags.str("emergency").lowercase(Locale.US)
+            val socialFacility = tags.str("social_facility").lowercase(Locale.US)
             val railway = tags.str("railway").lowercase(Locale.US)
             val type = when {
                 amenity == "police" -> "POLICE"
                 amenity == "hospital" -> "HOSPITAL"
+                amenity == "fire_station" -> "FIRE_STATION"
+                emergency == "ambulance_station" ||
+                    amenity == "rescue_station" ||
+                    (amenity == "social_facility" && (socialFacility == "shelter" || socialFacility == "outreach" || socialFacility == "crisis_center")) ->
+                    "EMERGENCY_ASSISTANCE"
                 amenity == "clinic" || healthcare == "clinic" || emergency == "yes" -> "EMERGENCY_MEDICAL"
                 amenity == "pharmacy" -> "PHARMACY"
-                amenity == "fire_station" -> "FIRE_STATION"
                 amenity == "bus_station" || railway == "station" || railway == "subway_entrance" -> "TRANSIT"
                 else -> continue
             }
@@ -477,9 +488,10 @@ object RealMapEngine {
             val fallbackName = when (type) {
                 "POLICE" -> "Police Station"
                 "HOSPITAL" -> "Hospital"
+                "FIRE_STATION" -> "Fire Station"
+                "EMERGENCY_ASSISTANCE" -> "Emergency Assistance Center"
                 "EMERGENCY_MEDICAL" -> "Medical Clinic / Emergency Care"
                 "PHARMACY" -> "Pharmacy"
-                "FIRE_STATION" -> "Fire Station"
                 else -> "Transit Station"
             }
             val name = tags.str("name").ifBlank { fallbackName }
@@ -504,10 +516,12 @@ object RealMapEngine {
             }
 
             val openingHours = tags.str("opening_hours")
-            val open24x7 = openingHours.contains("24/7") || type == "POLICE" || type == "HOSPITAL" || type == "FIRE_STATION"
+            val open24x7 = openingHours.contains("24/7") ||
+                type == "POLICE" || type == "HOSPITAL" || type == "FIRE_STATION" || type == "EMERGENCY_ASSISTANCE"
             val distance = haversineMeters(originLat, originLng, lat, lng)
             val eta = estimateWalkingEtaMinutes(distance)
             val id = "${el.str("type").ifBlank { "node" }}_${el.lngVal("id", i.toLong())}"
+            val verified = type == "POLICE" || type == "HOSPITAL" || type == "FIRE_STATION" || type == "EMERGENCY_ASSISTANCE"
 
             items += RealPlaceItem(
                 id = id,
@@ -519,11 +533,12 @@ object RealMapEngine {
                 longitude = lng,
                 distanceMeters = distance,
                 etaMinutes = eta,
-                open24x7 = open24x7
+                open24x7 = open24x7,
+                verifiedSource = verified
             )
         }
 
-        return items.sortedBy { it.distanceMeters }.take(40)
+        return items.sortedBy { it.distanceMeters }.take(50)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -531,7 +546,10 @@ object RealMapEngine {
         json: String,
         destinationName: String,
         heatPoints: List<CrimeHeatPoint>,
-        nearbyPlaces: List<RealPlaceItem>
+        nearbyPlaces: List<RealPlaceItem>,
+        reports: List<CommunityReport> = emptyList(),
+        activeEvents: List<EmergencyEventRecord> = emptyList(),
+        safetyZones: List<SafetyZoneArea> = emptyList()
     ): List<RealRouteResult> {
         val root = runCatching { LightweightJsonParser(json).parse() as? Map<String, Any?> }.getOrNull() ?: return emptyList()
         if (!root.str("code").equals("Ok", ignoreCase = true)) return emptyList()
@@ -592,18 +610,54 @@ object RealMapEngine {
 
             val warnings = countWarningsNearPolyline(polyline, heatPoints)
             val safeSupportCount = countSafePlacesNearPolyline(polyline, nearbyPlaces)
-            val score = (88 - (warnings * 14) + min(10, safeSupportCount * 3)).coerceIn(30, 98)
+            val emergencyPlacesAlongRoute = SafetyZoneEngine.findEmergencyPlacesAlongRoute(polyline, nearbyPlaces)
+            val riskyPoints = if (reports.isNotEmpty() || activeEvents.isNotEmpty() || safetyZones.isNotEmpty()) {
+                SafetyZoneEngine.findRiskyLocationsAlongRoute(
+                    polyline = polyline,
+                    reports = reports,
+                    activeEvents = activeEvents,
+                    zones = safetyZones
+                )
+            } else {
+                val sampled = samplePolyline(polyline, maxSamples = 60)
+                heatPoints.filter { hp ->
+                    !hp.isSafeHaven && sampled.any { pt ->
+                        haversineMeters(pt.latitude, pt.longitude, hp.latitude, hp.longitude) <= 250.0
+                    }
+                }.map { hp ->
+                    RouteRiskPoint(
+                        id = "risk_${hp.id}",
+                        latitude = hp.latitude,
+                        longitude = hp.longitude,
+                        label = hp.label,
+                        severity = hp.severity,
+                        reason = "${hp.category.replace('_', ' ')} (${hp.severity})"
+                    )
+                }
+            }
+
+            val effectiveWarnings = max(warnings, riskyPoints.size)
+            val signalTotal = effectiveWarnings + emergencyPlacesAlongRoute.size
+            val confidence = when {
+                signalTotal >= 4 -> DataConfidenceLevel.HIGH
+                signalTotal >= 2 -> DataConfidenceLevel.MEDIUM
+                signalTotal == 1 -> DataConfidenceLevel.LOW
+                else -> DataConfidenceLevel.INSUFFICIENT
+            }
+            val score = (88 - (effectiveWarnings * 14) + min(10, safeSupportCount * 3)).coerceIn(30, 98)
             val etaMinutes = max(1, (durationSec / 60.0).roundToInt())
             val distanceKm = (distanceMeters / 100.0).roundToInt() / 10.0
 
             val explanation = buildString {
-                if (warnings == 0) {
-                    append("Zero active community incident reports within 250m of this route.")
+                if (effectiveWarnings == 0 && emergencyPlacesAlongRoute.isEmpty()) {
+                    append("Limited verified safety data along this corridor. Stay on well-lit main roads.")
+                } else if (effectiveWarnings == 0) {
+                    append("Zero active risk reports within 250m of this route.")
                 } else {
-                    append("$warnings community incident report(s) within 250m along this route.")
+                    append("$effectiveWarnings reported risk location(s) highlighted along this route.")
                 }
-                if (safeSupportCount > 0) {
-                    append(" Passes near $safeSupportCount emergency/safety landmark(s).")
+                if (emergencyPlacesAlongRoute.isNotEmpty()) {
+                    append(" Passes near ${emergencyPlacesAlongRoute.size} emergency/safe location(s).")
                 }
             }
 
@@ -615,30 +669,34 @@ object RealMapEngine {
                 etaMinutes = etaMinutes,
                 polyline = polyline,
                 steps = steps.ifEmpty { listOf("Follow mapped route to $destinationName (${formatDistance(distanceMeters)})") },
-                heatmapWarnings = warnings,
-                nearbySafePlacesCount = safeSupportCount,
+                heatmapWarnings = effectiveWarnings,
+                nearbySafePlacesCount = max(safeSupportCount, emergencyPlacesAlongRoute.size),
                 safetyScore = score,
-                explanation = explanation
+                explanation = explanation,
+                riskyLocations = riskyPoints,
+                nearbyEmergencyPlaces = emergencyPlacesAlongRoute,
+                safetyConfidence = confidence
             )
         }
 
         if (parsed.isEmpty()) return emptyList()
 
-        // Sort safest first; assign accurate labels based on actual safetyScore & ETA
+        // Sort safest first; identify shortest route accurately for side-by-side comparison
         val sorted = parsed.sortedWith(compareByDescending<RealRouteResult> { it.safetyScore }.thenBy { it.etaMinutes })
-        val fastestId = parsed.minByOrNull { it.etaMinutes }?.id
+        val shortestId = parsed.minWithOrNull(compareBy<RealRouteResult> { it.distanceKm }.thenBy { it.etaMinutes })?.id
         return sorted.mapIndexed { idx, r ->
+            val isShortest = r.id == shortestId
             val type = when {
                 idx == 0 -> "SAFEST_LIT"
-                r.id == fastestId -> "FASTEST"
+                isShortest -> "FASTEST"
                 else -> "BALANCED"
             }
-            val label = when (type) {
-                "SAFEST_LIT" -> "Safest Route (${r.heatmapWarnings} alerts)"
-                "FASTEST" -> "Fastest Route (${r.etaMinutes} min)"
+            val label = when {
+                type == "SAFEST_LIT" -> "Safest Route (${r.heatmapWarnings} alerts)"
+                type == "FASTEST" -> "Shortest Route (${r.etaMinutes} min)"
                 else -> "Alternative Route ${idx + 1}"
             }
-            r.copy(routeType = type, label = label)
+            r.copy(routeType = type, label = label, isShortest = isShortest)
         }
     }
 }
@@ -866,10 +924,11 @@ class RealMapDataService(
 
         val query = buildString {
             append("[out:json][timeout:12];(")
-            append("nwr[\"amenity\"~\"^(police|hospital|clinic|pharmacy|fire_station|bus_station)$\"](around:$radiusMeters,$lat,$lng);")
+            append("nwr[\"amenity\"~\"^(police|hospital|clinic|pharmacy|fire_station|bus_station|rescue_station|social_facility)$\"](around:$radiusMeters,$lat,$lng);")
+            append("nwr[\"emergency\"=\"ambulance_station\"](around:$radiusMeters,$lat,$lng);")
             append("nwr[\"healthcare\"=\"clinic\"](around:$radiusMeters,$lat,$lng);")
             append("nwr[\"railway\"~\"^(station|subway_entrance)$\"](around:$radiusMeters,$lat,$lng);")
-            append(");out center 60;")
+            append(");out center 80;")
         }
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
 
@@ -916,7 +975,8 @@ class RealMapDataService(
         destinationName: String,
         reports: List<CommunityReport>,
         activeEvents: List<EmergencyEventRecord>,
-        nearbyPlaces: List<RealPlaceItem>
+        nearbyPlaces: List<RealPlaceItem>,
+        safetyZones: List<SafetyZoneArea> = emptyList()
     ): Result<List<RealRouteResult>> = withContext(Dispatchers.IO) {
         if (!RealMapEngine.isUsableRealCoordinate(originLat, originLng) ||
             !RealMapEngine.isUsableRealCoordinate(destLat, destLng)
@@ -925,7 +985,7 @@ class RealMapDataService(
         }
 
         val heatPoints = RealMapEngine.computeCrimeHeatmapPoints(reports, activeEvents)
-        val cacheKey = "${(originLat * 1000).roundToInt()}_${(originLng * 1000).roundToInt()}_${(destLat * 1000).roundToInt()}_${(destLng * 1000).roundToInt()}_${heatPoints.size}"
+        val cacheKey = "${(originLat * 1000).roundToInt()}_${(originLng * 1000).roundToInt()}_${(destLat * 1000).roundToInt()}_${(destLng * 1000).roundToInt()}_${heatPoints.size}_${safetyZones.size}"
         val now = System.currentTimeMillis()
         routeCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let {
             return@withContext Result.success(it.value)
@@ -945,7 +1005,7 @@ class RealMapDataService(
                     for ((baseUrl, travelMode, providerLabel) in providers) {
                         val url = String.format(
                             Locale.US,
-                            "%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=true",
+                            "%s/%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true&alternatives=3",
                             baseUrl, originLng, originLat, destLng, destLat
                         )
                         try {
@@ -953,12 +1013,66 @@ class RealMapDataService(
                             if (body == null) {
                                 lastError = IllegalStateException("$providerLabel HTTP $code")
                             } else {
-                                val routes = RealMapEngine.parseOsrmRoutesJson(
+                                var routes = RealMapEngine.parseOsrmRoutesJson(
                                     json = body,
                                     destinationName = destinationName,
                                     heatPoints = heatPoints,
-                                    nearbyPlaces = nearbyPlaces
+                                    nearbyPlaces = nearbyPlaces,
+                                    reports = reports,
+                                    activeEvents = activeEvents,
+                                    safetyZones = safetyZones
                                 ).map { it.copy(travelMode = travelMode, routeProvider = providerLabel) }
+
+                                // If OSRM returned only 1 route and it crosses a reported risk spot, try a genuine detour via nearest verified safe place
+                                if (routes.size == 1 && routes.first().heatmapWarnings > 0) {
+                                    val midLat = (originLat + destLat) / 2.0
+                                    val midLng = (originLng + destLng) / 2.0
+                                    val detourAnchor = nearbyPlaces
+                                        .filter { it.verifiedSource && RealMapEngine.haversineMeters(midLat, midLng, it.latitude, it.longitude) <= 2500.0 }
+                                        .minByOrNull { RealMapEngine.haversineMeters(midLat, midLng, it.latitude, it.longitude) }
+                                    if (detourAnchor != null) {
+                                        val detourUrl = String.format(
+                                            Locale.US,
+                                            "%s/%.6f,%.6f;%.6f,%.6f;%.6f,%.6f?overview=full&geometries=geojson&steps=true",
+                                            baseUrl,
+                                            originLng, originLat,
+                                            detourAnchor.longitude, detourAnchor.latitude,
+                                            destLng, destLat
+                                        )
+                                        val (_, detourBody) = runCatching { executeCompressedJsonGet(detourUrl) }.getOrDefault(0 to null)
+                                        if (detourBody != null) {
+                                            val detourRoutes = RealMapEngine.parseOsrmRoutesJson(
+                                                json = detourBody,
+                                                destinationName = destinationName,
+                                                heatPoints = heatPoints,
+                                                nearbyPlaces = nearbyPlaces,
+                                                reports = reports,
+                                                activeEvents = activeEvents,
+                                                safetyZones = safetyZones
+                                            ).map { it.copy(id = "osrm_safe_detour", travelMode = travelMode, routeProvider = providerLabel) }
+                                            if (detourRoutes.isNotEmpty()) {
+                                                val combined = (routes + detourRoutes.first())
+                                                    .sortedWith(compareByDescending<RealRouteResult> { it.safetyScore }.thenBy { it.etaMinutes })
+                                                val shortestId = combined.minWithOrNull(compareBy<RealRouteResult> { it.distanceKm }.thenBy { it.etaMinutes })?.id
+                                                routes = combined.mapIndexed { idx, r ->
+                                                    val isShortest = r.id == shortestId
+                                                    val type = when {
+                                                        idx == 0 -> "SAFEST_LIT"
+                                                        isShortest -> "FASTEST"
+                                                        else -> "BALANCED"
+                                                    }
+                                                    val label = when {
+                                                        type == "SAFEST_LIT" -> "Safest Route (${r.heatmapWarnings} alerts)"
+                                                        type == "FASTEST" -> "Shortest Route (${r.etaMinutes} min)"
+                                                        else -> "Alternative Route ${idx + 1}"
+                                                    }
+                                                    r.copy(routeType = type, label = label, isShortest = isShortest)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if (routes.isNotEmpty()) {
                                     routeCache[cacheKey] = TimedCacheEntry(routes, now + 3 * 60_000L)
                                     return@execute routes

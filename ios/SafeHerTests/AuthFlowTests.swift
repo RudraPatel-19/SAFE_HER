@@ -108,11 +108,11 @@ final class AuthFlowTests: XCTestCase {
         XCTAssertTrue(returning.isPrivateRelayEmail)
         XCTAssertTrue(returning.profileCompleted)
 
-        // Verify Firestore serialization matches rules allow-list & omits credentials
-        let payload = returning.toFirestoreData(isCreate: true)
-        XCTAssertEqual(payload["authProvider"] as? String, "apple.com")
-        XCTAssertEqual(payload["accountStatus"] as? String, "ACTIVE")
-        XCTAssertEqual(payload["isPrivateRelayEmail"] as? Bool, true)
+        // Verify Supabase row serialization matches PostgreSQL schema & omits credentials
+        let payload = returning.toSupabaseRow(isCreate: true)
+        XCTAssertEqual(payload["auth_provider"] as? String, "apple.com")
+        XCTAssertEqual(payload["account_status"] as? String, "ACTIVE")
+        XCTAssertEqual(payload["is_private_relay_email"] as? Bool, true)
         XCTAssertNil(payload["password"])
         XCTAssertNil(payload["idToken"])
         XCTAssertNil(payload["rawNonce"])

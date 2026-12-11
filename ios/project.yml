@@ -10,6 +10,9 @@ packages:
   Firebase:
     url: https://github.com/firebase/firebase-ios-sdk.git
     exactVersion: 11.10.0
+  Supabase:
+    url: https://github.com/supabase/supabase-swift.git
+    from: 2.25.0
 
 settings:
   base:
@@ -28,8 +31,9 @@ targets:
       - path: SafeHer
         excludes:
           - "**/*.md"
-    info:
-      path: SafeHer/Resources/Info.plist
+          - "Resources/Info.plist"
+          - "Resources/SafeHer.entitlements"
+          - "Resources/SafeHerRelease.entitlements"
     settings:
       base:
         # Replace <ios-bundle-id> with the iOS Bundle ID registered in your Firebase project.
@@ -48,13 +52,11 @@ targets:
       - package: Firebase
         product: FirebaseAuth
       - package: Firebase
-        product: FirebaseFirestore
-      - package: Firebase
         product: FirebaseAppCheck
       - package: Firebase
         product: FirebaseMessaging
-      - package: Firebase
-        product: FirebaseStorage
+      - package: Supabase
+        product: Supabase
 
   SafeHerTests:
     type: bundle.unit-test

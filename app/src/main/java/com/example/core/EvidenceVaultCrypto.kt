@@ -11,17 +11,43 @@ import androidx.core.content.edit
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 private const val VAULT_TAG = "EvidenceVaultCrypto"
 private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 private const val VAULT_KEY_ALIAS = "safeher_evidence_vault_aes256_v2"
 private const val LEGACY_PREFS_NAME = "safeher_vault_key_store"
+private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
+private const val PBKDF2_ITERATIONS = 120_000
+private const val PASSPHRASE_SALT_BYTES = 16
+private const val GCM_IV_BYTES = 12
+private const val GCM_TAG_BITS = 128
+
+data class VaultEncryptResult(
+    val file: File,
+    val checksumSha256: String,
+    val fileSizeBytes: Long,
+    val encryptionMode: String,
+    val encryptedBytes: ByteArray
+)
+
+sealed class VaultIntegrityResult {
+    data class Verified(val decryptedByteCount: Int, val encryptionMode: String) : VaultIntegrityResult()
+    data class PassphraseRequired(val message: String) : VaultIntegrityResult()
+    data class Failed(val reason: String) : VaultIntegrityResult()
+}
 
 object EvidenceVaultCrypto {
+
+    private val PASSPHRASE_MAGIC = byteArrayOf('S'.code.toByte(), 'H'.code.toByte(), 'P'.code.toByte(), '1'.code.toByte())
+    private val secureRandom = SecureRandom()
 
     /**
      * Loads or generates a hardware-backed AES-256-GCM key inside Android Keystore.
@@ -60,6 +86,35 @@ object EvidenceVaultCrypto {
         return dir
     }
 
+    fun cameraCaptureDirectory(context: Context): File {
+        val dir = File(context.cacheDir, "camera_captures")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    /**
+     * Creates a confined temporary camera capture file inside cacheDir/camera_captures/
+     * and returns both the file and its FileProvider URI. Callers must encrypt and delete
+     * the temporary file immediately after capture.
+     */
+    fun createTemporaryCameraCaptureUri(context: Context): Pair<File, Uri> {
+        val dir = cameraCaptureDirectory(context)
+        // Purge any orphaned temporary captures older than 30 minutes
+        val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+        dir.listFiles()?.forEach { old ->
+            if (old.isFile && old.lastModified() < cutoff) {
+                runCatching { old.delete() }
+            }
+        }
+        val tempFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            tempFile
+        )
+        return tempFile to uri
+    }
+
     /**
      * Resolves [fileName] strictly inside [baseDir] using canonical path verification
      * to prevent directory traversal (`../`) escapes.
@@ -87,12 +142,63 @@ object EvidenceVaultCrypto {
     }
 
     internal fun decryptWithKey(key: SecretKey, payload: ByteArray): ByteArray {
-        require(payload.size > 12) { "Corrupted encrypted evidence payload." }
-        val iv = payload.copyOfRange(0, 12)
-        val ciphertext = payload.copyOfRange(12, payload.size)
+        require(payload.size > GCM_IV_BYTES) { "Corrupted encrypted evidence payload." }
+        val iv = payload.copyOfRange(0, GCM_IV_BYTES)
+        val ciphertext = payload.copyOfRange(GCM_IV_BYTES, payload.size)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         return cipher.doFinal(ciphertext)
+    }
+
+    fun isPassphraseEncryptedPayload(payload: ByteArray): Boolean {
+        if (payload.size <= PASSPHRASE_MAGIC.size + PASSPHRASE_SALT_BYTES + GCM_IV_BYTES) return false
+        return payload[0] == PASSPHRASE_MAGIC[0] &&
+            payload[1] == PASSPHRASE_MAGIC[1] &&
+            payload[2] == PASSPHRASE_MAGIC[2] &&
+            payload[3] == PASSPHRASE_MAGIC[3]
+    }
+
+    private fun derivePassphraseKey(passphrase: CharArray, salt: ByteArray): SecretKey {
+        val spec = PBEKeySpec(passphrase, salt, PBKDF2_ITERATIONS, 256)
+        return try {
+            val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
+            val keyBytes = factory.generateSecret(spec).encoded
+            try {
+                SecretKeySpec(keyBytes, "AES")
+            } finally {
+                keyBytes.fill(0)
+            }
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    /**
+     * Encrypts [plainBytes] using PBKDF2-HMAC-SHA256 + AES-256-GCM so encrypted cloud backups
+     * remain zero-knowledge to the server yet portable across devices with the user's passphrase.
+     * Envelope format: [4-byte magic 'SHP1'][16-byte random salt][12-byte GCM IV][ciphertext + tag].
+     */
+    fun encryptWithPassphrase(passphrase: CharArray, plainBytes: ByteArray): ByteArray {
+        require(passphrase.size >= 8) { "Vault recovery passphrase must be at least 8 characters." }
+        val salt = ByteArray(PASSPHRASE_SALT_BYTES).also { secureRandom.nextBytes(it) }
+        val key = derivePassphraseKey(passphrase, salt)
+        val ivAndCipher = encryptWithKey(key, plainBytes)
+        return ByteArray(PASSPHRASE_MAGIC.size + salt.size + ivAndCipher.size).apply {
+            System.arraycopy(PASSPHRASE_MAGIC, 0, this, 0, PASSPHRASE_MAGIC.size)
+            System.arraycopy(salt, 0, this, PASSPHRASE_MAGIC.size, salt.size)
+            System.arraycopy(ivAndCipher, 0, this, PASSPHRASE_MAGIC.size + salt.size, ivAndCipher.size)
+        }
+    }
+
+    fun decryptWithPassphrase(passphrase: CharArray, payload: ByteArray): ByteArray {
+        require(isPassphraseEncryptedPayload(payload)) { "Not a passphrase-encrypted evidence envelope." }
+        require(passphrase.isNotEmpty()) { "Vault recovery passphrase is required." }
+        val saltStart = PASSPHRASE_MAGIC.size
+        val ivStart = saltStart + PASSPHRASE_SALT_BYTES
+        val salt = payload.copyOfRange(saltStart, ivStart)
+        val ivAndCipher = payload.copyOfRange(ivStart, payload.size)
+        val key = derivePassphraseKey(passphrase, salt)
+        return decryptWithKey(key, ivAndCipher)
     }
 
     fun encryptBytesToVault(
@@ -100,13 +206,38 @@ object EvidenceVaultCrypto {
         fileName: String,
         plainBytes: ByteArray
     ): Pair<File, String> {
-        val key = getOrCreateVaultKey(context)
-        val payload = encryptWithKey(key, plainBytes)
+        val result = encryptBytesToVaultWithMode(context, fileName, plainBytes, cloudPassphrase = null)
+        return result.file to result.checksumSha256
+    }
 
+    fun encryptBytesToVaultWithMode(
+        context: Context,
+        fileName: String,
+        plainBytes: ByteArray,
+        cloudPassphrase: CharArray? = null
+    ): VaultEncryptResult {
+        val usePassphrase = cloudPassphrase != null && cloudPassphrase.size >= 8
+        val payload = if (usePassphrase) {
+            encryptWithPassphrase(cloudPassphrase!!, plainBytes)
+        } else {
+            val key = getOrCreateVaultKey(context)
+            encryptWithKey(key, plainBytes)
+        }
+        val mode = if (usePassphrase) {
+            EvidenceEncryptionMode.PASSPHRASE_AES256_GCM
+        } else {
+            EvidenceEncryptionMode.DEVICE_KEYSTORE_AES256_GCM
+        }
         val outFile = resolveConfinedFile(vaultDirectory(context), fileName)
         outFile.writeBytes(payload)
         val checksum = sha256Hex(plainBytes)
-        return outFile to checksum
+        return VaultEncryptResult(
+            file = outFile,
+            checksumSha256 = checksum,
+            fileSizeBytes = payload.size.toLong(),
+            encryptionMode = mode,
+            encryptedBytes = payload
+        )
     }
 
     fun decryptVaultFile(context: Context, encryptedFile: File): ByteArray {
@@ -116,10 +247,109 @@ object EvidenceVaultCrypto {
         return decryptWithKey(key, raw)
     }
 
-    fun encryptExistingFileInPlace(context: Context, rawFile: File, targetFileName: String): Pair<File, String> {
+    fun decryptVaultFileSmart(
+        context: Context,
+        encryptedFile: File,
+        passphrase: CharArray? = null
+    ): ByteArray {
+        val confined = resolveConfinedFile(vaultDirectory(context), encryptedFile.name)
+        val raw = confined.readBytes()
+        return if (isPassphraseEncryptedPayload(raw)) {
+            require(passphrase != null && passphrase.isNotEmpty()) {
+                "Vault recovery passphrase required to decrypt this portable backup."
+            }
+            decryptWithPassphrase(passphrase, raw)
+        } else {
+            val key = getOrCreateVaultKey(context)
+            decryptWithKey(key, raw)
+        }
+    }
+
+    fun writeCiphertextToVault(
+        context: Context,
+        fileName: String,
+        encryptedBytes: ByteArray
+    ): File {
+        require(encryptedBytes.size > GCM_IV_BYTES) { "Encrypted evidence blob is incomplete or empty." }
+        val target = resolveConfinedFile(vaultDirectory(context), fileName)
+        target.writeBytes(encryptedBytes)
+        return target
+    }
+
+    fun verifyVaultFileIntegrity(
+        context: Context,
+        encryptedFile: File,
+        expectedChecksum: String,
+        passphrase: CharArray? = null
+    ): VaultIntegrityResult {
+        return try {
+            val confined = resolveConfinedFile(vaultDirectory(context), encryptedFile.name)
+            if (!confined.exists()) {
+                return VaultIntegrityResult.Failed("Encrypted file is not present on this device.")
+            }
+            val raw = confined.readBytes()
+            val isPassphraseMode = isPassphraseEncryptedPayload(raw)
+            if (isPassphraseMode && (passphrase == null || passphrase.isEmpty())) {
+                return VaultIntegrityResult.PassphraseRequired(
+                    "Enter your Vault Recovery Passphrase to verify and decrypt this portable backup."
+                )
+            }
+            val plain = if (isPassphraseMode) {
+                decryptWithPassphrase(passphrase!!, raw)
+            } else {
+                decryptWithKey(getOrCreateVaultKey(context), raw)
+            }
+            val actualChecksum = sha256Hex(plain)
+            val matches = MessageDigest.isEqual(
+                actualChecksum.toByteArray(Charsets.UTF_8),
+                expectedChecksum.trim().lowercase().toByteArray(Charsets.UTF_8)
+            )
+            if (matches) {
+                VaultIntegrityResult.Verified(
+                    decryptedByteCount = plain.size,
+                    encryptionMode = if (isPassphraseMode) {
+                        EvidenceEncryptionMode.PASSPHRASE_AES256_GCM
+                    } else {
+                        EvidenceEncryptionMode.DEVICE_KEYSTORE_AES256_GCM
+                    }
+                )
+            } else {
+                VaultIntegrityResult.Failed("SHA-256 digest mismatch — file integrity check failed.")
+            }
+        } catch (e: Exception) {
+            VaultIntegrityResult.Failed(
+                if (e.javaClass.simpleName.contains("AEADBadTag", ignoreCase = true)) {
+                    "Authentication tag failed — wrong passphrase, different device keystore, or tampered file."
+                } else {
+                    e.localizedMessage ?: "Unable to verify encrypted evidence file."
+                }
+            )
+        }
+    }
+
+    fun encryptExistingFileInPlace(
+        context: Context,
+        rawFile: File,
+        targetFileName: String,
+        cloudPassphrase: CharArray? = null
+    ): Pair<File, String> {
         val bytes = if (rawFile.exists()) rawFile.readBytes() else ByteArray(0)
-        val result = encryptBytesToVault(context, targetFileName, bytes)
-        if (rawFile.exists() && rawFile.canonicalPath != result.first.canonicalPath) {
+        val result = encryptBytesToVaultWithMode(context, targetFileName, bytes, cloudPassphrase)
+        if (rawFile.exists() && rawFile.canonicalPath != result.file.canonicalPath) {
+            rawFile.delete()
+        }
+        return result.file to result.checksumSha256
+    }
+
+    fun encryptExistingFileInPlaceWithMode(
+        context: Context,
+        rawFile: File,
+        targetFileName: String,
+        cloudPassphrase: CharArray? = null
+    ): VaultEncryptResult {
+        val bytes = if (rawFile.exists()) rawFile.readBytes() else ByteArray(0)
+        val result = encryptBytesToVaultWithMode(context, targetFileName, bytes, cloudPassphrase)
+        if (rawFile.exists() && rawFile.canonicalPath != result.file.canonicalPath) {
             rawFile.delete()
         }
         return result

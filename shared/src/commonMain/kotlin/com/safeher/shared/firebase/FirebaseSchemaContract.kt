@@ -5,7 +5,17 @@ package com.safeher.shared.firebase
  * server-rule allowlist normalizers across Android and iOS.
  */
 object FirebaseSchemaContract {
+    /**
+     * Active named Cloud Firestore database ID provisioned for SafeHer across Android,
+     * iOS, Shared KMP, and Cloud Functions. Must never fall back to `(default)`.
+     */
     const val FIRESTORE_DATABASE_ID =
+        "ai-studio-android-safeher-b519f8cc-8aa9-47b4-bc11-697107237f02"
+
+    /**
+     * Previous pre-reprovisioning named database ID retained only for migration/override reference.
+     */
+    const val LEGACY_FIRESTORE_DATABASE_ID =
         "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c"
 
     const val COLLECTION_USERS = "users"

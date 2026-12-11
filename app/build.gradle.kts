@@ -3,9 +3,11 @@ import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesS
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
+  alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
+  alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -33,6 +35,41 @@ android {
       .replace("\\", "\\\\")
       .replace("\"", "\\\"")
     buildConfigField("String", "CARTO_API_KEY", "\"$resolvedCartoKey\"")
+
+    val dotEnvMapsKey = if (dotEnvFile.exists()) {
+      dotEnvFile.readLines()
+        .firstOrNull { it.trim().startsWith("MAPS_API_KEY=") }
+        ?.substringAfter("=")
+        ?.trim()
+        ?.trim('"')
+    } else null
+    val resolvedMapsKey = (dotEnvMapsKey?.takeIf { it.isNotEmpty() }
+      ?: providers.environmentVariable("MAPS_API_KEY").orNull?.trim()?.trim('"')
+      ?: "")
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "MAPS_API_KEY", "\"$resolvedMapsKey\"")
+    manifestPlaceholders["MAPS_API_KEY"] = resolvedMapsKey
+
+    fun resolveDotEnvOrEnv(keyName: String): String {
+      val fromFile = if (dotEnvFile.exists()) {
+        dotEnvFile.readLines()
+          .firstOrNull { it.trim().startsWith("$keyName=") }
+          ?.substringAfter("=")
+          ?.trim()
+          ?.trim('"')
+      } else null
+      return (fromFile?.takeIf { it.isNotEmpty() }
+        ?: providers.environmentVariable(keyName).orNull?.trim()?.trim('"')
+        ?: "")
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+    }
+
+    val resolvedSupabaseUrl = resolveDotEnvOrEnv("SUPABASE_URL")
+    val resolvedSupabasePublishableKey = resolveDotEnvOrEnv("SUPABASE_PUBLISHABLE_KEY")
+    buildConfigField("String", "SUPABASE_URL", "\"$resolvedSupabaseUrl\"")
+    buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$resolvedSupabasePublishableKey\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -72,6 +109,7 @@ android {
     }
   }
   compileOptions {
+    isCoreLibraryDesugaringEnabled = true
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
@@ -104,6 +142,9 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("CARTO_API_KEY")
+  ignoreList.add("MAPS_API_KEY")
+  ignoreList.add("SUPABASE_URL")
+  ignoreList.add("SUPABASE_PUBLISHABLE_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -136,14 +177,22 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
+  coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(libs.firebase.ai)
-  implementation(libs.firebase.firestore)
+  // Firebase Firestore and Firebase Storage removed — SafeHer uses Supabase PostgreSQL & Storage
+  // authenticated with Firebase Auth third-party JWTs.
+  // implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.firebase.messaging)
-  implementation(libs.firebase.storage)
+  // implementation(libs.firebase.storage)
+  implementation(platform(libs.supabase.bom))
+  implementation(libs.supabase.postgrest)
+  implementation(libs.supabase.storage)
+  implementation(libs.ktor.client.okhttp)
+  implementation(libs.kotlinx.serialization.json)
   implementation(libs.firebase.appcheck.recaptcha)
   debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.androidx.biometric)
@@ -154,6 +203,8 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.play.services.location)
+  implementation(libs.play.services.maps)
+  implementation(libs.maps.compose)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

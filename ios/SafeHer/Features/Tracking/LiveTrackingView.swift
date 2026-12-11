@@ -1,9 +1,8 @@
-import FirebaseFirestore
 import SwiftUI
 import UIKit
 
 /// Dedicated Live Location Tracking, Location Sharing, Permission Management & Journey History screen.
-/// Mirrors Android's LiveTrackingScreen using real CoreLocation GPS and Cloud Firestore `location_shares` + `users/{uid}/journeys`.
+/// Mirrors Android's LiveTrackingScreen using real CoreLocation GPS and Supabase `live_location_shares` + `safe_journeys`.
 struct LiveTrackingView: View {
     @ObservedObject var locationService: LocationService
     @ObservedObject var profileViewModel: ProfileAndGuardiansViewModel
@@ -135,7 +134,7 @@ struct LiveTrackingView: View {
                     )
                 }
 
-                Text("Share your real-time GPS coordinates via Firestore `location_shares` with specific SafeHer email recipients for a bounded duration.")
+                Text("Share your real-time GPS coordinates via Supabase with specific SafeHer email recipients for a bounded duration.")
                     .font(.caption)
                     .foregroundStyle(SafeHerTheme.secondaryText)
 

@@ -1,5 +1,5 @@
-import FirebaseStorage
 import Foundation
+import Supabase
 
 enum StorageUploadError: LocalizedError {
     case unauthenticated
@@ -21,12 +21,18 @@ enum StorageUploadError: LocalizedError {
     }
 }
 
-/// Real Firebase Storage repository for iOS user avatars and community report attachments.
+/// Supabase Storage repository for iOS user avatars and community report attachments.
+/// Authenticated via Firebase ID token through `SafeHerSupabaseConfig` (never Firebase Storage).
 /// Enforces magic-byte file inspection, blocks disguised HTML/SVG/scripts/executables, and
-/// matches `/storage.rules` path & size constraints.
+/// matches Supabase `safeher-media` bucket RLS policies (`avatars/{uid}/...` and `community_reports/{uid}/...`).
 final class StorageRepository {
+    private let supabaseConfig: SafeHerSupabaseConfig
     private let maxAvatarBytes = 5 * 1024 * 1024
     private let maxReportMediaBytes = 25 * 1024 * 1024
+
+    init(supabaseConfig: SafeHerSupabaseConfig = .shared) {
+        self.supabaseConfig = supabaseConfig
+    }
 
     private struct VerifiedMedia {
         let mimeType: String
@@ -40,11 +46,14 @@ final class StorageRepository {
             throw StorageUploadError.fileTooLarge(maxMegabytes: 5)
         }
         let verified = try inspectUploadBytes(data, declaredContentType: contentType, allowVideo: false)
-        let ref = Storage.storage().reference().child("users/\(uid)/avatar/profile.\(verified.fileExtension)")
-        let metadata = StorageMetadata()
-        metadata.contentType = verified.mimeType
-        _ = try await ref.putDataAsync(data, metadata: metadata)
-        return try await ref.downloadURL()
+        let storagePath = "avatars/\(uid)/profile.\(verified.fileExtension)"
+        let bucket = try supabaseConfig.client().storage.from(SafeHerSupabaseConfig.mediaBucket)
+        _ = try await bucket.upload(
+            storagePath,
+            data: data,
+            options: FileOptions(contentType: verified.mimeType, upsert: true)
+        )
+        return try await bucket.createSignedURL(path: storagePath, expiresIn: 60 * 60 * 24 * 7)
     }
 
     func uploadCommunityReportMedia(
@@ -62,11 +71,14 @@ final class StorageRepository {
             throw StorageUploadError.fileTooLarge(maxMegabytes: 25)
         }
         let verified = try inspectUploadBytes(data, declaredContentType: contentType, allowVideo: true)
-        let ref = Storage.storage().reference().child("community_reports/\(uid)/\(safeReportId)/attachment.\(verified.fileExtension)")
-        let metadata = StorageMetadata()
-        metadata.contentType = verified.mimeType
-        _ = try await ref.putDataAsync(data, metadata: metadata)
-        return try await ref.downloadURL()
+        let storagePath = "community_reports/\(uid)/\(safeReportId)/attachment.\(verified.fileExtension)"
+        let bucket = try supabaseConfig.client().storage.from(SafeHerSupabaseConfig.mediaBucket)
+        _ = try await bucket.upload(
+            storagePath,
+            data: data,
+            options: FileOptions(contentType: verified.mimeType, upsert: true)
+        )
+        return try await bucket.createSignedURL(path: storagePath, expiresIn: 60 * 60 * 24 * 7)
     }
 
     private func isSafePathSegment(_ raw: String) -> Bool {

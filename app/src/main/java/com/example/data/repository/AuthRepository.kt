@@ -19,6 +19,7 @@ import com.example.auth.resendEmailVerificationSafe
 import com.example.auth.validateEmailLoginInput
 import com.example.auth.validateEmailRegistrationInput
 import com.example.core.AuthBruteForceProtector
+import com.example.core.FirebaseErrorMapper
 import com.example.core.SecurityInputValidator
 import com.example.core.ThrottleDecision
 import com.example.core.ValidationResult
@@ -44,7 +45,11 @@ sealed interface AuthOperationState {
     data object Idle : AuthOperationState
     data class Loading(val message: String) : AuthOperationState
     data class Success(val result: EmailAuthResult, val message: String) : AuthOperationState
-    data class Error(val message: String, val providerUnavailable: Boolean = false) : AuthOperationState
+    data class Error(
+        val message: String,
+        val providerUnavailable: Boolean = false,
+        val isProviderDisabled: Boolean = false
+    ) : AuthOperationState
 }
 
 /**
@@ -135,7 +140,17 @@ class FirebaseEmailPasswordAuthBackend(
                 }.onFailure { err ->
                     Log.w(AUTH_REPO_TAG, "Verification email warning: ${err::class.java.simpleName}")
                 }.isSuccess
+                // Force refresh ID token so Firebase Blocking Function custom claim (role: "authenticated")
+                // is active before initial Supabase user_profiles creation.
+                runCatching {
+                    user.getIdToken(true).await()
+                }.onFailure { err ->
+                    Log.w(AUTH_REPO_TAG, "Initial ID token refresh warning: ${err::class.java.simpleName}")
+                }
             }
+            // Force a Firebase ID token refresh right after registration so any custom claim
+            // (e.g., { role: "authenticated" } for Supabase Third-Party Auth) is active immediately.
+            runCatching { user?.getIdToken(true)?.await() }
             BackendRegistrationOutcome(
                 email = user?.email.orEmpty().ifBlank { email },
                 verificationEmailSent = verificationSent,
@@ -152,6 +167,7 @@ class FirebaseEmailPasswordAuthBackend(
             .signInWithEmailAndPassword(email, password)
             .await()
         val user = authResult.user
+        runCatching { user?.getIdToken(false)?.await() }
         return BackendLoginOutcome(
             email = user?.email.orEmpty().ifBlank { email },
             emailVerified = user?.isEmailVerified == true,
@@ -285,9 +301,13 @@ class AuthRepository(
             if (classified.isProviderUnavailable) {
                 _authState.value = AuthOperationState.Error(
                     message = classified.userMessage,
-                    providerUnavailable = true
+                    providerUnavailable = true,
+                    isProviderDisabled = classified.isProviderDisabled
                 )
-                EmailAuthResult.ProviderUnavailable(classified.userMessage)
+                EmailAuthResult.ProviderUnavailable(
+                    userMessage = classified.userMessage,
+                    isProviderDisabled = classified.isProviderDisabled
+                )
             } else {
                 if (classified.shouldCountBruteForceFailure) {
                     bruteForceProtector.recordFailure(input.normalizedEmail)
@@ -300,11 +320,13 @@ class AuthRepository(
 
     /**
      * Signs in an existing account using `signInWithEmailAndPassword()` with validation,
-     * brute-force throttling, generic anti-enumeration errors, and [authState] updates.
+     * brute-force throttling, optional Firestore profile verification via [onEnsureProfile],
+     * and [authState] updates.
      */
     suspend fun login(
         email: String,
-        password: String
+        password: String,
+        onEnsureProfile: (suspend (uid: String, email: String, emailVerified: Boolean) -> Result<Unit>)? = null
     ): EmailAuthResult {
         if (_authState.value is AuthOperationState.Loading) {
             return EmailAuthResult.Failed("An authentication request is already in progress.")
@@ -333,6 +355,18 @@ class AuthRepository(
                 password = input.password
             )
             withContext(NonCancellable) {
+                if (onEnsureProfile != null && outcome.userId.isNotBlank()) {
+                    val profileResult = runCatching {
+                        onEnsureProfile(outcome.userId, outcome.email, outcome.emailVerified)
+                    }.getOrElse { Result.failure(it) }
+                    if (profileResult.isFailure) {
+                        logAuthFailure(
+                            "Login Firestore profile sync warning",
+                            profileResult.exceptionOrNull() as? Exception
+                                ?: IllegalStateException("Profile sync failed")
+                        )
+                    }
+                }
                 bruteForceProtector.recordSuccess(input.normalizedEmail)
                 val result = EmailAuthResult.SignedIn(
                     email = outcome.email,
@@ -354,9 +388,13 @@ class AuthRepository(
             if (classified.isProviderUnavailable) {
                 _authState.value = AuthOperationState.Error(
                     message = classified.userMessage,
-                    providerUnavailable = true
+                    providerUnavailable = true,
+                    isProviderDisabled = classified.isProviderDisabled
                 )
-                EmailAuthResult.ProviderUnavailable(classified.userMessage)
+                EmailAuthResult.ProviderUnavailable(
+                    userMessage = classified.userMessage,
+                    isProviderDisabled = classified.isProviderDisabled
+                )
             } else if (classified.shouldCountBruteForceFailure) {
                 val blocked = bruteForceProtector.recordFailure(input.normalizedEmail)
                 _authState.value = AuthOperationState.Error(blocked.publicMessage)
@@ -374,7 +412,7 @@ class AuthRepository(
     suspend fun sendPasswordReset(rawEmail: String): PasswordResetResult {
         val emailCheck = SecurityInputValidator.validateEmail(rawEmail, context = "password_reset")
         if (emailCheck is ValidationResult.Invalid) {
-            return PasswordResetResult.Failed(ValidationResult.GENERIC_RESET_INPUT_ERROR)
+            return PasswordResetResult.Failed(FirebaseErrorMapper.MSG_INVALID_EMAIL)
         }
         val cleanEmail = (emailCheck as ValidationResult.Valid).sanitizedValue
         if (bruteForceProtector.checkAllowed("reset:$cleanEmail") is ThrottleDecision.Blocked) {
@@ -507,8 +545,19 @@ class AuthRepository(
             throw e
         } catch (e: Exception) {
             logAuthFailure("Google Sign-In", e)
-            val fallbackMsg = "Could not complete Google Sign-In right now. Please try again."
-            _authState.value = AuthOperationState.Error(fallbackMsg)
+            val mapped = FirebaseErrorMapper.mapAuthException(e, isRegistration = false)
+            val fallbackMsg = if (mapped.category == com.example.core.FirebaseErrorCategory.WRONG_PASSWORD ||
+                mapped.category == com.example.core.FirebaseErrorCategory.UNKNOWN
+            ) {
+                "Could not complete Google Sign-In right now. Please try again."
+            } else {
+                mapped.userMessage
+            }
+            _authState.value = AuthOperationState.Error(
+                message = fallbackMsg,
+                providerUnavailable = mapped.isProviderUnavailable,
+                isProviderDisabled = mapped.isProviderDisabled
+            )
             GoogleAuthResult.Failed(fallbackMsg)
         }
     }

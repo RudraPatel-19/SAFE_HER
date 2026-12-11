@@ -46,6 +46,7 @@ jobs:
       - name: Detect Android Gradle root
         id: paths
         run: |
+          set -euo pipefail
           if [ -f "android/settings.gradle.kts" ]; then
             echo "root=android" >> "$GITHUB_OUTPUT"
           else
@@ -55,9 +56,13 @@ jobs:
       - name: Validate release version and prevent overwriting published tags
         id: ver
         working-directory: ${{ steps.paths.outputs.root }}
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
         run: |
-          VER_NAME="${{ inputs.version_name }}"
-          VER_CODE="${{ inputs.version_code }}"
+          set -euo pipefail
+          VER_NAME="$INPUT_VERSION_NAME"
+          VER_CODE="$INPUT_VERSION_CODE"
 
           if ! [[ "$VER_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid semantic version_name '$VER_NAME'. Expected format: X.Y.Z (e.g., 1.0.1)."
@@ -93,6 +98,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           MISSING=0
           [ -z "$ANDROID_KEYSTORE_BASE64" ] && echo "::error::Missing required GitHub Secret: ANDROID_KEYSTORE_BASE64" && MISSING=1
           [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && echo "::error::Missing required GitHub Secret: ANDROID_KEYSTORE_PASSWORD" && MISSING=1
@@ -118,13 +124,35 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK and required API 36.1 packages
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36.1
+            build-tools;36.0.0
+
+      - name: Accept Android SDK licenses and verify required packages
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          yes | sdkmanager --licenses >/dev/null || true
+          if [ ! -d "$SDK_DIR/platforms/android-36.1" ] || [ ! -d "$SDK_DIR/build-tools/36.0.0" ]; then
+            sdkmanager --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+          fi
 
       - name: Configure Gradle caching
         uses: gradle/actions/setup-gradle@v4
         with:
           build-root-directory: ${{ steps.paths.outputs.root }}
+
+      - name: Cache Robolectric Android runtime jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
 
       - name: Decode permanent upload keystore to isolated temp directory
         env:
@@ -132,8 +160,15 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          set -euo pipefail
           KEYSTORE_FILE="${RUNNER_TEMP}/safeher-upload-key.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          python3 - <<'PYEOF'
+          import base64, os
+          raw = "".join(os.environ["ANDROID_KEYSTORE_BASE64"].split())
+          out = os.path.join(os.environ["RUNNER_TEMP"], "safeher-upload-key.jks")
+          with open(out, "wb") as f:
+              f.write(base64.b64decode(raw, validate=True))
+          PYEOF
           chmod 600 "$KEYSTORE_FILE"
 
           if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
@@ -193,11 +228,12 @@ jobs:
       - name: Validate production security hygiene and configuration
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
+          set -euo pipefail
           if grep -rnIE 'signInAnonymously|\.apps\.googleusercontent\.com|GoogleSignInClient' app/src/main; then
             echo "::error::Security check failed: prohibited auth pattern or hardcoded client ID found."
             exit 1
           fi
-          if git ls-files | grep -E '(\.jks|\.keystore|\.p12|\.p8|\.mobileprovision|service-account.*\.json|firebase-adminsdk.*\.json|google-services\.json|GoogleService-Info\.plist|^\.env)$'; then
+          if git ls-files | grep -E '(\.jks|\.keystore(\.base64)?|\.p12|\.p8|\.mobileprovision|service-account.*\.json|firebase-adminsdk.*\.json|google-services\.json$|GoogleService-Info\.plist$|^\.env$)'; then
             echo "::error::Security check failed: sensitive credential or signing file tracked in Git."
             exit 1
           fi
@@ -207,6 +243,7 @@ jobs:
       - name: Run full shared KMP & Android unit test suites before release build
         working-directory: ${{ steps.paths.outputs.root }}
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           ./gradlew :shared:jvmTest :app:testDebugUnitTest :app:lintVitalRelease --stacktrace
 
@@ -216,25 +253,37 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/safeher-upload-key.jks
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
         run: |
-          set -o pipefail
-          mkdir -p build/ci-logs
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ci-logs"
           ./gradlew :app:assembleRelease :app:bundleRelease \
-            -Psafeher.versionCode="${{ steps.ver.outputs.version_code }}" \
-            -Psafeher.versionName="${{ steps.ver.outputs.version_name }}" \
-            --stacktrace 2>&1 | tee build/ci-logs/release-build.log
+            -Psafeher.versionCode="$VERSION_CODE" \
+            -Psafeher.versionName="$VERSION_NAME" \
+            --stacktrace 2>&1 | tee "${RUNNER_TEMP}/ci-logs/release-build.log"
 
       - name: Validate signed APK and AAB artifacts
         id: artifacts
         working-directory: ${{ steps.paths.outputs.root }}
+        env:
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
+          set -euo pipefail
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
 
           test -s "$APK_SRC" || { echo "::error::Signed Release APK missing at $APK_SRC"; exit 1; }
           test -s "$AAB_SRC" || { echo "::error::Signed Release AAB missing at $AAB_SRC"; exit 1; }
 
-          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -x "$SDK_DIR/build-tools/36.0.0/aapt2" ]; then
+            BUILD_TOOLS_DIR="$SDK_DIR/build-tools/36.0.0"
+          else
+            BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
+          fi
 
           # 1. Verify APK signature (must be signed, never unsigned)
           "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK_SRC"
@@ -242,8 +291,8 @@ jobs:
           # 2. Verify package ID, versionCode, versionName, and launchable activity
           BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_SRC")"
           echo "$BADGING" | grep -q "name='com.aistudio.safeher.vxqrmk'" || { echo "::error::Unexpected applicationId in APK"; exit 1; }
-          echo "$BADGING" | grep -q "versionCode='${{ steps.ver.outputs.version_code }}'" || { echo "::error::versionCode mismatch in APK"; exit 1; }
-          echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.version_name }}'" || { echo "::error::versionName mismatch in APK"; exit 1; }
+          echo "$BADGING" | grep -q "versionCode='${VERSION_CODE}'" || { echo "::error::versionCode mismatch in APK"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='${VERSION_NAME}'" || { echo "::error::versionName mismatch in APK"; exit 1; }
           echo "$BADGING" | grep -q "launchable-activity:" || { echo "::error::Missing launchable-activity in APK"; exit 1; }
 
           # 3. Verify AAB JAR signature
@@ -252,8 +301,8 @@ jobs:
           # 4. Stage versioned release assets
           OUT_DIR="${RUNNER_TEMP}/safeher-release-assets"
           mkdir -p "$OUT_DIR"
-          APK_OUT="${OUT_DIR}/SafeHer-${{ steps.ver.outputs.tag }}-release.apk"
-          AAB_OUT="${OUT_DIR}/SafeHer-${{ steps.ver.outputs.tag }}-release.aab"
+          APK_OUT="${OUT_DIR}/SafeHer-${RELEASE_TAG}-release.apk"
+          AAB_OUT="${OUT_DIR}/SafeHer-${RELEASE_TAG}-release.aab"
           cp "$APK_SRC" "$APK_OUT"
           cp "$AAB_SRC" "$AAB_OUT"
 
@@ -316,7 +365,7 @@ jobs:
         with:
           name: android-release-failure-logs
           path: |
-            ${{ steps.paths.outputs.root }}/build/ci-logs/
+            ${{ runner.temp }}/ci-logs/
             ${{ steps.paths.outputs.root }}/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
@@ -324,9 +373,11 @@ jobs:
       - name: Clean up temporary signing keystore and credentials (always)
         if: always()
         working-directory: ${{ steps.paths.outputs.root }}
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
           rm -f "${RUNNER_TEMP}/safeher-upload-key.jks"
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_B64 }}" ]; then
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
             rm -f app/google-services.json
           fi
           echo "Temporary signing credentials cleaned up."

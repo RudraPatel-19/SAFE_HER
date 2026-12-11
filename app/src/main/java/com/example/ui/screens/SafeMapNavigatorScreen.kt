@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,39 +23,27 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
-import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Directions
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocationOff
+import androidx.compose.material.icons.filled.LocalPolice
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,11 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -89,36 +73,42 @@ import com.example.data.cloud.EmergencyEventRecord
 import com.example.data.cloud.LiveLocationShare
 import com.example.data.cloud.VolunteerProfile
 import com.example.features.maps.CrimeHeatPoint
-import com.example.features.maps.MapItemPayload
 import com.example.features.maps.RealGeoPoint
 import com.example.features.maps.RealMapEngine
 import com.example.features.maps.RealPlaceItem
 import com.example.features.maps.RealRouteResult
 import com.example.features.maps.RealSearchResult
+import com.example.features.maps.RouteComparisonSummary
+import com.example.features.maps.SafetyZoneArea
+import com.example.features.maps.SafetyZoneRiskLevel
 import com.example.ui.components.MapMarkerSelection
-import com.example.ui.components.RealInteractiveMapView
-import com.example.ui.components.StatusPill
-import java.text.SimpleDateFormat
-import java.util.Date
-import com.example.ui.theme.AmberWarn
-import com.example.ui.theme.AmberWarnSoft
+import com.example.ui.components.SafeMapStyle
+import com.example.ui.components.SafeRouteMapSurface
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.DeepPurple
-import com.example.ui.theme.MutedLavenderText
+import com.example.ui.theme.LavenderCardBg
+import com.example.ui.theme.LightLavenderBorder
+import com.example.ui.theme.MainLavender
 import com.example.ui.theme.PrimaryBorder
 import com.example.ui.theme.PrimaryNavyText
 import com.example.ui.theme.PrimaryPurple
-import com.example.ui.theme.PurpleAccent
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.SafeEmerald
-import com.example.ui.theme.SafeEmeraldSoft
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SafetyZoneGreen
+import com.example.ui.theme.SafetyZoneGrey
+import com.example.ui.theme.SafetyZoneModerate
+import com.example.ui.theme.SafetyZoneOrange
+import com.example.ui.theme.SafetyZoneRed
 import com.example.ui.theme.SecondaryGrayText
-import com.example.ui.theme.SoftLavender
-import com.example.ui.theme.SosCrimson
-import com.example.ui.theme.SosCrimsonSoft
 import com.example.viewmodel.ActiveJourneyUiState
-import java.util.Locale
 
+/**
+ * SafeHer Safe Route Navigation Screen.
+ *
+ * MAIN REQUIREMENT: SHOW SAFE AREAS BY DEFAULT.
+ * Immediately opens an interactive full-bleed map centered on the user's current location with
+ * color-coded safety zone overlays (green / yellow-orange / red / grey) and nearby verified safe
+ * locations rendered automatically — never an empty map or manual-search gate.
+ */
 @Composable
 fun SafeMapNavigatorScreen(
     hardware: HardwareStatus,
@@ -164,24 +154,59 @@ fun SafeMapNavigatorScreen(
     onRefreshGps: () -> Unit,
     onDialPlace: (String) -> Unit,
     onDownloadOfflineMap: () -> Unit,
-    onNavigateToPlaceDetail: (RealPlaceItem) -> Unit = {}
+    onNavigateToPlaceDetail: (RealPlaceItem) -> Unit = {},
+    safetyZones: List<SafetyZoneArea> = emptyList(),
+    placesLastUpdatedMs: Long? = null,
+    routeComparison: RouteComparisonSummary? = null,
+    lastKnownGeo: RealGeoPoint? = null,
+    onInspectArea: (Double, Double) -> SafetyZoneArea? = { _, _ -> null },
+    onTriggerEmergencySos: () -> Unit = {}
 ) {
-    // Map viewport state — centers on real GPS as soon as acquired; world overview until GPS/search provides coordinates
-    var hasCenteredOnGps by remember { mutableStateOf(false) }
-    var centerLat by remember { mutableDoubleStateOf(20.5937) }
-    var centerLng by remember { mutableDoubleStateOf(78.9629) }
-    var zoom by remember { mutableFloatStateOf(4.5f) }
+    // Anchor immediately on live GPS or last cached breadcrumb so map is never empty on launch
+    val initialAnchorLat = when {
+        hardware.locationAvailable && RealMapEngine.isUsableRealCoordinate(hardware.latitude, hardware.longitude) -> hardware.latitude
+        lastKnownGeo != null && RealMapEngine.isUsableRealCoordinate(lastKnownGeo.latitude, lastKnownGeo.longitude) -> lastKnownGeo.latitude
+        else -> 20.5937
+    }
+    val initialAnchorLng = when {
+        hardware.locationAvailable && RealMapEngine.isUsableRealCoordinate(hardware.latitude, hardware.longitude) -> hardware.longitude
+        lastKnownGeo != null && RealMapEngine.isUsableRealCoordinate(lastKnownGeo.latitude, lastKnownGeo.longitude) -> lastKnownGeo.longitude
+        else -> 78.9629
+    }
+    val hasInitialCoords = RealMapEngine.isUsableRealCoordinate(initialAnchorLat, initialAnchorLng) &&
+        !(initialAnchorLat == 20.5937 && initialAnchorLng == 78.9629)
+
+    var hasCenteredOnLiveGps by remember { mutableStateOf(hardware.locationAvailable && hasInitialCoords) }
+    var centerLat by remember { mutableDoubleStateOf(initialAnchorLat) }
+    var centerLng by remember { mutableDoubleStateOf(initialAnchorLng) }
+    var zoom by remember { mutableFloatStateOf(if (hasInitialCoords) 14.2f else 5.0f) }
+    var recenterNonce by remember { mutableIntStateOf(0) }
     var bearingDegrees by remember { mutableFloatStateOf(0f) }
 
+    // Request runtime location permission automatically once when entering Safe Route Navigation
+    var permissionPrompted by remember { mutableStateOf(false) }
+    LaunchedEffect(hardware.permissionGranted) {
+        if (!hardware.permissionGranted && !permissionPrompted) {
+            permissionPrompted = true
+            onRequestLocationPermission()
+        } else if (hardware.permissionGranted && !hardware.locationAvailable) {
+            onRefreshGps()
+        }
+    }
+
+    // Center immediately once live GPS fix arrives and load nearby safe places automatically
     LaunchedEffect(hardware.locationAvailable, hardware.latitude, hardware.longitude) {
-        if (hardware.locationAvailable &&
-            RealMapEngine.isUsableRealCoordinate(hardware.latitude, hardware.longitude) &&
-            !hasCenteredOnGps
-        ) {
-            centerLat = hardware.latitude
-            centerLng = hardware.longitude
-            zoom = 14.2f
-            hasCenteredOnGps = true
+        if (hardware.locationAvailable && RealMapEngine.isUsableRealCoordinate(hardware.latitude, hardware.longitude)) {
+            if (!hasCenteredOnLiveGps) {
+                centerLat = hardware.latitude
+                centerLng = hardware.longitude
+                zoom = 14.3f
+                recenterNonce++
+                hasCenteredOnLiveGps = true
+            }
+            if (nearbyPlaces.isEmpty() && !placesLoading) {
+                onRefreshNearbyPlaces(hardware.latitude, hardware.longitude)
+            }
         }
     }
 
@@ -191,125 +216,89 @@ fun SafeMapNavigatorScreen(
         ) {
             centerLat = selectedDestination.latitude
             centerLng = selectedDestination.longitude
-            if (zoom < 13f) zoom = 14.0f
+            if (zoom < 13.5f) zoom = 14.2f
+            recenterNonce++
         }
     }
 
+    // Layer states — SAFE AREAS AND SAFE LOCATIONS ON BY DEFAULT
+    var showSafetyZones by remember { mutableStateOf(true) }
+    var showSafePlaces by remember { mutableStateOf(true) }
+    var showHeatmap by remember { mutableStateOf(false) }
+    var mapStyle by remember { mutableStateOf(SafeMapStyle.NORMAL) }
+    var usingGoogleMaps by remember { mutableStateOf(false) }
+
+    // UI overlays & selections
     var searchQuery by remember { mutableStateOf("") }
-    var showHeatmap by remember { mutableStateOf(true) }
-    var showFilterPanel by remember { mutableStateOf(false) }
-    var showCrosshair by remember { mutableStateOf(true) }
-    var activeFilter by remember { mutableStateOf("ALL") } // ALL | HOSPITAL | POLICE | INCIDENTS | SAFE_HAVENS
+    var inspectedZone by remember { mutableStateOf<SafetyZoneArea?>(null) }
     var selectedMarker by remember { mutableStateOf<MapMarkerSelection?>(null) }
-    var showReportDialog by remember { mutableStateOf(false) }
-    var visibleHeatCount by remember { mutableIntStateOf(0) }
+    var showNearbyPlacesSheet by remember { mutableStateOf(false) }
+    var showLayersSheet by remember { mutableStateOf(false) }
+    var reportDialogCoords by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var mapAttribution by remember { mutableStateOf("© OpenStreetMap contributors") }
-    var hasLoadedMapTiles by remember { mutableStateOf(false) }
-    var mapTileLoadFailed by remember { mutableStateOf(false) }
-    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
-    var dismissedPlacesError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(placesError) {
-        if (placesError == null) {
-            dismissedPlacesError = null
-        }
+    val saferCount = remember(safetyZones) { safetyZones.count { it.riskLevel == SafetyZoneRiskLevel.SAFER } }
+    val moderateCount = remember(safetyZones) { safetyZones.count { it.riskLevel == SafetyZoneRiskLevel.MODERATE_RISK } }
+    val highRiskCount = remember(safetyZones) { safetyZones.count { it.riskLevel == SafetyZoneRiskLevel.HIGHER_RISK } }
+    val isDataOutdated = remember(safetyZones, hardware.online) {
+        !hardware.online || safetyZones.any { it.isOutdated }
     }
 
-    var heatmapCategoryFilter by remember { mutableStateOf("ALL") } // ALL | HARASSMENT | POOR_LIGHTING | UNSAFE_LOCATION | SAFE_HAVEN
-
-    val filteredPlaces = remember(nearbyPlaces, activeFilter) {
-        when (activeFilter) {
-            "HOSPITAL" -> nearbyPlaces.filter { it.type == "HOSPITAL" || it.type == "PHARMACY" || it.type == "EMERGENCY_MEDICAL" }
-            "POLICE" -> nearbyPlaces.filter { it.type == "POLICE" || it.type == "FIRE_STATION" }
-            "INCIDENTS", "SAFE_HAVENS" -> emptyList()
-            else -> nearbyPlaces
-        }
-    }
-
-    val filteredReports = remember(communityReports, activeFilter, heatmapCategoryFilter) {
-        val byPrimary = when (activeFilter) {
-            "HOSPITAL", "POLICE" -> emptyList()
-            "SAFE_HAVENS" -> communityReports.filter { it.category.equals("SAFE_HAVEN", ignoreCase = true) }
-            "INCIDENTS" -> communityReports.filter { !it.category.equals("SAFE_HAVEN", ignoreCase = true) }
-            else -> communityReports
-        }
-        if (heatmapCategoryFilter == "ALL") {
-            byPrimary
-        } else {
-            byPrimary.filter { it.category.equals(heatmapCategoryFilter, ignoreCase = true) }
-        }
-    }
-
-    val filteredActiveEvents = remember(activeEvents, activeFilter, heatmapCategoryFilter) {
-        if ((activeFilter == "ALL" || activeFilter == "INCIDENTS") && heatmapCategoryFilter == "ALL") {
-            activeEvents
-        } else {
-            emptyList()
-        }
-    }
-
-    val filteredHeatPoints = remember(heatPoints, activeFilter, heatmapCategoryFilter) {
-        val base = when (activeFilter) {
-            "HOSPITAL", "POLICE" -> emptyList()
-            "SAFE_HAVENS" -> heatPoints.filter { it.isSafeHaven || it.category.equals("SAFE_HAVEN", ignoreCase = true) }
-            "INCIDENTS" -> heatPoints.filter { !it.isSafeHaven }
-            else -> heatPoints
-        }
-        if (heatmapCategoryFilter == "ALL") base
-        else base.filter { it.category.equals(heatmapCategoryFilter, ignoreCase = true) }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("safe_map_navigator_screen")
-    ) {
-        // 1. FULL-BLEED REAL INTERACTIVE STREET MAP + CRIME HEATMAP
-        RealInteractiveMapView(
+    Box(modifier = Modifier.fillMaxSize().background(MainLavender)) {
+        // 1. FULL-BLEED INTERACTIVE MAP (Google Maps SDK when key + online, Offline/OSM fallback otherwise)
+        SafeRouteMapSurface(
             centerLat = centerLat,
             centerLng = centerLng,
             zoom = zoom,
+            recenterNonce = recenterNonce,
             bearingDegrees = bearingDegrees,
             userLat = hardware.latitude,
             userLng = hardware.longitude,
             userLocationAvailable = hardware.locationAvailable,
+            locationPermissionGranted = hardware.permissionGranted,
+            isOnline = hardware.online,
+            mapStyle = mapStyle,
+            showSafetyZones = showSafetyZones,
             showHeatmap = showHeatmap,
-            showCrosshair = showCrosshair,
-            places = filteredPlaces,
-            reports = filteredReports,
-            activeEvents = filteredActiveEvents,
-            heatPoints = filteredHeatPoints,
-            volunteers = if (activeFilter == "ALL") volunteers else emptyList(),
-            incomingShares = if (activeFilter == "ALL") incomingShares else emptyList(),
+            showSafePlaces = showSafePlaces,
+            showCrosshair = false,
+            safetyZones = safetyZones,
+            selectedZoneId = inspectedZone?.id,
+            places = nearbyPlaces,
+            reports = communityReports,
+            activeEvents = activeEvents,
+            heatPoints = heatPoints,
+            volunteers = volunteers,
+            incomingShares = incomingShares,
+            allRoutes = calculatedRoutes,
             activeRoute = selectedRoute,
             selectedDestination = selectedDestination,
-            onViewportChanged = { newLat, newLng, newZoom ->
-                centerLat = newLat
-                centerLng = newLng
-                zoom = newZoom
+            onViewportChanged = { lat, lng, z ->
+                centerLat = lat
+                centerLng = lng
+                zoom = z
             },
-            onBearingChanged = { newBearing ->
-                bearingDegrees = newBearing
-            },
+            onBearingChanged = { bearingDegrees = it },
             onMarkerSelected = { selection ->
+                inspectedZone = null
+                showNearbyPlacesSheet = false
+                showLayersSheet = false
                 selectedMarker = selection
             },
-            onVisibleHeatCountChanged = { count ->
-                visibleHeatCount = count
+            onAreaTapped = { lat, lng, matchedZone ->
+                selectedMarker = null
+                showNearbyPlacesSheet = false
+                showLayersSheet = false
+                inspectedZone = matchedZone ?: onInspectArea(lat, lng)
             },
-            onAttributionResolved = { attr ->
-                mapAttribution = attr
-            },
-            onTileLoadStateChanged = { loaded, failed ->
-                hasLoadedMapTiles = loaded
-                mapTileLoadFailed = failed
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("real_interactive_map_canvas")
+            onVisibleHeatCountChanged = {},
+            onAttributionResolved = { mapAttribution = it },
+            onTileLoadStateChanged = { _, _ -> },
+            onEngineModeChanged = { usingGoogleMaps = it },
+            modifier = Modifier.fillMaxSize().testTag("safe_route_map_surface")
         )
 
-        // 2. FLOATING TOP SEARCH BAR + COMPACT FILTERS & HEATMAP CONTROLS
+        // 2. TOP FLOATING LAVENDER & WHITE SEARCH BAR + SAFETY ZONE LEGEND
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -317,1337 +306,645 @@ fun SafeMapNavigatorScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Destination Search Bar
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = PureWhite.copy(alpha = 0.97f),
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.2.dp, LightLavenderBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = Color.White,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = PrimaryNavyText),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = {
-                                if (searchQuery.trim().length >= 2) {
-                                    onSearchArea(searchQuery.trim())
-                                }
-                            }),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("map_search_input"),
-                            decorationBox = { inner ->
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Search area...",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MutedLavenderText
-                                    )
-                                }
-                                inner()
-                            }
-                        )
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    onClearSearch()
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear search",
-                                    tint = SecondaryGrayText,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Separate circular search button
-                Surface(
-                    onClick = {
-                        if (searchQuery.trim().length >= 2) {
-                            onSearchArea(searchQuery.trim())
-                        } else {
-                            onRefreshNearbyPlaces(centerLat, centerLng)
-                        }
-                    },
-                    shape = CircleShape,
-                    color = Color.White,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("map_search_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (searchLoading || placesLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.2.dp,
-                                color = PrimaryPurple
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Search area",
-                                tint = PrimaryPurple,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Filter drawer toggle button
-                val filterActive = showFilterPanel || heatmapCategoryFilter != "ALL" || !showHeatmap
-                Surface(
-                    onClick = { showFilterPanel = !showFilterPanel },
-                    shape = CircleShape,
-                    color = if (showFilterPanel) PrimaryPurple else Color.White,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("map_filter_toggle_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = "Toggle map filters and heatmap legend",
-                            tint = if (showFilterPanel) Color.White else if (filterActive) BrandEmergency else PrimaryNavyText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // Live Nominatim Search Results Dropdown
-            if (searchResults.isNotEmpty() || searchError != null) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color.White,
-                    shadowElevation = 8.dp,
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .testTag("map_search_results_card")
-                ) {
-                    if (searchResults.isEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = searchError ?: "No matching areas found.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SosCrimson,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onClearSearch) { Text("Dismiss") }
-                        }
-                    } else {
-                        LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
-                            items(searchResults, key = { it.id }) { item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            centerLat = item.latitude
-                                            centerLng = item.longitude
-                                            zoom = 14.5f
-                                            searchQuery = item.shortName
-                                            onSelectSearchResult(item)
-                                            onRefreshNearbyPlaces(item.latitude, item.longitude)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.shortName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = PrimaryNavyText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.displayName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = SecondaryGrayText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    TextButton(
-                                        onClick = {
-                                            centerLat = item.latitude
-                                            centerLng = item.longitude
-                                            zoom = 14.2f
-                                            searchQuery = item.shortName
-                                            onSelectSearchResult(item)
-                                            onRouteToCoordinate(item.latitude, item.longitude, item.shortName)
-                                        }
-                                    ) {
-                                        Text("Route", color = PrimaryPurple, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                HorizontalDivider(color = PrimaryBorder)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Horizontal Category Filter Chips
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val filterTabs = listOf(
-                    "ALL" to "All",
-                    "HOSPITAL" to "Hospitals",
-                    "POLICE" to "Police",
-                    "INCIDENTS" to "Incidents",
-                    "SAFE_HAVENS" to "Safe Havens"
-                )
-                items(filterTabs) { (key, label) ->
-                    FilterChip(
-                        selected = activeFilter == key,
-                        onClick = {
-                            activeFilter = key
-                            if (key != "ALL" && key != "INCIDENTS") {
-                                heatmapCategoryFilter = "ALL"
-                            }
-                        },
-                        label = {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = PrimaryPurple,
-                            selectedLabelColor = Color.White,
-                            containerColor = Color.White,
-                            labelColor = PrimaryNavyText
-                        ),
-                        border = null,
-                        modifier = Modifier
-                            .height(34.dp)
-                            .shadow(3.dp, RoundedCornerShape(10.dp))
-                            .testTag("map_filter_${key.lowercase()}")
-                    )
-                }
-
-                item {
-                    FilterChip(
-                        selected = showHeatmap,
-                        onClick = { showHeatmap = !showHeatmap },
-                        label = {
-                            Text(
-                                text = if (showHeatmap) "Heatmap ($visibleHeatCount)" else "Heatmap Off",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Layers,
-                                contentDescription = "Toggle safety heatmap",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BrandEmergency,
-                            selectedLabelColor = Color.White,
-                            selectedLeadingIconColor = Color.White,
-                            containerColor = Color.White,
-                            labelColor = PrimaryNavyText
-                        ),
-                        border = null,
-                        modifier = Modifier
-                            .height(34.dp)
-                            .shadow(4.dp, RoundedCornerShape(10.dp))
-                            .testTag("map_heatmap_toggle_chip")
-                    )
-                }
-
-                item {
-                    Surface(
-                        onClick = onDownloadOfflineMap,
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White,
-                        shadowElevation = 3.dp,
-                        modifier = Modifier
-                            .height(34.dp)
-                            .testTag("map_offline_packs_chip")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudDownload,
-                                contentDescription = "Offline Maps",
-                                tint = PrimaryPurple,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Offline",
-                                fontSize = 12.sp,
-                                color = PrimaryNavyText,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Separate Compact Incident-Type Filter Row
-            if (activeFilter == "ALL" || activeFilter == "INCIDENTS") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val heatCats = listOf(
-                        "ALL" to "All Types",
-                        "HARASSMENT" to "Harassment",
-                        "UNSAFE_LOCATION" to "Unsafe Area",
-                        "POOR_LIGHTING" to "Lighting",
-                        "SAFE_HAVEN" to "Safe Haven"
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search destination",
+                        tint = PrimaryPurple,
+                        modifier = Modifier.size(22.dp)
                     )
-                    items(heatCats) { (code, label) ->
-                        val isSelected = heatmapCategoryFilter == code
-                        Surface(
-                            onClick = { heatmapCategoryFilter = code },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (isSelected) PrimaryPurple else Color.White.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, if (isSelected) PrimaryPurple else PrimaryBorder),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier
-                                .height(28.dp)
-                                .testTag("heatmap_cat_${code.lowercase()}")
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 11.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 11.sp,
-                                    color = if (isSelected) Color.White else PrimaryNavyText,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Collapsible Safety Legend Card
-            if (showFilterPanel) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.White.copy(alpha = 0.96f),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("map_heatmap_legend")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    Spacer(Modifier.width(10.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Safety Markers & Heatmap Legend",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = PrimaryNavyText
-                            )
-                            Text(
-                                text = if (showHeatmap) "$visibleHeatCount visible in area" else "Heatmap hidden",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SecondaryGrayText
+                                text = "Enter destination for safest route...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SecondaryGrayText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            LegendDot(BrandEmergency, "Active SOS")
-                            LegendDot(DeepPurple, "Reviewed")
-                            LegendDot(Color(0xFFEA580C), "Unverified")
-                            LegendDot(SafeEmerald, "Safe Haven")
-                        }
-                    }
-                }
-            }
-
-            // Explicit Empty State when Heatmap is active with zero points in current area/filter
-            if (showHeatmap && (filteredHeatPoints.isEmpty() || visibleHeatCount == 0)) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.94f),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.testTag("map_heatmap_empty_state")
-                ) {
-                    Text(
-                        text = "No incident data available in this area.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = SecondaryGrayText,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            // Offline tile guidance when disconnected with no cached tiles
-            if (!hardware.online && mapTileLoadFailed && !hasLoadedMapTiles) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = AmberWarnSoft,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.testTag("map_offline_tiles_notice")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Offline mode — download an Offline Map pack for street detail.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PrimaryNavyText,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        TextButton(
-                            onClick = onDownloadOfflineMap,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Text("Packs", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryPurple)
-                        }
-                    }
-                }
-            }
-        }
-
-        val density = LocalDensity.current
-        val bottomOverlayDp = with(density) { bottomOverlayHeightPx.toDp() }
-        val dynamicControlsBottomPad = if (bottomOverlayHeightPx > 0) bottomOverlayDp + 10.dp else 16.dp
-
-        // 2B. SUBTLE PROVIDER ATTRIBUTION PILL (Bottom-Left)
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = Color.White.copy(alpha = 0.88f),
-            shadowElevation = 2.dp,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 12.dp, bottom = dynamicControlsBottomPad)
-                .testTag("map_attribution_badge")
-        ) {
-            Text(
-                text = mapAttribution,
-                fontSize = 10.sp,
-                color = SecondaryGrayText,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-            )
-        }
-
-        // 3. FLOATING BOTTOM-RIGHT CONTROLS (Compass, Zoom +/-, Refresh, Current Location, Report '+')
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(
-                    end = 14.dp,
-                    bottom = dynamicControlsBottomPad
-                ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (kotlin.math.abs(bearingDegrees) > 1.5f) {
-                Surface(
-                    onClick = { bearingDegrees = 0f },
-                    shape = CircleShape,
-                    color = Color.White,
-                    shadowElevation = 5.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("map_compass_reset_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Explore,
-                            contentDescription = "Reset map rotation to north",
-                            tint = PrimaryPurple,
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { q ->
+                                searchQuery = q
+                                if (q.trim().length >= 2) onSearchArea(q) else onClearSearch()
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = PrimaryNavyText),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                if (searchQuery.trim().length >= 2) onSearchArea(searchQuery)
+                            }),
                             modifier = Modifier
-                                .size(22.dp)
-                                .rotate(bearingDegrees)
+                                .fillMaxWidth()
+                                .testTag("destination_search_input")
                         )
                     }
-                }
-            }
-
-            // Zoom + / - Vertical Pill (48dp accessible touch targets)
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.White,
-                shadowElevation = 5.dp,
-                modifier = Modifier.width(48.dp)
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(
-                        onClick = { zoom = (zoom + 1f).coerceAtMost(18f) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_zoom_in_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = "Zoom in",
-                            tint = PrimaryNavyText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    HorizontalDivider(color = PrimaryBorder, modifier = Modifier.padding(horizontal = 8.dp))
-                    IconButton(
-                        onClick = { zoom = (zoom - 1f).coerceAtLeast(3f) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("map_zoom_out_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Remove,
-                            contentDescription = "Zoom out",
-                            tint = PrimaryNavyText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // Refresh nearby places & GPS map data
-            Surface(
-                onClick = { onRefreshNearbyPlaces(centerLat, centerLng) },
-                shape = CircleShape,
-                color = Color.White,
-                shadowElevation = 5.dp,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("map_scan_area_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (placesLoading) {
+                    if (searchLoading || routeLoading) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp,
                             color = PrimaryPurple
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh nearby emergency places",
-                            tint = PrimaryPurple,
-                            modifier = Modifier.size(21.dp)
-                        )
+                    } else if (searchQuery.isNotEmpty() || selectedDestination != null) {
+                        IconButton(
+                            onClick = {
+                                searchQuery = ""
+                                onClearSearch()
+                                onClearRoute()
+                            },
+                            modifier = Modifier.size(40.dp).testTag("clear_search_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear destination", tint = SecondaryGrayText)
+                        }
                     }
                 }
             }
 
-            // Recenter to Real GPS Location
-            Surface(
-                onClick = {
-                    if (hardware.locationAvailable && RealMapEngine.isUsableRealCoordinate(hardware.latitude, hardware.longitude)) {
-                        centerLat = hardware.latitude
-                        centerLng = hardware.longitude
-                        zoom = 15.0f
-                        onRefreshNearbyPlaces(hardware.latitude, hardware.longitude)
-                    } else if (!hardware.permissionGranted) {
-                        onRequestLocationPermission()
-                    } else if (!hardware.gpsEnabled) {
-                        onOpenLocationSettings()
-                    } else {
-                        onRefreshGps()
-                    }
-                },
-                shape = CircleShape,
-                color = Color.White,
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("map_recenter_pin_fab")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (hardware.locationAvailable) Icons.Filled.MyLocation else Icons.Filled.GpsFixed,
-                        contentDescription = "Center on my real GPS location",
-                        tint = BrandEmergency,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            // Purple '+' Report Incident FAB
-            Surface(
-                onClick = {
-                    showCrosshair = true
-                    showReportDialog = true
-                },
-                shape = CircleShape,
-                color = PrimaryPurple,
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .size(56.dp)
-                    .testTag("map_add_incident_fab")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.AddLocationAlt,
-                        contentDescription = "Report incident at map pin",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-        }
-
-        // 4. CONTEXTUAL BOTTOM OVERLAY CARD (GPS Warning / Places Error / Selected Marker / Active Real OSRM Route)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .onSizeChanged { bottomOverlayHeightPx = it.height }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (placesError != null && placesError != dismissedPlacesError && selectedMarker == null && selectedRoute == null) {
+            // Search Suggestions Dropdown
+            if (searchResults.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color.White,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("map_places_error_card")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = placesError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SosCrimson,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { onRefreshNearbyPlaces(centerLat, centerLng) }) {
-                            Text("Retry", color = PrimaryPurple, fontWeight = FontWeight.Bold)
-                        }
-                        IconButton(
-                            onClick = { dismissedPlacesError = placesError },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Dismiss error", tint = SecondaryGrayText, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-
-            // Honest GPS / Permission prompt when real location isn't available yet
-            if (!hardware.locationAvailable && selectedMarker == null && selectedRoute == null) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
+                    color = PureWhite,
                     shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("map_gps_status_card")
+                    border = BorderStroke(1.dp, LightLavenderBorder),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LocationOff,
-                            contentDescription = "Location status",
-                            tint = SosCrimson,
-                            modifier = Modifier.size(26.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    !hardware.permissionGranted -> "Location Permission Required"
-                                    !hardware.gpsEnabled -> "Device GPS Is Turned Off"
-                                    else -> "Acquiring Live GPS Fix"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = PrimaryNavyText
-                            )
-                            Text(
-                                text = when {
-                                    !hardware.permissionGranted -> "Grant location access to find real nearby hospitals, police stations, and live safe routes."
-                                    !hardware.gpsEnabled -> "Enable device GPS to center the map on your live coordinates."
-                                    else -> "Waiting for satellite/network location fix, or search any area above."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SecondaryGrayText
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                when {
-                                    !hardware.permissionGranted -> onRequestLocationPermission()
-                                    !hardware.gpsEnabled -> onOpenLocationSettings()
-                                    else -> onRefreshGps()
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    !hardware.permissionGranted -> "Allow"
-                                    !hardware.gpsEnabled -> "Settings"
-                                    else -> "Retry"
-                                },
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Selected Marker Sheet Card
-            selectedMarker?.let { selection ->
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("map_selected_marker_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        when (selection) {
-                            is MapMarkerSelection.Place -> {
-                                val place = selection.item
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(place.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PrimaryNavyText)
-                                        Text("${place.type.replace('_', ' ')} • ${place.distanceLabel}", style = MaterialTheme.typography.bodySmall, color = PrimaryPurple)
-                                        Text(place.address, style = MaterialTheme.typography.bodySmall, color = SecondaryGrayText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    IconButton(onClick = { selectedMarker = null }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = SecondaryGrayText)
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            onRouteToCoordinate(place.latitude, place.longitude, place.name)
-                                            onNavigateToPlaceDetail(place)
-                                            selectedMarker = null
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Filled.Directions, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Safe Route")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { if (place.phone.isNotBlank()) onDialPlace(place.phone) },
-                                        enabled = place.phone.isNotBlank(),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Filled.Call, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(if (place.phone.isNotBlank()) "Call ${place.phone}" else "No phone listed")
-                                    }
-                                }
-                            }
-                            is MapMarkerSelection.Incident -> {
-                                val rep = selection.report
-                                val isSafeHaven = rep.category.equals("SAFE_HAVEN", ignoreCase = true)
-                                val isReviewed = rep.status.equals("REVIEWED", ignoreCase = true)
-                                val isLighting = rep.category.equals("POOR_LIGHTING", ignoreCase = true)
-                                val accentColor = when {
-                                    isSafeHaven -> SafeEmerald
-                                    isReviewed -> DeepPurple
-                                    else -> Color(0xFFEA580C)
-                                }
-                                val verificationLabel = when {
-                                    isSafeHaven -> "Safe Haven"
-                                    isReviewed -> "Reviewed"
-                                    else -> "Unverified"
-                                }
-                                val formattedDate = remember(rep.createdAt) {
-                                    rep.createdAt?.toDate()?.let { date ->
-                                        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(date)
-                                    } ?: "Recently reported"
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = when {
-                                                isSafeHaven -> Icons.Filled.VerifiedUser
-                                                isLighting -> Icons.Filled.Lightbulb
-                                                else -> Icons.Filled.Warning
-                                            },
-                                            contentDescription = rep.category,
-                                            tint = accentColor
-                                        )
-                                        Column {
-                                            Text(
-                                                text = rep.locationLabel.ifBlank { rep.category.replace('_', ' ') },
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = PrimaryNavyText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${rep.category.replace('_', ' ')} • ${rep.severity} • $formattedDate",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = accentColor
-                                            )
-                                        }
-                                    }
-                                    StatusPill(
-                                        text = verificationLabel,
-                                        containerColor = accentColor.copy(alpha = 0.14f),
-                                        contentColor = accentColor
-                                    )
-                                    IconButton(onClick = { selectedMarker = null }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = SecondaryGrayText)
-                                    }
-                                }
-                                Text(
-                                    text = rep.description.ifBlank { "Community safety update logged at this area." },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = PrimaryNavyText
-                                )
-                                Text(
-                                    text = "Approx. ${String.format(Locale.US, "%.4f, %.4f", rep.latitude, rep.longitude)} • Submitted anonymously",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SecondaryGrayText
-                                )
-                                Button(
-                                    onClick = {
-                                        onRouteToCoordinate(
-                                            rep.latitude,
-                                            rep.longitude,
-                                            rep.locationLabel.ifBlank { rep.category.replace('_', ' ') }
-                                        )
+                    LazyColumn {
+                        items(searchResults, key = { it.id }) { res ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        searchQuery = res.shortName
+                                        onSelectSearchResult(res)
+                                        onRouteToCoordinate(res.latitude, res.longitude, res.shortName)
+                                        inspectedZone = null
                                         selectedMarker = null
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Filled.Directions, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Safe Route")
-                                }
-                            }
-                            is MapMarkerSelection.ActiveSos -> {
-                                val ev = selection.event
-                                val evDate = remember(ev.createdAt) {
-                                    ev.createdAt?.toDate()?.let { date ->
-                                        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(date)
-                                    } ?: "Active now"
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Filled.Shield, contentDescription = "Active SOS", tint = BrandEmergency)
-                                        Column {
-                                            Text(
-                                                text = ev.location.label.ifBlank { "Active Emergency SOS" },
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = PrimaryNavyText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "Active SOS • ${ev.lifecycleStatus.replace('_', ' ')} • $evDate",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = BrandEmergency
-                                            )
-                                        }
                                     }
-                                    IconButton(onClick = { selectedMarker = null }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = SecondaryGrayText)
-                                    }
-                                }
-                                Button(
-                                    onClick = {
-                                        onRouteToCoordinate(
-                                            ev.location.latitude,
-                                            ev.location.longitude,
-                                            ev.location.label.ifBlank { "Emergency Location" }
-                                        )
-                                        selectedMarker = null
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = BrandEmergency),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Filled.Directions, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Safe Route")
-                                }
-                            }
-                            is MapMarkerSelection.Cluster -> {
-                                val cluster = selection.cluster
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Directions, contentDescription = null, tint = PrimaryPurple, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${cluster.count} Nearby Markers",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PrimaryNavyText
+                                        text = res.shortName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PrimaryNavyText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    IconButton(onClick = { selectedMarker = null }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = SecondaryGrayText)
-                                    }
-                                }
-                                LazyColumn(
-                                    modifier = Modifier.heightIn(max = 180.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(cluster.items) { payload ->
-                                        val rowTitle = when (payload) {
-                                            is MapItemPayload.ActiveSos -> "Active SOS: ${payload.event.location.label.ifBlank { "Emergency Alert" }}"
-                                            is MapItemPayload.Incident -> "${payload.report.category.replace('_', ' ')} • ${payload.report.locationLabel}"
-                                            is MapItemPayload.Place -> "${payload.item.name} (${payload.item.type.replace('_', ' ')})"
-                                            is MapItemPayload.Volunteer -> "${payload.profile.displayName} (Helper)"
-                                            is MapItemPayload.LiveShare -> "${payload.share.ownerName} (Live Share)"
-                                        }
-                                        Surface(
-                                            onClick = {
-                                                selectedMarker = when (payload) {
-                                                    is MapItemPayload.ActiveSos -> MapMarkerSelection.ActiveSos(payload.event)
-                                                    is MapItemPayload.Incident -> MapMarkerSelection.Incident(payload.report)
-                                                    is MapItemPayload.Place -> MapMarkerSelection.Place(payload.item)
-                                                    is MapItemPayload.Volunteer -> MapMarkerSelection.Volunteer(payload.profile)
-                                                    is MapItemPayload.LiveShare -> MapMarkerSelection.LiveShare(payload.share)
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = SoftLavender,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = rowTitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = PrimaryNavyText,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = res.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SecondaryGrayText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-                            is MapMarkerSelection.Volunteer -> {
-                                val v = selection.profile
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${v.displayName} (Opted-In Helper)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PrimaryNavyText)
-                                        Text("${v.areaLabel} • ${v.skills}", style = MaterialTheme.typography.bodySmall, color = SecondaryGrayText)
-                                    }
-                                    IconButton(onClick = { selectedMarker = null }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = SecondaryGrayText)
-                                    }
-                                }
-                            }
-                            is MapMarkerSelection.LiveShare -> {
-                                val share = selection.share
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${share.ownerName} (Live Shared Location)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PrimaryNavyText)
-                                        Text(share.locationLabel, style = MaterialTheme.typography.bodySmall, color = PrimaryPurple)
-                                    }
-                                    IconButton(onClick = { selectedMarker = null }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = SecondaryGrayText)
-                                    }
-                                }
-                            }
+                            HorizontalDivider(color = PrimaryBorder)
                         }
                     }
                 }
-            }
-
-            // Active Real OSRM Route & Safe Journey Card
-            if (routeLoading || routeError != null || selectedRoute != null) {
+            } else if (!searchError.isNullOrBlank() || !routeError.isNullOrBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("map_active_route_card")
+                    shape = RoundedCornerShape(12.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, SafetyZoneOrange.copy(alpha = 0.5f))
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        when {
-                            routeLoading -> {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp, color = PrimaryPurple)
-                                    Text("Calculating live route & crime heatmap risk...", style = MaterialTheme.typography.bodySmall, color = PrimaryNavyText)
-                                }
-                            }
-                            routeError != null && selectedRoute == null -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(routeError, style = MaterialTheme.typography.bodySmall, color = SosCrimson, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = onClearRoute) { Text("Close") }
-                                }
-                            }
-                            selectedRoute != null -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "To: ${selectedDestinationLabel.ifBlank { "Selected Destination" }}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PrimaryNavyText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${selectedRoute.etaMinutes} min • ${selectedRoute.distanceKm} km • ${selectedRoute.travelMode} • Safety ${selectedRoute.safetyScore}/100",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = PrimaryPurple,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Provider: ${selectedRoute.routeProvider}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = SecondaryGrayText
-                                        )
-                                    }
-                                    StatusPill(
-                                        text = if (selectedRoute.heatmapWarnings == 0) "0 Alerts" else "${selectedRoute.heatmapWarnings} Alerts",
-                                        containerColor = if (selectedRoute.heatmapWarnings == 0) SafeEmeraldSoft else AmberWarnSoft,
-                                        contentColor = if (selectedRoute.heatmapWarnings == 0) SafeEmerald else AmberWarn
-                                    )
-                                    IconButton(onClick = onClearRoute) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear route", tint = SecondaryGrayText)
-                                    }
-                                }
-
-                                if (calculatedRoutes.size > 1) {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(calculatedRoutes, key = { it.id }) { opt ->
-                                            FilterChip(
-                                                selected = opt.id == selectedRoute.id,
-                                                onClick = { onSelectRouteOption(opt) },
-                                                label = { Text("${opt.etaMinutes}m • ${opt.safetyScore}%", fontSize = 11.sp) }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Text(
-                                    text = selectedRoute.explanation,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SecondaryGrayText
-                                )
-
-                                if (selectedRoute.steps.isNotEmpty()) {
-                                    var showSteps by remember(selectedRoute.id) { mutableStateOf(false) }
-                                    TextButton(
-                                        onClick = { showSteps = !showSteps },
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                        modifier = Modifier.testTag("map_route_steps_toggle")
-                                    ) {
-                                        Text(
-                                            text = if (showSteps) "Hide Turn-by-Turn (${selectedRoute.steps.size})" else "Show Turn-by-Turn Directions (${selectedRoute.steps.size})",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = PrimaryPurple,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    if (showSteps) {
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = SoftLavender,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(max = 120.dp)
-                                        ) {
-                                            LazyColumn(
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                items(selectedRoute.steps.take(15)) { step ->
-                                                    Text(
-                                                        text = "• $step",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = PrimaryNavyText
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (activeJourney.active) {
-                                        Button(
-                                            onClick = onConfirmCheckIn,
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = SafeEmerald),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("I'm Safe Check-In")
-                                        }
-                                        OutlinedButton(
-                                            onClick = onCompleteJourney,
-                                            shape = RoundedCornerShape(12.dp)
-                                        ) {
-                                            Text("End")
-                                        }
-                                    } else {
-                                        Button(
-                                            onClick = {
-                                                onStartJourney(selectedRoute, selectedDestinationLabel.ifBlank { "Selected Destination" })
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("map_start_journey_button")
-                                        ) {
-                                            Text("Start Safe Journey")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = routeError ?: searchError.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SafetyZoneOrange,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             }
-        }
-    }
 
-    // Quick Incident / Crime Report Modal pinned to real crosshair coordinates
-    if (showReportDialog) {
-        var category by remember { mutableStateOf("HARASSMENT") }
-        var severity by remember { mutableStateOf("HIGH") }
-        var locationLabel by remember(centerLat, centerLng, hardware.locationLabel) {
-            val useUserLabel = hardware.locationAvailable &&
-                RealMapEngine.haversineMeters(centerLat, centerLng, hardware.latitude, hardware.longitude) < 120.0 &&
-                hardware.reverseGeocodedAddress.isNotBlank()
-            mutableStateOf(
-                if (useUserLabel) hardware.reverseGeocodedAddress
-                else String.format(Locale.US, "Pin %.5f, %.5f", centerLat, centerLng)
-            )
-        }
-        var description by remember { mutableStateOf("") }
-        var anonymous by remember { mutableStateOf(true) }
-
-        AlertDialog(
-            onDismissRequest = { showReportDialog = false },
-            containerColor = Color.White,
-            title = {
-                Text("Report Incident at Pin", fontWeight = FontWeight.Bold, color = PrimaryNavyText)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Coordinates: ${String.format(Locale.US, "%.5f, %.5f", centerLat, centerLng)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RoyalViolet
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val cats = listOf(
-                            "HARASSMENT" to "Harassment",
-                            "UNSAFE_LOCATION" to "Unsafe Area",
-                            "POOR_LIGHTING" to "Poor Lighting",
-                            "SUSPICIOUS_ACTIVITY" to "Suspicious",
-                            "SAFE_HAVEN" to "Safe Haven"
-                        )
-                        items(cats) { (code, label) ->
-                            FilterChip(
-                                selected = category == code,
-                                onClick = {
-                                    category = code
-                                    severity = when (code) {
-                                        "HARASSMENT", "UNSAFE_LOCATION" -> "HIGH"
-                                        "POOR_LIGHTING", "SUSPICIOUS_ACTIVITY" -> "MEDIUM"
-                                        else -> "LOW"
-                                    }
+            // Compact Safety Zones Legend & Live/Offline Status Strip (visible by default)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = PureWhite.copy(alpha = 0.94f),
+                shadowElevation = 3.dp,
+                border = BorderStroke(1.dp, LightLavenderBorder),
+                modifier = Modifier.fillMaxWidth().testTag("safety_zone_legend_strip")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (!hardware.online) Icons.Default.CloudOff else Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = if (!hardware.online) SafetyZoneOrange else PrimaryPurple,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = when {
+                                    !hardware.online -> "Offline Cache · Data may be outdated"
+                                    isDataOutdated -> "Cached Safety Data · Refresh recommended"
+                                    safetyZones.isNotEmpty() -> "Safety Zones Active · ${saferCount} safer, ${moderateCount} moderate, ${highRiskCount} risk"
+                                    else -> "Detecting nearby safety zones..."
                                 },
-                                label = { Text(label, fontSize = 11.sp) }
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (!hardware.online || isDataOutdated) SafetyZoneOrange else PrimaryNavyText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("HIGH", "MEDIUM", "LOW").forEach { sev ->
-                            FilterChip(
-                                selected = severity == sev,
-                                onClick = { severity = sev },
-                                label = { Text(sev, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = locationLabel,
-                        onValueChange = { if (it.length <= 140) locationLabel = it },
-                        label = { Text("Area / Street Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { if (it.length <= 500) description = it },
-                        label = { Text("What happened? (Updates crime heatmap)") },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("map_report_description_input")
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Post anonymously", style = MaterialTheme.typography.bodySmall, color = PrimaryNavyText)
-                        Switch(checked = anonymous, onCheckedChange = { anonymous = it })
+                        LegendDot("Safer", SafetyZoneGreen)
+                        LegendDot("Moderate", SafetyZoneModerate)
+                        LegendDot("Higher Risk", SafetyZoneRed)
+                        LegendDot("No Data", SafetyZoneGrey)
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    enabled = description.trim().length >= 3,
-                    onClick = {
-                        onSubmitGeoIncidentReport(
-                            category,
-                            severity,
-                            locationLabel.trim().ifBlank { String.format(Locale.US, "%.5f, %.5f", centerLat, centerLng) },
-                            description.trim(),
-                            anonymous,
-                            centerLat,
-                            centerLng
-                        )
-                        showReportDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = RoyalViolet),
-                    modifier = Modifier.testTag("map_report_submit_button")
-                ) {
-                    Text("Submit")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showReportDialog = false }) { Text("Cancel") }
             }
+
+            // Location Permission / GPS Disabled Banner (actionable, never silent)
+            if (!hardware.permissionGranted || !hardware.gpsEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LavenderCardBg,
+                    border = BorderStroke(1.dp, PrimaryPurple.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.LocationOff, contentDescription = null, tint = PrimaryPurple, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (!hardware.permissionGranted) {
+                                "Allow location access to center on your live safety zones."
+                            } else {
+                                "Enable GPS in settings for live nearby safety data."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryNavyText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                if (!hardware.permissionGranted) onRequestLocationPermission() else onOpenLocationSettings()
+                            },
+                            modifier = Modifier.testTag("enable_location_banner_button")
+                        ) {
+                            Text("Enable", color = PrimaryPurple, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. FLOATING RIGHT-SIDE CONTROLS: Emergency SOS, Nearby Safe Places, Map Layers, Current Location, Report
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp, top = 76.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.End
+        ) {
+            // Emergency SOS Floating Button
+            Surface(
+                onClick = onTriggerEmergencySos,
+                shape = CircleShape,
+                color = BrandEmergency,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .size(54.dp)
+                    .testTag("map_sos_fab")
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Default.Sos, contentDescription = "Trigger Emergency SOS", tint = PureWhite, modifier = Modifier.size(22.dp))
+                    Text("SOS", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = PureWhite)
+                }
+            }
+
+            // Nearby Safe Places Floating Button
+            FloatingMapControlButton(
+                icon = Icons.Default.LocalPolice,
+                contentDescription = "Nearby Safe Places",
+                tint = PrimaryPurple,
+                badgeCount = nearbyPlaces.size.takeIf { it > 0 },
+                active = showNearbyPlacesSheet,
+                testTag = "map_safe_places_fab",
+                onClick = {
+                    inspectedZone = null
+                    selectedMarker = null
+                    showLayersSheet = false
+                    showNearbyPlacesSheet = !showNearbyPlacesSheet
+                }
+            )
+
+            // Map Layers Floating Button
+            FloatingMapControlButton(
+                icon = Icons.Default.Layers,
+                contentDescription = "Map Layers",
+                tint = PrimaryPurple,
+                active = showLayersSheet,
+                testTag = "map_layers_fab",
+                onClick = {
+                    inspectedZone = null
+                    selectedMarker = null
+                    showNearbyPlacesSheet = false
+                    showLayersSheet = !showLayersSheet
+                }
+            )
+
+            // Current Location Floating Button
+            FloatingMapControlButton(
+                icon = Icons.Default.MyLocation,
+                contentDescription = "Center on Current Location",
+                tint = DeepPurple,
+                active = false,
+                testTag = "map_recenter_fab",
+                onClick = {
+                    if (!hardware.permissionGranted) {
+                        onRequestLocationPermission()
+                    } else if (!hardware.gpsEnabled) {
+                        onOpenLocationSettings()
+                    } else {
+                        onRefreshGps()
+                        if (hardware.locationAvailable && RealMapEngine.isUsableRealCoordinate(hardware.latitude, hardware.longitude)) {
+                            centerLat = hardware.latitude
+                            centerLng = hardware.longitude
+                            zoom = 14.5f
+                            bearingDegrees = 0f
+                            recenterNonce++
+                            onRefreshNearbyPlaces(hardware.latitude, hardware.longitude)
+                        }
+                    }
+                }
+            )
+
+            // Quick Report Incident Button
+            FloatingMapControlButton(
+                icon = Icons.Default.AddLocationAlt,
+                contentDescription = "Report Safety Observation",
+                tint = SafetyZoneOrange,
+                active = false,
+                testTag = "map_report_fab",
+                onClick = {
+                    reportDialogCoords = Triple(centerLat, centerLng, hardware.locationLabel.ifBlank { "Current Map Area" })
+                }
+            )
+        }
+
+        // 4. BOTTOM INTERACTIVE LAYER (Sheets & Smart Route Comparison)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            when {
+                inspectedZone != null -> {
+                    AreaSafetyInfoSheet(
+                        zone = inspectedZone!!,
+                        onDismiss = { inspectedZone = null },
+                        onRouteHere = { lat, lng, label ->
+                            inspectedZone = null
+                            searchQuery = label
+                            onRouteToCoordinate(lat, lng, label)
+                        },
+                        onReportHere = { lat, lng, label ->
+                            reportDialogCoords = Triple(lat, lng, label)
+                        },
+                        onDialPlace = onDialPlace,
+                        onRouteToPlace = { place ->
+                            inspectedZone = null
+                            searchQuery = place.name
+                            onRouteToCoordinate(place.latitude, place.longitude, place.name)
+                        }
+                    )
+                }
+
+                showNearbyPlacesSheet -> {
+                    NearbySafePlacesSheet(
+                        places = nearbyPlaces,
+                        placesLoading = placesLoading,
+                        placesLastUpdatedMs = placesLastUpdatedMs,
+                        isOnline = hardware.online,
+                        onRefresh = { onRefreshNearbyPlaces(centerLat, centerLng) },
+                        onSelectPlace = { place ->
+                            centerLat = place.latitude
+                            centerLng = place.longitude
+                            zoom = 15.6f
+                            recenterNonce++
+                            showNearbyPlacesSheet = false
+                            selectedMarker = MapMarkerSelection.Place(place)
+                        },
+                        onRouteToPlace = { place ->
+                            showNearbyPlacesSheet = false
+                            searchQuery = place.name
+                            onRouteToCoordinate(place.latitude, place.longitude, place.name)
+                        },
+                        onDialPlace = onDialPlace,
+                        onDismiss = { showNearbyPlacesSheet = false }
+                    )
+                }
+
+                showLayersSheet -> {
+                    MapLayersSheet(
+                        showSafetyZones = showSafetyZones,
+                        showSafePlaces = showSafePlaces,
+                        showHeatmap = showHeatmap,
+                        mapStyle = mapStyle,
+                        usingGoogleMaps = usingGoogleMaps,
+                        onToggleSafetyZones = { showSafetyZones = it },
+                        onToggleSafePlaces = { showSafePlaces = it },
+                        onToggleHeatmap = { showHeatmap = it },
+                        onSelectMapStyle = { mapStyle = it },
+                        onDownloadOfflineMap = onDownloadOfflineMap,
+                        onDismiss = { showLayersSheet = false }
+                    )
+                }
+
+                selectedMarker != null -> {
+                    MapMarkerDetailSheet(
+                        selection = selectedMarker!!,
+                        onDismiss = { selectedMarker = null },
+                        onRouteTo = { lat, lng, label ->
+                            selectedMarker = null
+                            searchQuery = label
+                            onRouteToCoordinate(lat, lng, label)
+                        },
+                        onDial = onDialPlace,
+                        onInspectArea = { lat, lng ->
+                            selectedMarker = null
+                            inspectedZone = onInspectArea(lat, lng)
+                        }
+                    )
+                }
+
+                selectedRoute != null && calculatedRoutes.isNotEmpty() -> {
+                    SmartRouteComparisonCard(
+                        destinationLabel = selectedDestinationLabel.ifBlank { searchQuery },
+                        routes = calculatedRoutes,
+                        selectedRoute = selectedRoute,
+                        comparison = routeComparison,
+                        onSelectRoute = onSelectRouteOption,
+                        onFocusRiskPoint = { risk ->
+                            centerLat = risk.latitude
+                            centerLng = risk.longitude
+                            zoom = 16.0f
+                            recenterNonce++
+                            inspectedZone = onInspectArea(risk.latitude, risk.longitude)
+                        },
+                        onRouteToEmergencyPlace = { hub ->
+                            searchQuery = hub.name
+                            onRouteToCoordinate(hub.latitude, hub.longitude, hub.name)
+                        },
+                        onDialPlace = onDialPlace,
+                        onStartJourney = onStartJourney,
+                        onClearRoute = {
+                            searchQuery = ""
+                            onClearRoute()
+                        }
+                    )
+                }
+
+                activeJourney.active -> {
+                    ActiveJourneyCompactBanner(
+                        journey = activeJourney,
+                        onConfirmCheckIn = onConfirmCheckIn,
+                        onCompleteJourney = onCompleteJourney,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+
+                else -> {
+                    // Minimal unobstructed default bottom pill keeping the map front and center
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = PureWhite.copy(alpha = 0.96f),
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.dp, LightLavenderBorder),
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .fillMaxWidth()
+                            .testTag("default_map_hint_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tap any map area for safety score & services",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryNavyText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${nearbyPlaces.size} nearby safe places · ${if (usingGoogleMaps) "Google Maps" else mapAttribution}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SecondaryGrayText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = { showNearbyPlacesSheet = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(40.dp).testTag("open_safe_places_pill_button")
+                            ) {
+                                Text("Safe Places", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Incident Report Dialog
+    reportDialogCoords?.let { (lat, lng, label) ->
+        GeoSafetyReportDialog(
+            initialLat = lat,
+            initialLng = lng,
+            initialLabel = label,
+            onDismiss = { reportDialogCoords = null },
+            onSubmit = onSubmitGeoIncidentReport
         )
     }
 }
 
 @Composable
-private fun LegendDot(color: Color, label: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(9.dp)
                 .clip(CircleShape)
                 .background(color)
         )
+        Spacer(Modifier.width(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
             color = PrimaryNavyText,
-            fontSize = 10.sp
+            fontWeight = FontWeight.Medium
         )
+    }
+}
+
+@Composable
+private fun FloatingMapControlButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    active: Boolean,
+    testTag: String,
+    badgeCount: Int? = null,
+    onClick: () -> Unit
+) {
+    Box {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = if (active) PrimaryPurple else PureWhite,
+            shadowElevation = 5.dp,
+            border = BorderStroke(1.dp, if (active) PrimaryPurple else LightLavenderBorder),
+            modifier = Modifier
+                .size(50.dp)
+                .testTag(testTag)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = if (active) PureWhite else tint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        if (badgeCount != null && badgeCount > 0) {
+            Surface(
+                shape = CircleShape,
+                color = DeepPurple,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(20.dp)
+                    .shadow(2.dp, CircleShape)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (badgeCount > 99) "99" else badgeCount.toString(),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PureWhite
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveJourneyCompactBanner(
+    journey: ActiveJourneyUiState,
+    onConfirmCheckIn: () -> Unit,
+    onCompleteJourney: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("active_journey_compact_banner"),
+        shape = RoundedCornerShape(18.dp),
+        color = PureWhite,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.2.dp, if (journey.routeDeviated) SafetyZoneOrange else PrimaryPurple)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (journey.routeDeviated) Icons.Default.Warning else Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = if (journey.routeDeviated) SafetyZoneOrange else SafetyZoneGreen
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Safe Journey to ${journey.destinationLabel}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryNavyText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (journey.routeDeviated) {
+                            "Route deviation detected · ${journey.etaRemainingMin} min remaining"
+                        } else {
+                            "${journey.etaRemainingMin} min left · Check-in in ${journey.checkInCountdownSec}s"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (journey.routeDeviated) SafetyZoneOrange else SecondaryGrayText
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onConfirmCheckIn,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("I'm Safe", fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onCompleteJourney,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SafetyZoneGreen),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Arrived", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }

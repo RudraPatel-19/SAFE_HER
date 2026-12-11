@@ -1,5 +1,5 @@
+import Combine
 import CoreLocation
-import FirebaseFirestore
 import Foundation
 import MapKit
 
@@ -108,7 +108,7 @@ final class SafeRoutesViewModel: ObservableObject {
     private let locationService: LocationService
     private let authRepository: AuthRepository
     private let firestoreRepository: FirestoreRepository
-    private var reportsListener: ListenerRegistration?
+    nonisolated(unsafe) private var reportsListener: ListenerRegistration?
 
     init(
         mapRoutingService: MapRoutingService,

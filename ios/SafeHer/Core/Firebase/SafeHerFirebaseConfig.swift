@@ -1,10 +1,9 @@
 import FirebaseAppCheck
 import FirebaseCore
-import FirebaseFirestore
 import Foundation
 
 enum FirebaseBootstrapState: Equatable {
-    case configured(databaseID: String)
+    case configured(projectID: String)
     case misconfigured(message: String)
 
     var isConfigured: Bool {
@@ -15,14 +14,11 @@ enum FirebaseBootstrapState: Equatable {
 
 enum SafeHerFirebaseError: LocalizedError, Equatable {
     case notConfigured(String)
-    case namedDatabaseUnavailable(String)
 
     var errorDescription: String? {
         switch self {
         case .notConfigured(let reason):
             return reason
-        case .namedDatabaseUnavailable(let databaseID):
-            return "SafeHer could not initialize Cloud Firestore database '\(databaseID)'. Check GoogleService-Info.plist and Firebase project settings."
         }
     }
 }
@@ -40,28 +36,18 @@ private final class SafeHerAppCheckProviderFactory: NSObject, AppCheckProviderFa
     }
 }
 
-/// Central Firebase configuration for SafeHer iOS.
-/// Explicitly binds to the existing named Cloud Firestore database and never falls back to `(default)`.
+/// Central Firebase Authentication & App Check configuration for SafeHer iOS.
+/// Firebase handles user identity/sessions only; application data lives in Supabase PostgreSQL.
 final class SafeHerFirebaseConfig {
-    static let defaultNamedDatabaseID = "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c"
+    static let expectedFirebaseProjectID = "gen-lang-client-0178664543"
 
     static let shared = SafeHerFirebaseConfig()
 
     private(set) var state: FirebaseBootstrapState = .misconfigured(
-        message: "Firebase has not been initialized yet."
+        message: "Firebase Authentication has not been initialized yet."
     )
 
-    private var cachedDatabase: Firestore?
-
-    var databaseID: String {
-        if let configured = Bundle.main.object(forInfoDictionaryKey: "SafeHerFirestoreDatabaseID") as? String {
-            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return trimmed
-            }
-        }
-        return Self.defaultNamedDatabaseID
-    }
+    private(set) var projectID: String = expectedFirebaseProjectID
 
     private init() {}
 
@@ -89,47 +75,22 @@ final class SafeHerFirebaseConfig {
             }
         }
 
-        let targetDatabaseID = databaseID
-        guard !targetDatabaseID.isEmpty, targetDatabaseID != "(default)" else {
-            let message = "Invalid Firestore database ID configuration. SafeHer requires the named database '\(Self.defaultNamedDatabaseID)'."
-            state = .misconfigured(message: message)
-            return state
-        }
+        let resolvedProjectID = (dict["PROJECT_ID"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? Self.expectedFirebaseProjectID
 
         if FirebaseApp.app() == nil {
             AppCheck.setAppCheckProviderFactory(SafeHerAppCheckProviderFactory())
             FirebaseApp.configure()
         }
 
-        guard let app = FirebaseApp.app() else {
+        guard FirebaseApp.app() != nil else {
             let message = "FirebaseApp.configure() did not produce an active FirebaseApp instance."
             state = .misconfigured(message: message)
             return state
         }
 
-        let db = Firestore.firestore(app: app, database: targetDatabaseID)
-        let settings = db.settings
-        settings.cacheSettings = PersistentCacheSettings()
-        db.settings = settings
-
-        cachedDatabase = db
-        state = .configured(databaseID: targetDatabaseID)
+        projectID = resolvedProjectID
+        state = .configured(projectID: resolvedProjectID)
         return state
-    }
-
-    func firestore() throws -> Firestore {
-        if let cachedDatabase {
-            return cachedDatabase
-        }
-        let result = configureIfNeeded()
-        switch result {
-        case .configured(let id):
-            guard let db = cachedDatabase else {
-                throw SafeHerFirebaseError.namedDatabaseUnavailable(id)
-            }
-            return db
-        case .misconfigured(let message):
-            throw SafeHerFirebaseError.notConfigured(message)
-        }
     }
 }

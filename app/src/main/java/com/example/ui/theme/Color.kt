@@ -137,3 +137,17 @@ val MapBaseBg = MainLavender
 val MapParkSage = LightLavenderBg
 val MapWaterMist = LavenderCardBg
 val MapBlockNeutral = SoftLavender
+
+// Functional Safety Zone Map Overlay & Risk Classification Colors
+// Strictly used for map safety zone overlays, legends, and risk badges
+val SafetyZoneGreen = Color(0xFF16A34A)
+val SafetyZoneGreenSoft = Color(0xFFDCFCE7)
+val SafetyZoneModerate = Color(0xFFF59E0B)
+val SafetyZoneModerateSoft = Color(0xFFFEF3C7)
+val SafetyZoneOrange = Color(0xFFEA580C)
+val SafetyZoneRed = Color(0xFFDC2626)
+val SafetyZoneRedSoft = Color(0xFFFEE2E2)
+val SafetyZoneGrey = Color(0xFF64748B)
+val SafetyZoneGreySoft = Color(0xFFF1F5F9)
+val EmergencyServiceBlue = Color(0xFF2563EB)
+

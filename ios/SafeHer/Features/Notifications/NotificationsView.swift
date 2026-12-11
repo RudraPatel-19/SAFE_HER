@@ -1,8 +1,7 @@
-import FirebaseFirestore
 import SwiftUI
 
 /// Dedicated Notifications Dashboard, Emergency Alerts Filter, History & Settings screen.
-/// Reads real Firestore `users/{uid}/notifications` records and lets users acknowledge notifications
+/// Reads real Supabase `user_notifications` records and lets users acknowledge notifications
 /// and manage push/local notification permissions.
 struct NotificationsView: View {
     let authRepository: AuthRepository

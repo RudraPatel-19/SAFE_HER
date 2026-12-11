@@ -92,10 +92,10 @@
     },
     "EvidenceMetadata": {
       "title": "EvidenceMetadata",
-      "description": "Cloud metadata backup for locally encrypted audio, photo, and video evidence items.",
+      "description": "Cloud metadata and encrypted Storage reference for AES-256-GCM encrypted audio, photo, video, and emergency location history evidence items.",
       "type": "object",
       "properties": {
-        "mediaType": { "type": "string", "enum": ["AUDIO", "PHOTO", "VIDEO"] },
+        "mediaType": { "type": "string", "enum": ["AUDIO", "PHOTO", "VIDEO", "LOCATION_HISTORY"] },
         "title": { "type": "string" },
         "encrypted": { "type": "boolean" },
         "checksum": { "type": "string" },
@@ -103,9 +103,12 @@
         "longitude": { "type": "number" },
         "locationLabel": { "type": "string" },
         "localFileName": { "type": "string" },
-        "storageUrl": { "type": "string", "description": "Optional Firebase Storage download URL for backed-up evidence." },
+        "storageUrl": { "type": "string", "description": "Firebase Storage download URL for the AES-256-GCM encrypted .enc evidence blob." },
         "incidentId": { "type": "string" },
         "durationSec": { "type": "integer" },
+        "fileSizeBytes": { "type": "integer", "description": "Ciphertext blob size in bytes." },
+        "encryptionMode": { "type": "string", "enum": ["DEVICE_KEYSTORE_AES256_GCM", "PASSPHRASE_AES256_GCM"] },
+        "pointCount": { "type": "integer", "description": "Number of encrypted GPS points for LOCATION_HISTORY evidence." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -272,6 +275,49 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requesterUid", "requesterName", "volunteerUid", "volunteerName", "message", "locationLabel", "latitude", "longitude", "status", "createdAt", "updatedAt"]
+    },
+    "SafetyAreaRecord": {
+      "title": "SafetyAreaRecord",
+      "description": "Verified regional safety area telemetry with real sample count, confidence level, and server timestamp.",
+      "type": "object",
+      "properties": {
+        "areaId": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["COMMUNITY"] },
+        "name": { "type": "string" },
+        "centerLat": { "type": "number" },
+        "centerLng": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "dataSampleCount": { "type": "integer" },
+        "verifiedSafePlacesCount": { "type": "integer" },
+        "emergencyServicesCount": { "type": "integer" },
+        "recentReportsCount": { "type": "integer" },
+        "highSeverityReportsCount": { "type": "integer" },
+        "confidenceLevel": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "INSUFFICIENT"] },
+        "baselineScore": { "type": "integer" },
+        "source": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["areaId", "visibility", "name", "centerLat", "centerLng", "radiusMeters", "verified", "dataSampleCount", "verifiedSafePlacesCount", "emergencyServicesCount", "recentReportsCount", "highSeverityReportsCount", "confidenceLevel", "updatedAt"]
+    },
+    "VerifiedSafePlaceRecord": {
+      "title": "VerifiedSafePlaceRecord",
+      "description": "Verified public safe place or emergency assistance center displayed on Safe Route Navigation.",
+      "type": "object",
+      "properties": {
+        "placeId": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC"] },
+        "verified": { "type": "boolean" },
+        "name": { "type": "string" },
+        "category": { "type": "string", "enum": ["POLICE", "HOSPITAL", "FIRE_STATION", "VERIFIED_SAFE_PLACE", "EMERGENCY_ASSISTANCE"] },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "open24x7": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["placeId", "visibility", "verified", "name", "category", "latitude", "longitude", "address", "open24x7", "updatedAt"]
     }
   },
   "firestore": {
@@ -330,6 +376,14 @@
     "/assistance_requests/{requestId}": {
       "schema": { "$ref": "#/entities/AssistanceRequest" },
       "description": "Requester-to-volunteer community assistance requests."
+    },
+    "/safety_areas/{areaId}": {
+      "schema": { "$ref": "#/entities/SafetyAreaRecord" },
+      "description": "Verified regional safety area records for Safe Route Navigation overlays."
+    },
+    "/verified_safe_places/{placeId}": {
+      "schema": { "$ref": "#/entities/VerifiedSafePlaceRecord" },
+      "description": "Verified public safe places and emergency assistance centers."
     }
   }
 }

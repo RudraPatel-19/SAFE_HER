@@ -60,8 +60,14 @@ interface SafeHerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEvidences(items: List<LocalEvidenceEntity>)
 
+    @Query("SELECT * FROM local_evidence_items WHERE evidenceId = :evidenceId LIMIT 1")
+    suspend fun getEvidenceById(evidenceId: String): LocalEvidenceEntity?
+
     @Query("UPDATE local_evidence_items SET syncedToCloud = 1 WHERE evidenceId = :evidenceId")
     suspend fun markEvidenceSynced(evidenceId: String)
+
+    @Query("UPDATE local_evidence_items SET syncedToCloud = 1, storageUrl = :storageUrl WHERE evidenceId = :evidenceId")
+    suspend fun markEvidenceSyncedWithStorage(evidenceId: String, storageUrl: String)
 
     @Query("UPDATE local_evidence_items SET syncedToCloud = 1 WHERE evidenceId IN (:evidenceIds)")
     suspend fun markEvidencesSynced(evidenceIds: List<String>)
@@ -72,6 +78,12 @@ interface SafeHerDao {
     // GPS Breadcrumbs & Last-Known Location
     @Query("SELECT * FROM location_breadcrumbs ORDER BY timestampMs DESC LIMIT 40")
     fun observeBreadcrumbs(): Flow<List<LocationBreadcrumbEntity>>
+
+    @Query("SELECT * FROM location_breadcrumbs WHERE timestampMs >= :sinceMs ORDER BY timestampMs ASC LIMIT 500")
+    suspend fun getBreadcrumbsSince(sinceMs: Long): List<LocationBreadcrumbEntity>
+
+    @Query("SELECT * FROM location_breadcrumbs ORDER BY timestampMs DESC LIMIT :limit")
+    suspend fun getRecentBreadcrumbs(limit: Int = 100): List<LocationBreadcrumbEntity>
 
     @Query("SELECT * FROM location_breadcrumbs ORDER BY timestampMs DESC LIMIT 1")
     suspend fun getLastKnownLocation(): LocationBreadcrumbEntity?
@@ -200,6 +212,48 @@ interface SafeHerDao {
         }
     }
 
+    // Cached Firestore Safety Areas (read-only offline snapshot)
+    @Query("SELECT * FROM cached_safety_areas ORDER BY updatedAtMs DESC LIMIT 120")
+    fun observeCachedSafetyAreas(): Flow<List<CachedSafetyAreaEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedSafetyAreas(areas: List<CachedSafetyAreaEntity>)
+
+    @Query("DELETE FROM cached_safety_areas")
+    suspend fun clearCachedSafetyAreas()
+
+    @Transaction
+    suspend fun replaceCachedSafetyAreas(areas: List<CachedSafetyAreaEntity>) {
+        clearCachedSafetyAreas()
+        if (areas.isNotEmpty()) {
+            upsertCachedSafetyAreas(areas)
+        }
+    }
+
+    // Cached Safe Locations (Overpass + Firestore verified safe places offline snapshot)
+    @Query("SELECT * FROM cached_safe_places ORDER BY cachedAtMs DESC LIMIT 120")
+    fun observeCachedSafePlaces(): Flow<List<CachedSafePlaceEntity>>
+
+    @Query("SELECT * FROM cached_safe_places WHERE source = :source ORDER BY cachedAtMs DESC LIMIT 120")
+    suspend fun getCachedSafePlacesBySource(source: String): List<CachedSafePlaceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedSafePlaces(places: List<CachedSafePlaceEntity>)
+
+    @Query("DELETE FROM cached_safe_places WHERE source = :source")
+    suspend fun clearCachedSafePlacesBySource(source: String)
+
+    @Query("DELETE FROM cached_safe_places")
+    suspend fun clearCachedSafePlaces()
+
+    @Transaction
+    suspend fun replaceCachedSafePlacesBySource(source: String, places: List<CachedSafePlaceEntity>) {
+        clearCachedSafePlacesBySource(source)
+        if (places.isNotEmpty()) {
+            upsertCachedSafePlaces(places)
+        }
+    }
+
     /**
      * Batches synced-flag updates for both offline SOS packets and evidence items in a single
      * SQLite transaction, chunking ID lists at 400 to stay safely below SQLite's 999-parameter cap.
@@ -230,6 +284,8 @@ interface SafeHerDao {
         clearOfflineCommunityReports()
         clearCachedGuardians()
         clearCachedCommunityReports()
+        clearCachedSafetyAreas()
+        clearCachedSafePlaces()
     }
 
     companion object {

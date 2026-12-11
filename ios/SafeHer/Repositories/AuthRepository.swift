@@ -48,15 +48,15 @@ enum AuthRepositoryError: LocalizedError, Equatable {
         case .invalidCredentials:
             return "Incorrect email or password"
         case .emailAlreadyInUse:
-            return "Unable to complete sign-up with the provided details."
+            return "An account with this email already exists."
         case .accountExistsWithDifferentCredential:
-            return "Unable to complete sign-in with this provider. Try your original sign-in method."
+            return "An account with this email already exists using a different sign-in method. Try your original sign-in method."
         case .appleCancelled:
             return "Sign in with Apple was cancelled."
         case .appleAuthorizationRevoked:
             return "Your Sign in with Apple authorization was revoked in Apple ID settings. Please sign in again."
         case .weakPassword:
-            return "Password does not meet security requirements."
+            return "Password must be at least 8 characters and include letters and numbers."
         case .networkUnavailable:
             return "Network unavailable. Check your internet connection or continue in Local Offline Safety Mode."
         case .rateLimited:
@@ -76,7 +76,7 @@ final class AuthRepository: ObservableObject {
 
     private let firebaseConfig: SafeHerFirebaseConfig
     private let bruteForceProtector: AuthBruteForceProtector
-    private var authStateHandle: AuthStateDidChangeListenerHandle?
+    nonisolated(unsafe) private var authStateHandle: AuthStateDidChangeListenerHandle?
 
     init(firebaseConfig: SafeHerFirebaseConfig = .shared) {
         self.firebaseConfig = firebaseConfig
@@ -214,6 +214,9 @@ final class AuthRepository: ObservableObject {
             try? await changeRequest.commitChanges()
             try? await result.user.sendEmailVerification()
             try? await result.user.reload()
+            _ = try? await result.user.getIDTokenForcingRefresh(true)
+            // Force a token refresh so Firebase custom claims (role: "authenticated") are present for Supabase RLS.
+            _ = try? await (Auth.auth().currentUser ?? result.user).getIDTokenForcingRefresh(true)
 
             bruteForceProtector.recordSuccess(accountKey: cleanEmail)
             let session = Self.mapUser(
@@ -251,6 +254,7 @@ final class AuthRepository: ObservableObject {
         do {
             let result = try await Auth.auth().signIn(withEmail: cleanEmail, password: password)
             try? await result.user.reload()
+            _ = try? await result.user.getIDTokenForcingRefresh(true)
             bruteForceProtector.recordSuccess(accountKey: cleanEmail)
             let session = Self.mapUser(
                 Auth.auth().currentUser ?? result.user,
@@ -280,8 +284,8 @@ final class AuthRepository: ObservableObject {
         }
     }
 
-    /// Reloads the Firebase user and forces an ID token refresh so Firestore security rules
-    /// immediately observe `request.auth.token.email_verified == true`.
+    /// Reloads the Firebase user and forces an ID token refresh so Supabase RLS
+    /// immediately observes updated Firebase JWT claims (`role: authenticated`, `email_verified`).
     func reloadAndRefreshVerificationStatus() async throws -> AuthSession? {
         try ensureConfigured()
         guard let user = Auth.auth().currentUser else {
@@ -389,6 +393,7 @@ final class AuthRepository: ObservableObject {
         return message.contains("OPERATION_NOT_ALLOWED")
             || message.contains("CONFIGURATION_NOT_FOUND")
             || message.contains("PASSWORD_LOGIN_DISABLED")
+            || message.contains("SIGN_IN_METHOD_NOT_ENABLED")
             || message.contains("ADMIN_RESTRICTED_OPERATION")
             || message.contains("17006")
     }
@@ -465,8 +470,12 @@ final class AuthRepository: ObservableObject {
         switch code {
         case .operationNotAllowed:
             return .providerDisabled
-        case .emailAlreadyInUse, .invalidEmail:
+        case .emailAlreadyInUse:
             return .emailAlreadyInUse
+        case .invalidEmail:
+            return .validation("Please enter a valid email address.")
+        case .weakPassword:
+            return .weakPassword
         case .networkError:
             return .networkUnavailable
         case .tooManyRequests:

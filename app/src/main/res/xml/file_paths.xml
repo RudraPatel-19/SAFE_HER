@@ -2,4 +2,5 @@
 <paths>
     <files-path name="evidence_vault" path="evidence_vault/" />
     <cache-path name="shared_exports" path="exports/" />
+    <cache-path name="camera_captures" path="camera_captures/" />
 </paths>

@@ -129,9 +129,9 @@ service cloud.firestore {
     }
 
     function isValidEvidence(data) {
-      return data.mediaType is string && data.mediaType in ['AUDIO', 'PHOTO', 'VIDEO'] &&
+      return data.mediaType is string && data.mediaType in ['AUDIO', 'PHOTO', 'VIDEO', 'LOCATION_HISTORY'] &&
         hasNoMarkup(data.title) && data.title.size() >= 1 && data.title.size() <= 120 &&
-        data.encrypted is bool &&
+        data.encrypted == true &&
         data.checksum is string && data.checksum.size() >= 1 && data.checksum.size() <= 128 &&
         data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
         data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
@@ -141,6 +141,9 @@ service cloud.firestore {
         (!('storageUrl' in data) || isValidPhotoUri(data.storageUrl)) &&
         (!('incidentId' in data) || (data.incidentId is string && data.incidentId.size() <= 128)) &&
         (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400)) &&
+        (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 52428800)) &&
+        (!('encryptionMode' in data) || (data.encryptionMode is string && data.encryptionMode in ['DEVICE_KEYSTORE_AES256_GCM', 'PASSPHRASE_AES256_GCM'])) &&
+        (!('pointCount' in data) || (data.pointCount is int && data.pointCount >= 0 && data.pointCount <= 5000)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -289,6 +292,39 @@ service cloud.firestore {
         isValidTimestamp(data.createdAt);
     }
 
+    function isValidSafetyArea(data, expectedAreaId) {
+      return data.areaId == expectedAreaId &&
+        data.visibility == 'COMMUNITY' &&
+        hasNoMarkup(data.name) && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.centerLat is number && data.centerLat >= -90 && data.centerLat <= 90 &&
+        data.centerLng is number && data.centerLng >= -180 && data.centerLng <= 180 &&
+        data.radiusMeters is number && data.radiusMeters >= 100 && data.radiusMeters <= 10000 &&
+        data.verified is bool &&
+        data.dataSampleCount is int && data.dataSampleCount >= 0 && data.dataSampleCount <= 100000 &&
+        data.verifiedSafePlacesCount is int && data.verifiedSafePlacesCount >= 0 && data.verifiedSafePlacesCount <= 1000 &&
+        data.emergencyServicesCount is int && data.emergencyServicesCount >= 0 && data.emergencyServicesCount <= 1000 &&
+        data.recentReportsCount is int && data.recentReportsCount >= 0 && data.recentReportsCount <= 10000 &&
+        data.highSeverityReportsCount is int && data.highSeverityReportsCount >= 0 && data.highSeverityReportsCount <= 10000 &&
+        data.confidenceLevel is string && data.confidenceLevel in ['HIGH', 'MEDIUM', 'LOW', 'INSUFFICIENT'] &&
+        (!('baselineScore' in data) || (data.baselineScore is int && data.baselineScore >= 0 && data.baselineScore <= 100)) &&
+        (!('source' in data) || (hasNoMarkup(data.source) && data.source.size() <= 80)) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVerifiedSafePlace(data, expectedPlaceId) {
+      return data.placeId == expectedPlaceId &&
+        data.visibility == 'PUBLIC' &&
+        data.verified is bool &&
+        hasNoMarkup(data.name) && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.category is string && data.category in ['POLICE', 'HOSPITAL', 'FIRE_STATION', 'VERIFIED_SAFE_PLACE', 'EMERGENCY_ASSISTANCE'] &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        hasNoMarkup(data.address) && data.address.size() >= 1 && data.address.size() <= 200 &&
+        (!('phone' in data) || (hasNoMarkup(data.phone) && data.phone.size() <= 24 && data.phone.matches('^[+0-9 ()\\-]*$'))) &&
+        data.open24x7 is bool &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // --- 1. OWNER-PRIVATE USER PROFILE & SUBCOLLECTIONS ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -431,7 +467,7 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'mediaType', 'title', 'encrypted', 'checksum', 'latitude', 'longitude',
             'locationLabel', 'localFileName', 'storageUrl', 'incidentId', 'durationSec',
-            'createdAt', 'updatedAt'
+            'fileSizeBytes', 'encryptionMode', 'pointCount', 'createdAt', 'updatedAt'
           ]) &&
           isValidEvidence(incoming());
 
@@ -440,6 +476,8 @@ service cloud.firestore {
           isValidEvidence(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().checksum == existing().checksum &&
+          incoming().mediaType == existing().mediaType &&
+          incoming().encrypted == existing().encrypted &&
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'storageUrl', 'incidentId', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(evidenceId);
@@ -625,8 +663,10 @@ service cloud.firestore {
 
     // --- 3. COMMUNITY VOLUNTEERS (Non-PII, Opt-In Helper Profile) ---
     match /volunteers/{volunteerId} {
-      allow get: if isSignedIn() && isValidId(volunteerId) &&
-        (existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(volunteerId) && (
+        volunteerId == request.auth.uid ||
+        (resource != null && (existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid))
+      );
       allow list: if isSignedIn() &&
         (existing().visibility == 'PUBLIC' || existing().userId == request.auth.uid);
 
@@ -661,6 +701,7 @@ service cloud.firestore {
     // --- 4. EMERGENCY EVENTS (Owner + Authorized Recipients While Active — Never Stores PINs) ---
     match /emergency_events/{incidentId} {
       allow get: if hasVerifiedIdentity() && isValidId(incidentId) && (
+        resource == null ||
         existing().userId == request.auth.uid ||
         (existing().status == 'ACTIVE' &&
          ('authorizedRecipientUids' in existing()) &&
@@ -736,7 +777,8 @@ service cloud.firestore {
 
     // --- 5. EMERGENCY RELAY LOGS (Authenticated BLE Relay Participation Audit — No Sender PII) ---
     match /emergency_relay_logs/{relayLogId} {
-      allow get: if hasVerifiedIdentity() && isValidId(relayLogId) && existing().relayUserId == request.auth.uid;
+      allow get: if hasVerifiedIdentity() && isValidId(relayLogId) &&
+        (resource == null || existing().relayUserId == request.auth.uid);
       allow list: if hasVerifiedIdentity() && existing().relayUserId == request.auth.uid;
 
       allow create: if hasVerifiedIdentity() &&
@@ -764,8 +806,11 @@ service cloud.firestore {
     // --- 6. LIVE LOCATION SHARES (Owner + Authorized UID or Verified Email Recipients While Active & Unexpired) ---
     match /location_shares/{shareId} {
       allow get: if isSignedIn() && isValidId(shareId) && (
-        existing().ownerUid == request.auth.uid ||
-        isAuthorizedLocationShareRecipient()
+        shareId == request.auth.uid ||
+        (resource != null && (
+          existing().ownerUid == request.auth.uid ||
+          isAuthorizedLocationShareRecipient()
+        ))
       );
 
       allow list: if isSignedIn() && (
@@ -806,6 +851,7 @@ service cloud.firestore {
     // --- 7. COMMUNITY ASSISTANCE REQUESTS (Requester <-> Opted-In Volunteer Only) ---
     match /assistance_requests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) &&
+        resource != null &&
         (existing().requesterUid == request.auth.uid || existing().volunteerUid == request.auth.uid);
 
       allow list: if isSignedIn() &&
@@ -837,6 +883,56 @@ service cloud.firestore {
         );
 
       allow delete: if hasVerifiedIdentity() && isValidId(requestId) && existing().requesterUid == request.auth.uid;
+    }
+
+    // --- 8. VERIFIED SAFETY AREAS (Moderator/Server-Authored Area Telemetry; Read-Only for Signed-In Users) ---
+    match /safety_areas/{areaId} {
+      allow get: if isSignedIn() && isValidId(areaId) &&
+        (resource == null || existing().visibility == 'COMMUNITY');
+      allow list: if isSignedIn() && existing().visibility == 'COMMUNITY';
+
+      allow create, update: if hasVerifiedIdentity() &&
+        isValidId(areaId) &&
+        ('moderator' in request.auth.token && request.auth.token.moderator == true) &&
+        incoming().keys().hasAll([
+          'areaId', 'visibility', 'name', 'centerLat', 'centerLng', 'radiusMeters',
+          'verified', 'dataSampleCount', 'verifiedSafePlacesCount', 'emergencyServicesCount',
+          'recentReportsCount', 'highSeverityReportsCount', 'confidenceLevel', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'areaId', 'visibility', 'name', 'centerLat', 'centerLng', 'radiusMeters',
+          'verified', 'dataSampleCount', 'verifiedSafePlacesCount', 'emergencyServicesCount',
+          'recentReportsCount', 'highSeverityReportsCount', 'confidenceLevel',
+          'baselineScore', 'source', 'updatedAt'
+        ]) &&
+        isValidSafetyArea(incoming(), areaId);
+
+      allow delete: if hasVerifiedIdentity() && isValidId(areaId) &&
+        ('moderator' in request.auth.token && request.auth.token.moderator == true);
+    }
+
+    // --- 9. VERIFIED PUBLIC SAFE PLACES & EMERGENCY ASSISTANCE CENTERS (Moderator/Server-Verified Only) ---
+    match /verified_safe_places/{placeId} {
+      allow get: if isSignedIn() && isValidId(placeId) &&
+        resource != null && existing().visibility == 'PUBLIC' && existing().verified == true;
+      allow list: if isSignedIn() &&
+        existing().visibility == 'PUBLIC' && existing().verified == true;
+
+      allow create, update: if hasVerifiedIdentity() &&
+        isValidId(placeId) &&
+        ('moderator' in request.auth.token && request.auth.token.moderator == true) &&
+        incoming().keys().hasAll([
+          'placeId', 'visibility', 'verified', 'name', 'category',
+          'latitude', 'longitude', 'address', 'open24x7', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'placeId', 'visibility', 'verified', 'name', 'category',
+          'latitude', 'longitude', 'address', 'phone', 'open24x7', 'updatedAt'
+        ]) &&
+        isValidVerifiedSafePlace(incoming(), placeId);
+
+      allow delete: if hasVerifiedIdentity() && isValidId(placeId) &&
+        ('moderator' in request.auth.token && request.auth.token.moderator == true);
     }
   }
 }

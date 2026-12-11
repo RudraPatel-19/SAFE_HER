@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -48,9 +49,17 @@ import com.example.features.maps.RealGeoPoint
 import com.example.features.maps.RealMapEngine
 import com.example.features.maps.RealPlaceItem
 import com.example.features.maps.RealRouteResult
+import com.example.features.maps.SafetyZoneArea
+import com.example.features.maps.SafetyZoneRiskLevel
 import com.example.ui.theme.BrandEmergency
 import com.example.ui.theme.DeepPurple
+import com.example.ui.theme.EmergencyServiceBlue
 import com.example.ui.theme.PrimaryPurple
+import com.example.ui.theme.SafetyZoneGreen
+import com.example.ui.theme.SafetyZoneGrey
+import com.example.ui.theme.SafetyZoneModerate
+import com.example.ui.theme.SafetyZoneOrange
+import com.example.ui.theme.SafetyZoneRed
 import com.example.ui.theme.VividPurple
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,6 +111,11 @@ fun RealInteractiveMapView(
     onVisibleHeatCountChanged: (Int) -> Unit = {},
     onAttributionResolved: (String) -> Unit = {},
     onTileLoadStateChanged: (hasLoadedTiles: Boolean, tileLoadFailed: Boolean) -> Unit = { _, _ -> },
+    showSafetyZones: Boolean = true,
+    safetyZones: List<SafetyZoneArea> = emptyList(),
+    selectedZoneId: String? = null,
+    allRoutes: List<RealRouteResult> = emptyList(),
+    onAreaTapped: (lat: Double, lng: Double, zone: SafetyZoneArea?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -183,9 +197,12 @@ fun RealInteractiveMapView(
     val latestZoom by rememberUpdatedState(zoom)
     val latestBearing by rememberUpdatedState(bearingDegrees)
     val latestClusters by rememberUpdatedState(clusters)
+    val latestSafetyZones by rememberUpdatedState(safetyZones)
+    val latestShowSafetyZones by rememberUpdatedState(showSafetyZones)
     val latestOnViewportChanged by rememberUpdatedState(onViewportChanged)
     val latestOnBearingChanged by rememberUpdatedState(onBearingChanged)
     val latestOnMarkerSelected by rememberUpdatedState(onMarkerSelected)
+    val latestOnAreaTapped by rememberUpdatedState(onAreaTapped)
 
     LaunchedEffect(hasLoadedAnyTile, tileLoadFailed) {
         onTileLoadStateChanged(hasLoadedAnyTile, tileLoadFailed)
@@ -304,7 +321,38 @@ fun RealInteractiveMapView(
                             .filter { it.second <= hitRadiusPx }
                             .minWithOrNull(compareBy<Pair<MapCluster, Double>> { -it.first.dominantUrgency }.thenBy { it.second })
                             ?.first
-                            ?: return@detectTapGestures
+
+                        if (hitCluster == null) {
+                            val tappedGeo = screenToLatLng(
+                                tapX = tapOffset.x,
+                                tapY = tapOffset.y,
+                                centerLat = latestLat,
+                                centerLng = latestLng,
+                                zoom = z,
+                                tileSizePx = tileSizePx,
+                                widthPx = wPx,
+                                heightPx = hPx,
+                                bearingDegrees = bearing
+                            )
+                            val matchedZone = if (latestShowSafetyZones) {
+                                latestSafetyZones
+                                    .map { zone ->
+                                        zone to RealMapEngine.haversineMeters(
+                                            tappedGeo.latitude,
+                                            tappedGeo.longitude,
+                                            zone.centerLat,
+                                            zone.centerLng
+                                        )
+                                    }
+                                    .filter { (zone, d) -> d <= zone.radiusMeters }
+                                    .minByOrNull { it.second }
+                                    ?.first
+                            } else {
+                                null
+                            }
+                            latestOnAreaTapped(tappedGeo.latitude, tappedGeo.longitude, matchedZone)
+                            return@detectTapGestures
+                        }
 
                         if (hitCluster.isCluster) {
                             val hasDistinctPoints = hitCluster.items.any { item ->
@@ -401,6 +449,54 @@ fun RealInteractiveMapView(
             fun toScreen(lat: Double, lng: Double): Offset =
                 projectLatLngToScreen(lat, lng, centerLat, centerLng, zoom, tileSizePx, w, h, bearingDegrees)
 
+            // 1B. Default Safety Zone Overlays (Green / Yellow-Orange / Red / Grey)
+            if (showSafetyZones && safetyZones.isNotEmpty()) {
+                val zoomPow = 2.0.pow(zoom.toDouble())
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f * density, 7f * density), 0f)
+                safetyZones.forEach { zone ->
+                    val pos = toScreen(zone.centerLat, zone.centerLng)
+                    val metersPerPx = (156543.03392 * cos(Math.toRadians(zone.centerLat)).coerceAtLeast(0.15) / zoomPow) *
+                        (256.0 / tileSizePx.toDouble())
+                    val radiusPx = (zone.radiusMeters / metersPerPx.coerceAtLeast(0.05))
+                        .toFloat()
+                        .coerceIn(22f * density, 260f * density)
+
+                    if (pos.x < -radiusPx || pos.x > w + radiusPx || pos.y < -radiusPx || pos.y > h + radiusPx) {
+                        return@forEach
+                    }
+
+                    val isSelected = selectedZoneId != null && selectedZoneId == zone.id
+                    val zoneColor = when (zone.riskLevel) {
+                        SafetyZoneRiskLevel.SAFER -> SafetyZoneGreen
+                        SafetyZoneRiskLevel.MODERATE_RISK -> SafetyZoneModerate
+                        SafetyZoneRiskLevel.HIGHER_RISK -> SafetyZoneRed
+                        SafetyZoneRiskLevel.INSUFFICIENT_DATA -> SafetyZoneGrey
+                    }
+                    val fillAlpha = when {
+                        isSelected -> 0.34f
+                        zone.riskLevel == SafetyZoneRiskLevel.INSUFFICIENT_DATA -> 0.16f
+                        else -> 0.22f
+                    }
+                    val strokeAlpha = if (isSelected) 0.92f else 0.62f
+                    val strokeWidth = if (isSelected) 2.8f * density else 1.6f * density
+
+                    drawCircle(
+                        color = zoneColor.copy(alpha = fillAlpha),
+                        radius = radiusPx,
+                        center = pos
+                    )
+                    drawCircle(
+                        color = zoneColor.copy(alpha = strokeAlpha),
+                        radius = radiusPx,
+                        center = pos,
+                        style = Stroke(
+                            width = strokeWidth,
+                            pathEffect = if (zone.riskLevel == SafetyZoneRiskLevel.INSUFFICIENT_DATA) dashEffect else null
+                        )
+                    )
+                }
+            }
+
             // 2. Real Firestore Safety & Crime Density Heatmap
             if (showHeatmap && heatPoints.isNotEmpty()) {
                 val baseRadiusPx = (34f * density * 2.0.pow(((zoom - 13f).coerceIn(-3f, 3.5f)).toDouble()).toFloat())
@@ -443,14 +539,37 @@ fun RealInteractiveMapView(
                 }
             }
 
-            // 3. Active Real OSRM Route Polyline
+            // 3A. Alternative Unselected Routes (for transparent safest vs shortest comparison)
+            allRoutes.filter { it.id != activeRoute?.id && it.polyline.size >= 2 }.forEach { altRoute ->
+                val altPath = Path()
+                altRoute.polyline.forEachIndexed { idx, geo ->
+                    val p = toScreen(geo.latitude, geo.longitude)
+                    if (idx == 0) altPath.moveTo(p.x, p.y) else altPath.lineTo(p.x, p.y)
+                }
+                drawPath(
+                    path = altPath,
+                    color = Color.White.copy(alpha = 0.75f),
+                    style = Stroke(width = 7f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = altPath,
+                    color = SafetyZoneGrey.copy(alpha = 0.65f),
+                    style = Stroke(width = 4f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            // 3B. Active Real OSRM Route Polyline + Highlighted Risky Locations Along Route
             if (activeRoute != null && activeRoute.polyline.size >= 2) {
                 val routePath = Path()
                 activeRoute.polyline.forEachIndexed { idx, geo ->
                     val p = toScreen(geo.latitude, geo.longitude)
                     if (idx == 0) routePath.moveTo(p.x, p.y) else routePath.lineTo(p.x, p.y)
                 }
-                val routeColor = if (activeRoute.heatmapWarnings == 0) PrimaryPurple else Color(0xFFEA580C)
+                val routeColor = when {
+                    activeRoute.heatmapWarnings == 0 && activeRoute.routeType == "SAFEST_LIT" -> SafetyZoneGreen
+                    activeRoute.heatmapWarnings == 0 -> PrimaryPurple
+                    else -> SafetyZoneOrange
+                }
                 drawPath(
                     path = routePath,
                     color = Color.White,
@@ -461,6 +580,18 @@ fun RealInteractiveMapView(
                     color = routeColor,
                     style = Stroke(width = 6f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
+
+                // Highlight risky locations along active route
+                activeRoute.riskyLocations.forEach { risk ->
+                    val rPos = toScreen(risk.latitude, risk.longitude)
+                    val riskColor = if (risk.severity.equals("HIGH", ignoreCase = true)) SafetyZoneRed else SafetyZoneOrange
+                    drawCircle(color = riskColor.copy(alpha = 0.24f), radius = 19f * density, center = rPos)
+                    drawCircle(color = Color.White, radius = 11f * density, center = rPos)
+                    drawCircle(color = riskColor, radius = 8.5f * density, center = rPos)
+                    markerLabelPaint.textSize = 10.5f * density
+                    val baseline = rPos.y - (markerLabelPaint.descent() + markerLabelPaint.ascent()) / 2f
+                    drawContext.canvas.nativeCanvas.drawText("!", rPos.x, baseline, markerLabelPaint)
+                }
             }
 
             // 4. Selected Destination Pin
@@ -489,11 +620,13 @@ fun RealInteractiveMapView(
                         is MapItemPayload.ActiveSos -> drawActiveSosMarker(pos, density, markerLabelPaint)
                         is MapItemPayload.Incident -> drawCategorizedIncidentMarker(pos, density, item.report, markerLabelPaint)
                         is MapItemPayload.Place -> when (item.item.type) {
-                            "HOSPITAL", "EMERGENCY_MEDICAL" -> drawHospitalMarker(pos, density)
+                            "HOSPITAL" -> drawHospitalMarker(pos, density)
                             "POLICE" -> drawPoliceShieldMarker(pos, density)
+                            "FIRE_STATION" -> drawSimpleLetterMarker(pos, density, SafetyZoneOrange, "F", markerLabelPaint)
+                            "VERIFIED_SAFE_PLACE" -> drawSimpleLetterMarker(pos, density, SafetyZoneGreen, "S", markerLabelPaint)
+                            "EMERGENCY_ASSISTANCE", "EMERGENCY_MEDICAL" -> drawSimpleLetterMarker(pos, density, DeepPurple, "E", markerLabelPaint)
                             "PHARMACY" -> drawSimpleLetterMarker(pos, density, Color(0xFF059669), "Rx", markerLabelPaint)
-                            "FIRE_STATION" -> drawSimpleLetterMarker(pos, density, Color(0xFFEA580C), "F", markerLabelPaint)
-                            else -> drawSimpleLetterMarker(pos, density, Color(0xFF4F46E5), "T", markerLabelPaint)
+                            else -> drawSimpleLetterMarker(pos, density, EmergencyServiceBlue, "T", markerLabelPaint)
                         }
                         is MapItemPayload.Volunteer -> drawSimpleLetterMarker(pos, density, Color(0xFF9333EA), "V", markerLabelPaint)
                         is MapItemPayload.LiveShare -> {
@@ -564,6 +697,38 @@ private fun projectLatLngToScreen(
     val rx = (dx * cos(rad) - dy * sin(rad)).toFloat()
     val ry = (dx * sin(rad) + dy * cos(rad)).toFloat()
     return Offset(x = widthPx / 2f + rx, y = heightPx / 2f + ry)
+}
+
+private fun screenToLatLng(
+    tapX: Float,
+    tapY: Float,
+    centerLat: Double,
+    centerLng: Double,
+    zoom: Float,
+    tileSizePx: Float,
+    widthPx: Float,
+    heightPx: Float,
+    bearingDegrees: Float = 0f
+): RealGeoPoint {
+    val zInt = zoom.roundToInt().coerceIn(3, 18)
+    val zoomScale = 2.0.pow((zoom - zInt).toDouble()).toFloat()
+    val scaledTilePx = tileSizePx * zoomScale
+    val rx = tapX - widthPx / 2f
+    val ry = tapY - heightPx / 2f
+    val (dx, dy) = if (kotlin.math.abs(bearingDegrees) <= 0.1f) {
+        rx to ry
+    } else {
+        val rad = Math.toRadians(-bearingDegrees.toDouble())
+        ((rx * cos(rad) - ry * sin(rad)).toFloat()) to ((rx * sin(rad) + ry * cos(rad)).toFloat())
+    }
+    val centerTx = OfflineMapTileMath.latLngToTileXFraction(centerLng, zInt)
+    val centerTy = OfflineMapTileMath.latLngToTileYFraction(centerLat, zInt)
+    val tx = centerTx + (dx / scaledTilePx.toDouble())
+    val ty = centerTy + (dy / scaledTilePx.toDouble())
+    return RealGeoPoint(
+        latitude = OfflineMapTileMath.clampLat(OfflineMapTileMath.tileYToLat(ty, zInt)),
+        longitude = OfflineMapTileMath.clampLng(OfflineMapTileMath.tileXToLng(tx, zInt))
+    )
 }
 
 private fun DrawScope.drawClusterBadge(

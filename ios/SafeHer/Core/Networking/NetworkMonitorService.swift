@@ -10,7 +10,8 @@ final class NetworkMonitorService: ObservableObject {
 
     private var realIsConnected: Bool = true
     private var realConnectionDescription: String = "Online"
-    private let monitor: NWPathMonitor
+    // NWPathMonitor.cancel() is thread-safe; deinit runs exclusively after the last strong reference drops.
+    nonisolated(unsafe) private let monitor: NWPathMonitor
     private let queue = DispatchQueue(label: "com.safeher.ios.networkmonitor")
 
     init() {

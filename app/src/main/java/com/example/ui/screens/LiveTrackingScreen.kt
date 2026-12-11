@@ -121,7 +121,7 @@ fun LiveTrackingScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Real-time Firestore GPS stream with authorized contacts",
+                        text = "Live Supabase GPS stream with authorized contacts",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

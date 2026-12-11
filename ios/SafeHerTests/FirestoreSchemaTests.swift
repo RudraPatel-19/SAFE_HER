@@ -3,12 +3,32 @@ import XCTest
 
 final class FirestoreSchemaTests: XCTestCase {
 
-    func testNamedFirestoreDatabaseIdMatchesSharedBackend() {
+    func testFirebaseProjectIdAndSupabaseConfigValidation() {
         XCTAssertEqual(
-            SafeHerFirebaseConfig.defaultNamedDatabaseID,
-            "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c"
+            SafeHerFirebaseConfig.expectedFirebaseProjectID,
+            "gen-lang-client-0178664543"
         )
-        XCTAssertNotEqual(SafeHerFirebaseConfig.defaultNamedDatabaseID, "(default)")
+
+        let secretRejected = SafeHerSupabaseConfig.validateConfig(
+            urlString: "https://example.supabase.co",
+            publishableKey: "sb_secret_not_allowed_on_mobile"
+        )
+        XCTAssertFalse(secretRejected.isValid)
+        XCTAssertEqual(secretRejected.error, .secretKeyRejected)
+
+        let serviceRoleRejected = SafeHerSupabaseConfig.validateConfig(
+            urlString: "https://example.supabase.co",
+            publishableKey: "eyJ_service_role_key_example"
+        )
+        XCTAssertFalse(serviceRoleRejected.isValid)
+        XCTAssertEqual(serviceRoleRejected.error, .secretKeyRejected)
+
+        let valid = SafeHerSupabaseConfig.validateConfig(
+            urlString: "https://example.supabase.co",
+            publishableKey: "sb_publishable_demo_public_key"
+        )
+        XCTAssertTrue(valid.isValid)
+        XCTAssertNil(valid.error)
     }
 
     func testJourneySerializationExcludesLocallyComputedScoreFields() {
@@ -26,15 +46,16 @@ final class FirestoreSchemaTests: XCTestCase {
             localDistanceMeters: 1450.0
         )
 
-        let payload = journey.toFirestoreCreateData()
+        let payload = journey.toSupabaseRow(uid: "uid_abc")
         XCTAssertNil(payload["safetyScore"])
         XCTAssertNil(payload["localDistanceMeters"])
-        XCTAssertEqual(payload["routeType"] as? String, "BALANCED")
+        XCTAssertEqual(payload["user_id"] as? String, "uid_abc")
+        XCTAssertEqual(payload["route_type"] as? String, "BALANCED")
         XCTAssertEqual(payload["status"] as? String, "ACTIVE")
-        XCTAssertEqual(payload["etaMinutes"] as? Int, 18)
+        XCTAssertEqual(payload["eta_minutes"] as? Int, 18)
     }
 
-    func testEmergencyEventWritePayloadMatchesRulesAndNeverContainsPins() throws {
+    func testEmergencyEventWritePayloadMatchesSupabaseSchemaAndNeverContainsPins() {
         let event = EmergencyEventWritePayload(
             incidentId: "sos_test_123",
             userId: "uid_abc",
@@ -50,20 +71,20 @@ final class FirestoreSchemaTests: XCTestCase {
             relayStatus: .advertisingBle
         )
 
-        let data = event.toFirestoreCreateData()
-        XCTAssertEqual(data["incidentId"] as? String, "sos_test_123")
-        XCTAssertEqual(data["userId"] as? String, "uid_abc")
-        XCTAssertEqual(data["emergencyType"] as? String, "DURESS")
+        let data = event.toSupabaseCreateRow()
+        XCTAssertEqual(data["id"] as? String, "sos_test_123")
+        XCTAssertEqual(data["incident_id"] as? String, "sos_test_123")
+        XCTAssertEqual(data["user_id"] as? String, "uid_abc")
+        XCTAssertEqual(data["emergency_type"] as? String, "DURESS")
         XCTAssertEqual(data["status"] as? String, "ACTIVE")
-        XCTAssertEqual(data["relayStatus"] as? String, "ADVERTISING_BLE")
-
-        // Verify exact 4 keys in location map required by firestore.rules validEmergencyLocation()
-        let location = try XCTUnwrap(data["location"] as? [String: Any])
-        XCTAssertEqual(Set(location.keys), Set(["latitude", "longitude", "label", "available"]))
+        XCTAssertEqual(data["relay_status"] as? String, "ADVERTISING_BLE")
+        XCTAssertEqual(data["location_latitude"] as? Double, 23.0225)
+        XCTAssertEqual(data["location_longitude"] as? Double, 72.5714)
+        XCTAssertEqual(data["location_available"] as? Bool, true)
 
         // Verify zero PIN keys exist anywhere in payload
         for key in data.keys {
-            XCTAssertFalse(key.lowercased().contains("pin"), "PIN data must never be serialized to Firestore")
+            XCTAssertFalse(key.lowercased().contains("pin"), "PIN data must never be serialized to cloud database")
         }
     }
 
@@ -84,10 +105,10 @@ final class FirestoreSchemaTests: XCTestCase {
             status: .resolved // must still serialize as OPEN on create
         )
 
-        let data = report.toFirestoreCreateData()
+        let data = report.toSupabaseRow()
         XCTAssertEqual(data["visibility"] as? String, "COMMUNITY")
         XCTAssertEqual(data["status"] as? String, "OPEN")
-        XCTAssertEqual(data["reporterLabel"] as? String, "Anonymous")
+        XCTAssertEqual(data["reporter_label"] as? String, "Anonymous")
         XCTAssertEqual(data["category"] as? String, "POOR_LIGHTING")
         XCTAssertEqual(data["severity"] as? String, "HIGH")
     }

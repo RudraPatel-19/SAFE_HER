@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-safeher-a5635218-14c1-44bc-b235-64e17a9d29b2",
+      "database": "ai-studio-android-safeher-b519f8cc-8aa9-47b4-bc11-697107237f02",
       "rules": "firestore.rules",
       "indexes": "firebase/firestore/firestore.indexes.json"
     }

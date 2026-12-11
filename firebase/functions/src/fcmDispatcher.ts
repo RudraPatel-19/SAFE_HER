@@ -6,7 +6,7 @@ import * as logger from "firebase-functions/logger";
 
 export const SAFEHER_DATABASE_ID =
   process.env.SAFEHER_FIRESTORE_DATABASE_ID ||
-  "ai-studio-android-safeher-79a2093b-1787-40e6-a5d3-63caa010fd2c";
+  "ai-studio-android-safeher-b519f8cc-8aa9-47b4-bc11-697107237f02";
 
 if (getApps().length === 0) {
   initializeApp();

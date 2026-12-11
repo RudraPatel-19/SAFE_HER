@@ -38,7 +38,7 @@ data class OfflineSosPacketEntity(
 )
 data class LocalEvidenceEntity(
     @PrimaryKey val evidenceId: String,
-    val mediaType: String, // AUDIO, PHOTO, VIDEO
+    val mediaType: String, // AUDIO, PHOTO, VIDEO, LOCATION_HISTORY
     val title: String,
     val filePath: String,
     val fileName: String,
@@ -50,7 +50,11 @@ data class LocalEvidenceEntity(
     val durationSec: Long,
     val incidentId: String?,
     val syncedToCloud: Boolean,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val storageUrl: String = "",
+    val fileSizeBytes: Long = 0L,
+    val encryptionMode: String = "DEVICE_KEYSTORE_AES256_GCM",
+    val pointCount: Int = 0
 )
 
 @Entity(
@@ -185,4 +189,49 @@ data class CachedCommunityReportEntity(
     val cachedAtMs: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "cached_safety_areas",
+    indices = [
+        Index(value = ["updatedAtMs"]),
+        Index(value = ["cachedAtMs"])
+    ]
+)
+data class CachedSafetyAreaEntity(
+    @PrimaryKey val areaId: String,
+    val name: String,
+    val centerLat: Double,
+    val centerLng: Double,
+    val radiusMeters: Double,
+    val baselineScore: Long?,
+    val riskClassification: String,
+    val confidenceLevel: String,
+    val verifiedSafePlacesCount: Long,
+    val emergencyServicesCount: Long,
+    val recentReportsCount: Long,
+    val highSeverityReportsCount: Long,
+    val dataSampleCount: Long,
+    val verified: Boolean,
+    val updatedAtMs: Long,
+    val cachedAtMs: Long = System.currentTimeMillis()
+)
 
+@Entity(
+    tableName = "cached_safe_places",
+    indices = [
+        Index(value = ["type"]),
+        Index(value = ["cachedAtMs"])
+    ]
+)
+data class CachedSafePlaceEntity(
+    @PrimaryKey val placeId: String,
+    val name: String,
+    val type: String, // POLICE, HOSPITAL, FIRE_STATION, VERIFIED_SAFE_PLACE, EMERGENCY_ASSISTANCE, PHARMACY, TRANSIT
+    val phone: String,
+    val address: String,
+    val latitude: Double,
+    val longitude: Double,
+    val open24x7: Boolean,
+    val verifiedSource: Boolean,
+    val source: String, // OVERPASS | FIRESTORE
+    val cachedAtMs: Long = System.currentTimeMillis()
+)

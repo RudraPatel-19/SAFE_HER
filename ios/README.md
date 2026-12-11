@@ -2,11 +2,11 @@
 
 ## Overview
 
-SafeHer iOS is a native iPhone application built with **Swift 5.9+**, **SwiftUI**, **MVVM**, and **Swift Concurrency**, connecting to the shared SafeHer Firebase backend.
+SafeHer iOS is a native iPhone application built with **Swift 5.9+**, **SwiftUI**, **MVVM**, and **Swift Concurrency**, connecting to **Firebase Authentication** (identity/sessions) and **Supabase PostgreSQL + RLS + Storage** (application data).
 
 - **Minimum iOS Target:** iOS 17.0
-- **Dependency Manager:** Swift Package Manager (`firebase-ios-sdk` `11.10.0` via `ios/project.yml`)
-- **Firestore Binding:** Configured via `SafeHerFirestoreDatabaseID` in `SafeHer/Resources/Info.plist` (copy your environment `<FIRESTORE_DATABASE_ID>`).
+- **Dependency Manager:** Swift Package Manager (`firebase-ios-sdk` `11.10.0` + `supabase-swift` `>= 2.25.0` via `ios/project.yml`)
+- **Backend Architecture:** Firebase Auth (`gen-lang-client-0178664543`) + Supabase Third-Party Auth (PostgreSQL + RLS + Storage). Cloud Firestore is NOT used.
 
 ## Prerequisites (macOS Required)
 
@@ -17,8 +17,8 @@ SafeHer iOS is a native iPhone application built with **Swift 5.9+**, **SwiftUI*
 ## Local Setup
 
 1. Copy `ios/GoogleService-Info.plist.example` to `ios/SafeHer/Resources/GoogleService-Info.plist` using your Firebase iOS configuration (never commit the real plist).
-2. Confirm `SafeHerFirestoreDatabaseID` in `ios/SafeHer/Resources/Info.plist` matches your Firebase named Firestore database (`<FIRESTORE_DATABASE_ID>`).
-3. Enable **Apple** and **Email/Password** providers in Firebase Console and enable **Sign in with Apple** in Apple Developer Portal.
+2. Configure `SafeHerSupabaseURL` (`https://<project-ref>.supabase.co`) and `SafeHerSupabasePublishableKey` (`sb_publishable_...` ONLY — never `sb_secret_...`) in `ios/SafeHer/Resources/Info.plist` (or via Xcode scheme environment variables `SUPABASE_URL` / `SUPABASE_PUBLISHABLE_KEY`).
+3. Enable **Email/Password** (and optionally **Apple**) in Firebase Console, deploy `firebase/functions/supabase_role_claim.js`, enable Firebase Third-Party Auth in Supabase Dashboard (`gen-lang-client-0178664543`), and apply `supabase/migrations/20261211000001_safeher_firebase_auth_schema_and_rls.sql`.
 
 ## Build & Test Commands
 
@@ -32,4 +32,4 @@ xcodebuild \
   test
 ```
 
-See [`../docs/public/ios-development.md`](../docs/public/ios-development.md) for full developer onboarding.
+See [`../supabase/README.md`](../supabase/README.md) and [`../docs/public/ios-development.md`](../docs/public/ios-development.md) for full backend and developer onboarding.

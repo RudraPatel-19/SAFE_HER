@@ -320,6 +320,68 @@ test("Safe Journeys & Evidence Vault: owner-only and schema-validated", async ()
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("evidence").doc("ev_1").get()
   );
+
+  // Encrypted emergency location history trail evidence succeeds for owner
+  const locEvRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("evidence")
+    .doc("ev_loc_1");
+
+  await assertSucceeds(
+    locEvRef.set({
+      mediaType: "LOCATION_HISTORY",
+      title: "Emergency Location Trail (12 pts)",
+      encrypted: true,
+      checksum: "deadbeef12345678",
+      latitude: 23.2156,
+      longitude: 72.6369,
+      locationLabel: "Sector 7, Gandhinagar",
+      localFileName: "vault_location_trail_01.enc",
+      fileSizeBytes: 2048,
+      encryptionMode: "PASSPHRASE_AES256_GCM",
+      pointCount: 12,
+      incidentId: "INC-1001",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner may attach encrypted Storage backup URL without altering immutable checksum
+  await assertSucceeds(
+    locEvRef.update({
+      storageUrl: "https://firebasestorage.googleapis.com/v0/b/safeher/o/evidence_vault%2Falice%2Fev_loc_1%2Ftrail.enc",
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Tampering with checksum or submitting unencrypted evidence is rejected
+  await assertFails(
+    locEvRef.update({
+      checksum: "tampered_hash",
+      updatedAt: pastTime(200),
+    })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("evidence")
+      .doc("ev_plain_bad")
+      .set({
+        mediaType: "PHOTO",
+        title: "Unencrypted Photo",
+        encrypted: false,
+        checksum: "a1b2c3d4",
+        latitude: 23.2156,
+        longitude: 72.6369,
+        locationLabel: "Sector 7",
+        localFileName: "raw.jpg",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
 });
 
 test("Community Reports & Volunteers: filtered queries succeed, unfiltered fail, privilege escalation denied", async () => {
@@ -1398,8 +1460,160 @@ test("Phase 13 User Feedback: owner create/read/delete succeeds; updates, cross-
   await assertSucceeds(fbRef.delete());
 });
 
+test("Safe Route Safety Areas & Verified Safe Places: signed-in read allowed for published/verified; unauthenticated & non-moderator writes denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const modDb = testEnv.authenticatedContext("mod_user", { moderator: true }).firestore();
+  const ts = pastTime(5000);
 
+  // Seed verified safety_area and verified_safe_place via rules-disabled admin context
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("safety_areas").doc("area_sector_1").set({
+      areaId: "area_sector_1",
+      visibility: "COMMUNITY",
+      name: "Sector 1 Civic Center",
+      centerLat: 28.6139,
+      centerLng: 77.2090,
+      radiusMeters: 500,
+      verified: true,
+      dataSampleCount: 12,
+      verifiedSafePlacesCount: 3,
+      emergencyServicesCount: 2,
+      recentReportsCount: 0,
+      highSeverityReportsCount: 0,
+      confidenceLevel: "HIGH",
+      baselineScore: 84,
+      source: "FIRESTORE_AGGREGATE",
+      updatedAt: ts,
+    });
+    await adminDb.collection("verified_safe_places").doc("vsp_1").set({
+      placeId: "vsp_1",
+      visibility: "PUBLIC",
+      verified: true,
+      name: "Central Women Help Desk",
+      category: "EMERGENCY_ASSISTANCE",
+      latitude: 28.6140,
+      longitude: 77.2092,
+      address: "Main Square",
+      phone: "181",
+      open24x7: true,
+      updatedAt: ts,
+    });
+    await adminDb.collection("verified_safe_places").doc("vsp_unverified").set({
+      placeId: "vsp_unverified",
+      visibility: "PUBLIC",
+      verified: false,
+      name: "Unverified Place",
+      category: "VERIFIED_SAFE_PLACE",
+      latitude: 28.6145,
+      longitude: 77.2095,
+      address: "Side Street",
+      phone: "",
+      open24x7: false,
+      updatedAt: ts,
+    });
+  });
 
+  // 1. Unauthenticated reads denied
+  await assertFails(unauthDb.collection("safety_areas").doc("area_sector_1").get());
+  await assertFails(unauthDb.collection("verified_safe_places").doc("vsp_1").get());
 
+  // 2. Signed-in users can read COMMUNITY safety areas & PUBLIC verified safe places, but NOT unverified places
+  await assertSucceeds(aliceDb.collection("safety_areas").where("visibility", "==", "COMMUNITY").get());
+  await assertSucceeds(
+    aliceDb.collection("verified_safe_places")
+      .where("visibility", "==", "PUBLIC")
+      .where("verified", "==", true)
+      .get()
+  );
+  await assertFails(aliceDb.collection("verified_safe_places").doc("vsp_unverified").get());
 
+  // 3. Regular users cannot fabricate safety areas or verified safe places
+  await assertFails(
+    aliceDb.collection("safety_areas").doc("fake_area").set({
+      areaId: "fake_area",
+      visibility: "COMMUNITY",
+      name: "Fake Safe Area",
+      centerLat: 28.6139,
+      centerLng: 77.2090,
+      radiusMeters: 500,
+      verified: true,
+      dataSampleCount: 10,
+      verifiedSafePlacesCount: 2,
+      emergencyServicesCount: 2,
+      recentReportsCount: 0,
+      highSeverityReportsCount: 0,
+      confidenceLevel: "HIGH",
+      baselineScore: 95,
+      source: "CLIENT",
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("verified_safe_places").doc("fake_vsp").set({
+      placeId: "fake_vsp",
+      visibility: "PUBLIC",
+      verified: true,
+      name: "Fake Safe Place",
+      category: "VERIFIED_SAFE_PLACE",
+      latitude: 28.6139,
+      longitude: 77.2090,
+      address: "Fake Rd",
+      phone: "",
+      open24x7: true,
+      updatedAt: ts,
+    })
+  );
+
+  // 4. Moderator can write valid safety_areas and verified_safe_places
+  await assertSucceeds(
+    modDb.collection("verified_safe_places").doc("vsp_mod_2").set({
+      placeId: "vsp_mod_2",
+      visibility: "PUBLIC",
+      verified: true,
+      name: "City Fire & Rescue HQ",
+      category: "FIRE_STATION",
+      latitude: 28.6150,
+      longitude: 77.2100,
+      address: "Civic Road",
+      phone: "101",
+      open24x7: true,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Home launch & offline sync regression: owner can get nonexistent location_shares/volunteers/emergency_events without PERMISSION_DENIED; cross-user still denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Owner listening/reading own doc before creation succeeds cleanly (returns exists=false, not PERMISSION_DENIED)
+  const ownShare = await assertSucceeds(aliceDb.collection("location_shares").doc(ALICE_UID).get());
+  if (ownShare.exists) {
+    throw new Error("Expected nonexistent owner location_shares doc");
+  }
+  const ownVolunteer = await assertSucceeds(aliceDb.collection("volunteers").doc(ALICE_UID).get());
+  if (ownVolunteer.exists) {
+    throw new Error("Expected nonexistent owner volunteers doc");
+  }
+  const missingEvent = await assertSucceeds(aliceDb.collection("emergency_events").doc("PKT-NEW-100").get());
+  if (missingEvent.exists) {
+    throw new Error("Expected nonexistent deterministic emergency_events doc");
+  }
+  const missingRelay = await assertSucceeds(aliceDb.collection("emergency_relay_logs").doc("RLY-NEW-100").get());
+  if (missingRelay.exists) {
+    throw new Error("Expected nonexistent deterministic emergency_relay_logs doc");
+  }
+
+  // Cross-user get on another user's nonexistent location_shares or volunteers doc is still DENIED
+  await assertFails(bobDb.collection("location_shares").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("volunteers").doc(ALICE_UID).get());
+
+  // Unauthenticated get is DENIED across all of them
+  await assertFails(unauthDb.collection("location_shares").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("volunteers").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("emergency_events").doc("PKT-NEW-100").get());
+});
 
