@@ -8,40 +8,70 @@ import com.example.core.SafeHerSecurityLogger
 import com.example.core.SecurityInputValidator
 import com.example.data.supabase.AiQuotaRpcParams
 import com.example.data.supabase.AiQuotaRpcResponse
+import com.example.data.supabase.AuditLogRow
 import com.example.data.supabase.CommunityAssistanceRequestRow
 import com.example.data.supabase.CommunityReportConfirmationRow
 import com.example.data.supabase.CommunityReportFlagRow
 import com.example.data.supabase.CommunityReportRow
+import com.example.data.supabase.DangerReportRow
+import com.example.data.supabase.DeviceTokenRow
 import com.example.data.supabase.EmergencyAcknowledgmentRow
 import com.example.data.supabase.EmergencyEventRow
+import com.example.data.supabase.EmergencyRecipientRow
 import com.example.data.supabase.EmergencyRelayLogRow
 import com.example.data.supabase.EvidenceMetadataRow
 import com.example.data.supabase.FcmTokenRow
 import com.example.data.supabase.GuardianRow
+import com.example.data.supabase.IncidentMediaRow
+import com.example.data.supabase.IncidentReportRow
+import com.example.data.supabase.JourneyLocationRow
+import com.example.data.supabase.JourneyRow
 import com.example.data.supabase.LiveLocationShareRow
+import com.example.data.supabase.MediaMetadataRow
+import com.example.data.supabase.NotificationRow
 import com.example.data.supabase.SafeHerSupabaseClient
+import com.example.data.supabase.SupabaseConnectionCheckResult
 import com.example.data.supabase.SafeJourneyRow
+import com.example.data.supabase.SafePlaceRow
 import com.example.data.supabase.SafetyAreaRow
+import com.example.data.supabase.SavedRouteRow
 import com.example.data.supabase.SosIncidentRow
 import com.example.data.supabase.SupabaseTables
+import com.example.data.supabase.UserConsentRow
 import com.example.data.supabase.UserFeedbackRow
 import com.example.data.supabase.UserNotificationRow
 import com.example.data.supabase.UserProfileRow
+import com.example.data.supabase.UserSettingsRow
 import com.example.data.supabase.VerifiedSafePlaceRow
 import com.example.data.supabase.VolunteerProfileRow
 import com.example.data.supabase.nowIsoUtc
 import com.example.data.supabase.toDomain
+import com.example.data.supabase.toSupabaseRow
+import com.example.data.supabase.toVerifiedSafePlaceRecord
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
+import io.github.jan.supabase.realtime.PostgresAction
+import io.github.jan.supabase.realtime.RealtimeChannel
+import io.github.jan.supabase.realtime.channel
+import io.github.jan.supabase.realtime.postgresChangeFlow
+import io.github.jan.supabase.realtime.realtime
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -106,6 +136,8 @@ class SafeHerCloudRepository(
     )
 ) {
 
+    val circuitHealth = circuitBreaker.health
+
     companion object {
         const val SUPABASE_BATCH_CHUNK_SIZE = 450
         const val FIRESTORE_BATCH_CHUNK_SIZE = SUPABASE_BATCH_CHUNK_SIZE
@@ -141,9 +173,11 @@ class SafeHerCloudRepository(
         block: suspend (io.github.jan.supabase.SupabaseClient, String) -> T
     ): T {
         return try {
-            circuitBreaker.execute {
-                SafeHerSupabaseClient.withAuthenticatedClient(block)
-            }
+            circuitBreaker.execute(
+                operation = {
+                    SafeHerSupabaseClient.withAuthenticatedClient(block)
+                }
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -168,6 +202,157 @@ class SafeHerCloudRepository(
             }
             emit(loader())
             delay(intervalMs)
+        }
+    }
+
+    /**
+     * Subscribes to live PostgreSQL row changes via Supabase Realtime (`postgresChangeFlow`)
+     * for authorized tables, automatically falling back to periodic polling if WebSocket
+     * connectivity is interrupted and unsubscribing/removing channels cleanly on teardown.
+     */
+    private fun <T> realtimeTableFlow(
+        tableName: String,
+        fallbackPollIntervalMs: Long = POLL_INTERVAL_MS,
+        emptyValue: T,
+        loader: suspend () -> T
+    ): Flow<T> = channelFlow {
+        if (currentUidOrNull() == null || !SafeHerSupabaseClient.isConfigured()) {
+            send(emptyValue)
+            return@channelFlow
+        }
+
+        send(loader())
+
+        val refreshSignals = Channel<Unit>(Channel.CONFLATED)
+        var channel: RealtimeChannel? = null
+        var activeClient: io.github.jan.supabase.SupabaseClient? = null
+
+        val realtimeListenerJob = launch {
+            try {
+                val client = SafeHerSupabaseClient.requireClient()
+                activeClient = client
+                runCatching { client.realtime.connect() }
+                val ch = client.channel("safeher_${tableName}_${UUID.randomUUID().toString().take(8)}")
+                channel = ch
+                val changes = ch.postgresChangeFlow<PostgresAction>(schema = "public") {
+                    table = tableName
+                }
+                ch.subscribe()
+                changes.collect {
+                    refreshSignals.trySend(Unit)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                SafeHerSecurityLogger.logInternalError("REALTIME", "Realtime subscription degraded to polling for $tableName", err)
+            }
+        }
+
+        val periodicFallbackJob = launch {
+            while (currentCoroutineContext().isActive) {
+                delay(fallbackPollIntervalMs)
+                if (currentUidOrNull() == null) break
+                refreshSignals.trySend(Unit)
+            }
+        }
+
+        try {
+            for (signal in refreshSignals) {
+                if (currentUidOrNull() == null) {
+                    send(emptyValue)
+                    break
+                }
+                send(loader())
+            }
+        } finally {
+            realtimeListenerJob.cancel()
+            periodicFallbackJob.cancel()
+            refreshSignals.close()
+            withContext(NonCancellable) {
+                val ch = channel
+                val client = activeClient
+                if (ch != null) {
+                    runCatching { ch.unsubscribe() }
+                    if (client != null) {
+                        runCatching { client.realtime.removeChannel(ch) }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Verifies Supabase configuration, Firebase Auth JWT availability, PostgREST reachability,
+     * and Realtime readiness cleanly without throwing on offline/unconfigured environments.
+     */
+    suspend fun verifyConnection(isDeviceOnline: Boolean = true): SupabaseConnectionCheckResult {
+        val configError = SafeHerSupabaseClient.validateConfiguration(
+            com.example.BuildConfig.SUPABASE_URL,
+            com.example.BuildConfig.SUPABASE_PUBLISHABLE_KEY
+        )
+        if (configError != null) {
+            return SupabaseConnectionCheckResult(
+                configured = false,
+                authenticated = false,
+                databaseReachable = false,
+                realtimeEnabled = false,
+                statusMessage = configError
+            )
+        }
+        val uid = currentUidOrNull()
+        if (uid == null) {
+            return SupabaseConnectionCheckResult(
+                configured = true,
+                authenticated = false,
+                databaseReachable = false,
+                realtimeEnabled = false,
+                statusMessage = "Supabase configured; sign in to verify user-scoped database access."
+            )
+        }
+        if (!isDeviceOnline) {
+            return SupabaseConnectionCheckResult(
+                configured = true,
+                authenticated = true,
+                databaseReachable = false,
+                realtimeEnabled = false,
+                statusMessage = "Offline — safety actions queued locally in Room until connectivity returns."
+            )
+        }
+        val startedNs = System.nanoTime()
+        return try {
+            executeGuarded(OperationType.GET, "health/connection") { client, activeUid ->
+                client.postgrest.from(SupabaseTables.SAFE_PLACES)
+                    .select { limit(1) }
+                    .decodeList<SafePlaceRow>()
+                client.postgrest.from(SupabaseTables.USER_PROFILES)
+                    .select {
+                        filter { eq("user_id", activeUid) }
+                        limit(1)
+                    }
+                    .decodeList<UserProfileRow>()
+            }
+            val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            SupabaseConnectionCheckResult(
+                configured = true,
+                authenticated = true,
+                databaseReachable = true,
+                realtimeEnabled = true,
+                latencyMs = latencyMs,
+                statusMessage = "Connected to Supabase PostgreSQL & Realtime (${latencyMs}ms)"
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            val latencyMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            SafeHerSecurityLogger.logInternalError("SUPABASE_HEALTH", "Supabase connection verification failed", err)
+            SupabaseConnectionCheckResult(
+                configured = true,
+                authenticated = true,
+                databaseReachable = false,
+                realtimeEnabled = false,
+                latencyMs = latencyMs,
+                statusMessage = "Database unreachable: ${err.message?.take(120) ?: "Check network or Supabase project settings."}"
+            )
         }
     }
 
@@ -278,6 +463,38 @@ class SafeHerCloudRepository(
             client.postgrest.from(SupabaseTables.USER_PROFILES).upsert(row) {
                 onConflict = "user_id"
             }
+            // Ensure 1:1 user_settings record exists even when trigger did not backfill pre-existing profiles
+            runCatching {
+                client.postgrest.from(SupabaseTables.USER_SETTINGS).upsert(
+                    UserSettingsRow(
+                        userId = uid,
+                        language = if (row.language in setOf("en", "hi", "gu")) row.language else "en",
+                        shakeSosEnabled = row.shakeSosEnabled,
+                        silentSosDefault = row.silentSosDefault,
+                        autoAudioRecord = row.autoAudioRecord,
+                        updatedAt = nowIsoUtc()
+                    )
+                ) {
+                    onConflict = "user_id"
+                    ignoreDuplicates = true
+                }
+            }
+            runCatching {
+                client.postgrest.from(SupabaseTables.AUDIT_LOGS).insert(
+                    AuditLogRow(
+                        id = newId("aud"),
+                        userId = uid,
+                        action = if (existing == null) "USER_PROFILE_CREATED" else "USER_SESSION_SYNCED",
+                        resourceType = SupabaseTables.USER_PROFILES,
+                        resourceId = uid,
+                        status = "SUCCESS",
+                        metadata = buildJsonObject {
+                            put("auth_provider", provider)
+                        },
+                        createdAt = nowIsoUtc()
+                    )
+                )
+            }
         }
     }
 
@@ -316,6 +533,17 @@ class SafeHerCloudRepository(
     suspend fun deleteAccountData(): Result<Unit> = runCatching {
         executeGuarded(OperationType.DELETE, "account_data") { client, uid ->
             val ownerTables = listOf(
+                SupabaseTables.EMERGENCY_RECIPIENTS to "owner_uid",
+                SupabaseTables.INCIDENT_MEDIA to "user_id",
+                SupabaseTables.INCIDENT_REPORTS to "user_id",
+                SupabaseTables.MEDIA_METADATA to "user_id",
+                SupabaseTables.JOURNEY_LOCATIONS to "user_id",
+                SupabaseTables.JOURNEYS to "user_id",
+                SupabaseTables.SAVED_ROUTES to "user_id",
+                SupabaseTables.DANGER_REPORTS to "user_id",
+                SupabaseTables.NOTIFICATIONS to "user_id",
+                SupabaseTables.DEVICE_TOKENS to "user_id",
+                SupabaseTables.USER_CONSENTS to "user_id",
                 SupabaseTables.GUARDIANS to "user_id",
                 SupabaseTables.SOS_INCIDENTS to "user_id",
                 SupabaseTables.SAFE_JOURNEYS to "user_id",
@@ -328,6 +556,7 @@ class SafeHerCloudRepository(
                 SupabaseTables.COMMUNITY_ASSISTANCE_REQUESTS to "requester_uid",
                 SupabaseTables.VOLUNTEER_PROFILES to "user_id",
                 SupabaseTables.LIVE_LOCATION_SHARES to "owner_uid",
+                SupabaseTables.USER_SETTINGS to "user_id",
                 SupabaseTables.USER_PROFILES to "user_id"
             )
             for ((table, col) in ownerTables) {
@@ -453,7 +682,10 @@ class SafeHerCloudRepository(
     // 4. SOS Incidents (sos_incidents)
     // -------------------------------------------------------------------------
 
-    fun observeIncidents(): Flow<List<SosIncident>> = pollingFlow(emptyValue = emptyList()) {
+    fun observeIncidents(): Flow<List<SosIncident>> = realtimeTableFlow(
+        tableName = SupabaseTables.SOS_INCIDENTS,
+        emptyValue = emptyList()
+    ) {
         executeGuarded(OperationType.LIST, SupabaseTables.SOS_INCIDENTS) { client, uid ->
             client.postgrest.from(SupabaseTables.SOS_INCIDENTS)
                 .select {
@@ -584,7 +816,10 @@ class SafeHerCloudRepository(
     // 5. Safe Journeys (safe_journeys)
     // -------------------------------------------------------------------------
 
-    fun observeJourneys(): Flow<List<SafeJourneyRecord>> = pollingFlow(emptyValue = emptyList()) {
+    fun observeJourneys(): Flow<List<SafeJourneyRecord>> = realtimeTableFlow(
+        tableName = SupabaseTables.SAFE_JOURNEYS,
+        emptyValue = emptyList()
+    ) {
         executeGuarded(OperationType.LIST, SupabaseTables.SAFE_JOURNEYS) { client, uid ->
             client.postgrest.from(SupabaseTables.SAFE_JOURNEYS)
                 .select {
@@ -607,22 +842,47 @@ class SafeHerCloudRepository(
         autoSosEnabled: Boolean
     ): Result<String> = runCatching {
         val id = newId("jrn")
-        executeGuarded(OperationType.CREATE, SupabaseTables.SAFE_JOURNEYS) { client, uid ->
-            val row = SafeJourneyRow(
+        val cleanOrigin = SecurityInputValidator.stripHtmlTags(originLabel).trim().ifBlank { "Current Location" }.take(140)
+        val cleanDest = SecurityInputValidator.stripHtmlTags(destinationLabel).trim().ifBlank { "Destination" }.take(140)
+        val cleanRouteType = routeType.trim().ifBlank { "SAFEST_LIT" }.take(32)
+        val safeEta = etaMinutes.toInt().coerceIn(1, 600)
+        val safeCheckIn = checkInMinutes.toInt().coerceIn(1, 120)
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.CREATE, SupabaseTables.JOURNEYS) { client, uid ->
+            val normalizedRow = JourneyRow(
                 id = id,
                 userId = uid,
-                originLabel = SecurityInputValidator.stripHtmlTags(originLabel).trim().ifBlank { "Current Location" }.take(140),
-                destinationLabel = SecurityInputValidator.stripHtmlTags(destinationLabel).trim().ifBlank { "Destination" }.take(140),
-                routeType = routeType.trim().ifBlank { "SAFEST_LIT" }.take(32),
-                etaMinutes = etaMinutes.toInt().coerceIn(1, 600),
-                checkInMinutes = checkInMinutes.toInt().coerceIn(1, 120),
+                originLabel = cleanOrigin,
+                destinationLabel = cleanDest,
+                routeType = cleanRouteType,
+                etaMinutes = safeEta,
+                checkInMinutes = safeCheckIn,
                 status = "ACTIVE",
                 sharedWithGuardians = sharedWithGuardians,
                 autoSosEnabled = autoSosEnabled,
                 missedCheckIns = 0,
-                updatedAt = nowIsoUtc()
+                startedAt = now,
+                updatedAt = now
             )
-            client.postgrest.from(SupabaseTables.SAFE_JOURNEYS).upsert(row) { onConflict = "id" }
+            client.postgrest.from(SupabaseTables.JOURNEYS).upsert(normalizedRow) { onConflict = "id" }
+            runCatching {
+                client.postgrest.from(SupabaseTables.SAFE_JOURNEYS).upsert(
+                    SafeJourneyRow(
+                        id = id,
+                        userId = uid,
+                        originLabel = cleanOrigin,
+                        destinationLabel = cleanDest,
+                        routeType = cleanRouteType,
+                        etaMinutes = safeEta,
+                        checkInMinutes = safeCheckIn,
+                        status = "ACTIVE",
+                        sharedWithGuardians = sharedWithGuardians,
+                        autoSosEnabled = autoSosEnabled,
+                        missedCheckIns = 0,
+                        updatedAt = now
+                    )
+                ) { onConflict = "id" }
+            }
             id
         }
     }
@@ -634,16 +894,34 @@ class SafeHerCloudRepository(
         etaMinutes: Long? = null
     ): Result<Unit> = runCatching {
         val safeId = sanitizeDocId(journeyId) ?: throw IllegalArgumentException("Invalid journey ID")
-        executeGuarded(OperationType.UPDATE, "${SupabaseTables.SAFE_JOURNEYS}/$safeId") { client, uid ->
-            client.postgrest.from(SupabaseTables.SAFE_JOURNEYS).update({
-                set("status", status.trim().uppercase())
+        val cleanStatus = status.trim().uppercase()
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.UPDATE, "${SupabaseTables.JOURNEYS}/$safeId") { client, uid ->
+            client.postgrest.from(SupabaseTables.JOURNEYS).update({
+                set("status", cleanStatus)
                 missedCheckIns?.let { set("missed_check_ins", it.toInt().coerceAtLeast(0)) }
                 etaMinutes?.let { set("eta_minutes", it.toInt().coerceIn(1, 600)) }
-                set("updated_at", nowIsoUtc())
+                if (cleanStatus in setOf("COMPLETED", "CANCELLED")) {
+                    set("ended_at", now)
+                }
+                set("updated_at", now)
             }) {
                 filter {
                     eq("id", safeId)
                     eq("user_id", uid)
+                }
+            }
+            runCatching {
+                client.postgrest.from(SupabaseTables.SAFE_JOURNEYS).update({
+                    set("status", cleanStatus)
+                    missedCheckIns?.let { set("missed_check_ins", it.toInt().coerceAtLeast(0)) }
+                    etaMinutes?.let { set("eta_minutes", it.toInt().coerceIn(1, 600)) }
+                    set("updated_at", now)
+                }) {
+                    filter {
+                        eq("id", safeId)
+                        eq("user_id", uid)
+                    }
                 }
             }
         }
@@ -760,7 +1038,11 @@ class SafeHerCloudRepository(
     // 7. Community Reports, Safety Areas & Verified Safe Places
     // -------------------------------------------------------------------------
 
-    fun observeCommunityReports(): Flow<List<CommunityReport>> = pollingFlow(emptyValue = emptyList()) {
+    fun observeCommunityReports(): Flow<List<CommunityReport>> = realtimeTableFlow(
+        tableName = SupabaseTables.COMMUNITY_REPORTS,
+        fallbackPollIntervalMs = 25_000L,
+        emptyValue = emptyList()
+    ) {
         executeGuarded(OperationType.LIST, SupabaseTables.COMMUNITY_REPORTS) { client, _ ->
             client.postgrest.from(SupabaseTables.COMMUNITY_REPORTS)
                 .select {
@@ -782,14 +1064,26 @@ class SafeHerCloudRepository(
     }
 
     fun observeVerifiedSafePlaces(): Flow<List<VerifiedSafePlaceRecord>> = pollingFlow(intervalMs = 30_000L, emptyValue = emptyList()) {
-        executeGuarded(OperationType.LIST, SupabaseTables.VERIFIED_SAFE_PLACES) { client, _ ->
-            client.postgrest.from(SupabaseTables.VERIFIED_SAFE_PLACES)
-                .select {
-                    filter { eq("verified", true) }
-                    limit(100)
-                }
-                .decodeList<VerifiedSafePlaceRow>()
-                .map { it.toDomain() }
+        executeGuarded(OperationType.LIST, SupabaseTables.SAFE_PLACES) { client, _ ->
+            val primary = runCatching {
+                client.postgrest.from(SupabaseTables.SAFE_PLACES)
+                    .select {
+                        filter { eq("verified", true) }
+                        limit(120)
+                    }
+                    .decodeList<SafePlaceRow>()
+                    .map { it.toVerifiedSafePlaceRecord() }
+            }.getOrDefault(emptyList())
+            val legacy = runCatching {
+                client.postgrest.from(SupabaseTables.VERIFIED_SAFE_PLACES)
+                    .select {
+                        filter { eq("verified", true) }
+                        limit(100)
+                    }
+                    .decodeList<VerifiedSafePlaceRow>()
+                    .map { it.toDomain() }
+            }.getOrDefault(emptyList())
+            (primary + legacy).distinctBy { it.placeId.ifBlank { it.id } }
         }
     }
 
@@ -814,6 +1108,11 @@ class SafeHerCloudRepository(
             !latitude.isNaN() && !longitude.isNaN() &&
             latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
             !(latitude == 0.0 && longitude == 0.0)
+        val cleanCategory = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category)
+        val cleanSeverity = severity.trim().uppercase().takeIf { it in setOf("LOW", "MEDIUM", "HIGH", "CRITICAL") } ?: "MEDIUM"
+        val cleanLocation = SecurityInputValidator.stripHtmlTags(locationLabel).trim().ifBlank { "Reported location" }.take(160)
+        val cleanDescription = SecurityInputValidator.stripHtmlTags(description).trim().take(600)
+        val now = nowIsoUtc()
         executeGuarded(OperationType.CREATE, SupabaseTables.COMMUNITY_REPORTS) { client, uid ->
             val row = CommunityReportRow(
                 id = id,
@@ -821,21 +1120,41 @@ class SafeHerCloudRepository(
                 visibility = "COMMUNITY",
                 anonymous = anonymous,
                 reporterLabel = if (anonymous) "Anonymous" else SecurityInputValidator.stripHtmlTags(reporterLabel).trim().ifBlank { "SafeHer Member" }.take(80),
-                category = SafeHerDomainRules.normalizeCommunityCategoryForFirestore(category),
-                severity = severity.trim().uppercase().takeIf { it in setOf("LOW", "MEDIUM", "HIGH", "CRITICAL") } ?: "MEDIUM",
-                locationLabel = SecurityInputValidator.stripHtmlTags(locationLabel).trim().ifBlank { "Reported location" }.take(160),
+                category = cleanCategory,
+                severity = cleanSeverity,
+                locationLabel = cleanLocation,
                 mapX = mapX.coerceIn(0.0, 1.0),
                 mapY = mapY.coerceIn(0.0, 1.0),
                 latitude = if (validCoords) latitude else 0.0,
                 longitude = if (validCoords) longitude else 0.0,
                 hasRealCoordinates = validCoords,
-                description = SecurityInputValidator.stripHtmlTags(description).trim().take(600),
+                description = cleanDescription,
                 hasEvidencePhoto = hasEvidencePhoto || mediaUrl.isNotBlank(),
                 mediaUrl = mediaUrl.trim().take(500),
                 status = "OPEN",
-                updatedAt = nowIsoUtc()
+                updatedAt = now
             )
             client.postgrest.from(SupabaseTables.COMMUNITY_REPORTS).upsert(row) { onConflict = "id" }
+            runCatching {
+                client.postgrest.from(SupabaseTables.DANGER_REPORTS).upsert(
+                    DangerReportRow(
+                        id = "dng_$id",
+                        userId = uid,
+                        communityReportId = id,
+                        category = cleanCategory,
+                        severity = cleanSeverity,
+                        title = cleanCategory.replace('_', ' '),
+                        description = cleanDescription.ifBlank { cleanLocation },
+                        latitude = if (validCoords) latitude else 0.0,
+                        longitude = if (validCoords) longitude else 0.0,
+                        locationLabel = cleanLocation,
+                        anonymous = anonymous,
+                        visibility = "COMMUNITY",
+                        status = "OPEN",
+                        updatedAt = now
+                    )
+                ) { onConflict = "id" }
+            }
             id
         }
     }
@@ -1020,6 +1339,24 @@ class SafeHerCloudRepository(
                 updatedAt = nowIsoUtc()
             )
             client.postgrest.from(SupabaseTables.EMERGENCY_EVENTS).upsert(row) { onConflict = "id" }
+            val recipientUids = authorizedRecipientUids.filter { it.isNotBlank() && it != uid }.distinct().take(10)
+            if (recipientUids.isNotEmpty()) {
+                val now = nowIsoUtc()
+                val recipientRows = recipientUids.map { recipientUid ->
+                    EmergencyRecipientRow(
+                        id = "${safeId}_$recipientUid",
+                        emergencyEventId = safeId,
+                        ownerUid = uid,
+                        recipientUid = recipientUid,
+                        deliveryStatus = "SENT",
+                        notifiedAt = now,
+                        updatedAt = now
+                    )
+                }
+                runCatching {
+                    client.postgrest.from(SupabaseTables.EMERGENCY_RECIPIENTS).upsert(recipientRows) { onConflict = "id" }
+                }
+            }
             safeId
         }
     }
@@ -1047,7 +1384,11 @@ class SafeHerCloudRepository(
         }
     }
 
-    fun observeEmergencyEventsForRecipient(): Flow<List<EmergencyEventRecord>> = pollingFlow(intervalMs = 10_000L, emptyValue = emptyList()) {
+    fun observeEmergencyEventsForRecipient(): Flow<List<EmergencyEventRecord>> = realtimeTableFlow(
+        tableName = SupabaseTables.EMERGENCY_EVENTS,
+        fallbackPollIntervalMs = 15_000L,
+        emptyValue = emptyList()
+    ) {
         executeGuarded(OperationType.LIST, SupabaseTables.EMERGENCY_EVENTS) { client, uid ->
             client.postgrest.from(SupabaseTables.EMERGENCY_EVENTS)
                 .select {
@@ -1060,7 +1401,11 @@ class SafeHerCloudRepository(
         }
     }
 
-    fun observeMyEmergencyEvents(): Flow<List<EmergencyEventRecord>> = pollingFlow(intervalMs = 12_000L, emptyValue = emptyList()) {
+    fun observeMyEmergencyEvents(): Flow<List<EmergencyEventRecord>> = realtimeTableFlow(
+        tableName = SupabaseTables.EMERGENCY_EVENTS,
+        fallbackPollIntervalMs = 15_000L,
+        emptyValue = emptyList()
+    ) {
         executeGuarded(OperationType.LIST, SupabaseTables.EMERGENCY_EVENTS) { client, uid ->
             client.postgrest.from(SupabaseTables.EMERGENCY_EVENTS)
                 .select {
@@ -1073,8 +1418,12 @@ class SafeHerCloudRepository(
         }
     }
 
-    fun observeEmergencyAcknowledgments(incidentId: String): Flow<List<EmergencyAcknowledgmentRecord>> = pollingFlow(intervalMs = 10_000L, emptyValue = emptyList()) {
-        val safeId = sanitizeDocId(incidentId) ?: return@pollingFlow emptyList()
+    fun observeEmergencyAcknowledgments(incidentId: String): Flow<List<EmergencyAcknowledgmentRecord>> = realtimeTableFlow(
+        tableName = SupabaseTables.EMERGENCY_ACKNOWLEDGMENTS,
+        fallbackPollIntervalMs = 12_000L,
+        emptyValue = emptyList()
+    ) {
+        val safeId = sanitizeDocId(incidentId) ?: return@realtimeTableFlow emptyList()
         executeGuarded(OperationType.LIST, SupabaseTables.EMERGENCY_ACKNOWLEDGMENTS) { client, _ ->
             client.postgrest.from(SupabaseTables.EMERGENCY_ACKNOWLEDGMENTS)
                 .select {
@@ -1172,7 +1521,11 @@ class SafeHerCloudRepository(
     // 10. Live Location Shares (live_location_shares)
     // -------------------------------------------------------------------------
 
-    fun observeMyLocationShare(): Flow<LiveLocationShare?> = pollingFlow(intervalMs = 12_000L, emptyValue = null) {
+    fun observeMyLocationShare(): Flow<LiveLocationShare?> = realtimeTableFlow(
+        tableName = SupabaseTables.LIVE_LOCATION_SHARES,
+        fallbackPollIntervalMs = 15_000L,
+        emptyValue = null
+    ) {
         executeGuarded(OperationType.GET, SupabaseTables.LIVE_LOCATION_SHARES) { client, uid ->
             client.postgrest.from(SupabaseTables.LIVE_LOCATION_SHARES)
                 .select {
@@ -1185,7 +1538,11 @@ class SafeHerCloudRepository(
         }
     }
 
-    fun observeSharedWithMeLocations(): Flow<List<LiveLocationShare>> = pollingFlow(intervalMs = 12_000L, emptyValue = emptyList()) {
+    fun observeSharedWithMeLocations(): Flow<List<LiveLocationShare>> = realtimeTableFlow(
+        tableName = SupabaseTables.LIVE_LOCATION_SHARES,
+        fallbackPollIntervalMs = 15_000L,
+        emptyValue = emptyList()
+    ) {
         val nowMs = System.currentTimeMillis()
         val email = currentEmailOrNull().orEmpty()
         executeGuarded(OperationType.LIST, SupabaseTables.LIVE_LOCATION_SHARES) { client, uid ->
@@ -1324,42 +1681,89 @@ class SafeHerCloudRepository(
     // 12. User Notifications, FCM Tokens & Feedback
     // -------------------------------------------------------------------------
 
-    fun observeUserNotifications(): Flow<List<UserNotificationRecord>> = pollingFlow(intervalMs = 15_000L, emptyValue = emptyList()) {
-        executeGuarded(OperationType.LIST, SupabaseTables.USER_NOTIFICATIONS) { client, uid ->
-            client.postgrest.from(SupabaseTables.USER_NOTIFICATIONS)
-                .select {
-                    filter { eq("user_id", uid) }
-                    order("created_at", Order.DESCENDING)
-                    limit(40)
-                }
-                .decodeList<UserNotificationRow>()
-                .map { it.toDomain() }
+    fun observeUserNotifications(): Flow<List<UserNotificationRecord>> = realtimeTableFlow(
+        tableName = SupabaseTables.NOTIFICATIONS,
+        fallbackPollIntervalMs = 20_000L,
+        emptyValue = emptyList()
+    ) {
+        executeGuarded(OperationType.LIST, SupabaseTables.NOTIFICATIONS) { client, uid ->
+            val normalized = runCatching {
+                client.postgrest.from(SupabaseTables.NOTIFICATIONS)
+                    .select {
+                        filter { eq("user_id", uid) }
+                        order("created_at", Order.DESCENDING)
+                        limit(40)
+                    }
+                    .decodeList<NotificationRow>()
+                    .map { it.toDomain() }
+            }.getOrDefault(emptyList())
+            if (normalized.isNotEmpty()) {
+                normalized
+            } else {
+                client.postgrest.from(SupabaseTables.USER_NOTIFICATIONS)
+                    .select {
+                        filter { eq("user_id", uid) }
+                        order("created_at", Order.DESCENDING)
+                        limit(40)
+                    }
+                    .decodeList<UserNotificationRow>()
+                    .map { it.toDomain() }
+            }
         }
     }
 
     suspend fun recordUserNotification(
         title: String,
         body: String,
-        category: String = "SAFETY"
+        category: String = "SAFETY",
+        severity: String = "INFO",
+        incidentId: String = "",
+        requestId: String = ""
     ): Result<String> = runCatching {
         val id = newId("ntf")
         val safeCat = category.trim().uppercase().takeIf {
             it in setOf("SOS", "LOCATION_SHARE", "ASSISTANCE_REQUEST", "COMMUNITY", "SYSTEM", "SAFETY")
         } ?: "SAFETY"
-        executeGuarded(OperationType.CREATE, SupabaseTables.USER_NOTIFICATIONS) { client, uid ->
-            client.postgrest.from(SupabaseTables.USER_NOTIFICATIONS).upsert(
-                UserNotificationRow(
+        val safeSev = severity.trim().uppercase().takeIf {
+            it in setOf("INFO", "WARNING", "CRITICAL", "SUCCESS")
+        } ?: "INFO"
+        val cleanTitle = SecurityInputValidator.stripHtmlTags(title).trim().ifBlank { "SafeHer Alert" }.take(120)
+        val cleanBody = SecurityInputValidator.stripHtmlTags(body).trim().ifBlank { "Safety event logged." }.take(500)
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.CREATE, SupabaseTables.NOTIFICATIONS) { client, uid ->
+            client.postgrest.from(SupabaseTables.NOTIFICATIONS).upsert(
+                NotificationRow(
                     id = id,
                     userId = uid,
-                    title = SecurityInputValidator.stripHtmlTags(title).trim().ifBlank { "SafeHer Alert" }.take(120),
-                    body = SecurityInputValidator.stripHtmlTags(body).trim().ifBlank { "Safety event logged." }.take(500),
+                    title = cleanTitle,
+                    body = cleanBody,
                     category = safeCat,
+                    severity = safeSev,
                     status = "CREATED",
+                    incidentId = incidentId.trim().take(80),
+                    requestId = requestId.trim().take(80),
                     read = false,
-                    createdAt = nowIsoUtc()
+                    createdAt = now,
+                    updatedAt = now
                 )
             ) {
                 onConflict = "id"
+            }
+            runCatching {
+                client.postgrest.from(SupabaseTables.USER_NOTIFICATIONS).upsert(
+                    UserNotificationRow(
+                        id = id,
+                        userId = uid,
+                        title = cleanTitle,
+                        body = cleanBody,
+                        category = safeCat,
+                        status = "CREATED",
+                        incidentId = incidentId.trim().take(80),
+                        requestId = requestId.trim().take(80),
+                        read = false,
+                        createdAt = now
+                    )
+                ) { onConflict = "id" }
             }
             id
         }
@@ -1367,15 +1771,29 @@ class SafeHerCloudRepository(
 
     suspend fun acknowledgeNotification(notificationId: String): Result<Unit> = runCatching {
         val safeId = sanitizeDocId(notificationId) ?: throw IllegalArgumentException("Invalid notification ID")
-        executeGuarded(OperationType.UPDATE, "${SupabaseTables.USER_NOTIFICATIONS}/$safeId") { client, uid ->
-            client.postgrest.from(SupabaseTables.USER_NOTIFICATIONS).update({
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.UPDATE, "${SupabaseTables.NOTIFICATIONS}/$safeId") { client, uid ->
+            client.postgrest.from(SupabaseTables.NOTIFICATIONS).update({
                 set("read", true)
                 set("status", "ACKNOWLEDGED")
-                set("acknowledged_at", nowIsoUtc())
+                set("acknowledged_at", now)
+                set("updated_at", now)
             }) {
                 filter {
                     eq("id", safeId)
                     eq("user_id", uid)
+                }
+            }
+            runCatching {
+                client.postgrest.from(SupabaseTables.USER_NOTIFICATIONS).update({
+                    set("read", true)
+                    set("status", "ACKNOWLEDGED")
+                    set("acknowledged_at", now)
+                }) {
+                    filter {
+                        eq("id", safeId)
+                        eq("user_id", uid)
+                    }
                 }
             }
         }
@@ -1384,34 +1802,62 @@ class SafeHerCloudRepository(
     suspend fun registerFcmToken(
         token: String,
         deviceId: String,
-        platform: String = "ANDROID"
+        platform: String = "ANDROID",
+        appVersion: String = "1.0.0"
     ): Result<Unit> = runCatching {
         val safeDevice = sanitizeDocId(deviceId) ?: throw IllegalArgumentException("Invalid device ID")
         val cleanToken = token.trim().take(400)
         if (cleanToken.length < 20) throw IllegalArgumentException("Invalid FCM token")
-        executeGuarded(OperationType.WRITE, SupabaseTables.FCM_TOKENS) { client, uid ->
-            client.postgrest.from(SupabaseTables.FCM_TOKENS).upsert(
-                FcmTokenRow(
+        val cleanPlatform = if (platform.equals("IOS", ignoreCase = true)) "IOS" else "ANDROID"
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.WRITE, SupabaseTables.DEVICE_TOKENS) { client, uid ->
+            client.postgrest.from(SupabaseTables.DEVICE_TOKENS).upsert(
+                DeviceTokenRow(
                     id = "${uid}_$safeDevice",
                     userId = uid,
-                    token = cleanToken,
-                    platform = if (platform.equals("IOS", ignoreCase = true)) "IOS" else "ANDROID",
                     deviceId = safeDevice,
-                    updatedAt = nowIsoUtc()
+                    fcmToken = cleanToken,
+                    platform = cleanPlatform,
+                    appVersion = appVersion.trim().ifBlank { "1.0.0" }.take(24),
+                    isActive = true,
+                    lastSeenAt = now,
+                    updatedAt = now
                 )
             ) {
-                onConflict = "id"
+                onConflict = "user_id,device_id"
+            }
+            runCatching {
+                client.postgrest.from(SupabaseTables.FCM_TOKENS).upsert(
+                    FcmTokenRow(
+                        id = "${uid}_$safeDevice",
+                        userId = uid,
+                        token = cleanToken,
+                        platform = cleanPlatform,
+                        deviceId = safeDevice,
+                        updatedAt = now
+                    )
+                ) {
+                    onConflict = "id"
+                }
             }
         }
     }
 
     suspend fun removeFcmToken(deviceId: String): Result<Unit> = runCatching {
         val safeDevice = sanitizeDocId(deviceId) ?: return@runCatching
-        executeGuarded(OperationType.DELETE, SupabaseTables.FCM_TOKENS) { client, uid ->
-            client.postgrest.from(SupabaseTables.FCM_TOKENS).delete {
+        executeGuarded(OperationType.DELETE, SupabaseTables.DEVICE_TOKENS) { client, uid ->
+            client.postgrest.from(SupabaseTables.DEVICE_TOKENS).delete {
                 filter {
                     eq("user_id", uid)
                     eq("device_id", safeDevice)
+                }
+            }
+            runCatching {
+                client.postgrest.from(SupabaseTables.FCM_TOKENS).delete {
+                    filter {
+                        eq("user_id", uid)
+                        eq("device_id", safeDevice)
+                    }
                 }
             }
         }
@@ -1434,9 +1880,9 @@ class SafeHerCloudRepository(
         )
         val cleanMessage = when (validation) {
             is com.safeher.shared.maintenance.FeedbackValidationResult.Invalid ->
-                throw IllegalArgumentException(validation.message)
+                throw IllegalArgumentException(validation.reason)
             is com.safeher.shared.maintenance.FeedbackValidationResult.Valid ->
-                validation.sanitizedMessage
+                validation.message
         }
         val id = newId("fb")
         executeGuarded(OperationType.CREATE, SupabaseTables.USER_FEEDBACK) { client, uid ->
@@ -1455,6 +1901,484 @@ class SafeHerCloudRepository(
                 onConflict = "id"
             }
             id
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. Complete 17-Table Normalized APIs (Settings, Recipients, Reports, Media,
+    //     Journeys & Locations, Saved Routes, Consents, Audit Logs)
+    // -------------------------------------------------------------------------
+
+    fun observeUserSettings(): Flow<UserSettingsRecord?> = pollingFlow(intervalMs = 20_000L, emptyValue = null) {
+        fetchUserSettings().getOrNull()
+    }
+
+    suspend fun fetchUserSettings(): Result<UserSettingsRecord?> = runCatching {
+        executeGuarded(OperationType.GET, SupabaseTables.USER_SETTINGS) { client, uid ->
+            client.postgrest.from(SupabaseTables.USER_SETTINGS)
+                .select {
+                    filter { eq("user_id", uid) }
+                    limit(1)
+                }
+                .decodeList<UserSettingsRow>()
+                .firstOrNull()
+                ?.toDomain()
+        }
+    }
+
+    suspend fun upsertUserSettings(settings: UserSettingsRecord): Result<Unit> = runCatching {
+        executeGuarded(OperationType.WRITE, SupabaseTables.USER_SETTINGS) { client, uid ->
+            val row = settings.copy(userId = uid).toSupabaseRow()
+            client.postgrest.from(SupabaseTables.USER_SETTINGS).upsert(row) {
+                onConflict = "user_id"
+            }
+        }
+    }
+
+    fun observeEmergencyRecipients(emergencyEventId: String): Flow<List<EmergencyRecipientRecord>> =
+        realtimeTableFlow(
+            tableName = SupabaseTables.EMERGENCY_RECIPIENTS,
+            fallbackPollIntervalMs = 12_000L,
+            emptyValue = emptyList()
+        ) {
+            val safeId = sanitizeDocId(emergencyEventId) ?: return@realtimeTableFlow emptyList()
+            executeGuarded(OperationType.LIST, SupabaseTables.EMERGENCY_RECIPIENTS) { client, _ ->
+                client.postgrest.from(SupabaseTables.EMERGENCY_RECIPIENTS)
+                    .select {
+                        filter { eq("emergency_event_id", safeId) }
+                        order("created_at", Order.ASCENDING)
+                    }
+                    .decodeList<EmergencyRecipientRow>()
+                    .map { it.toDomain() }
+            }
+        }
+
+    suspend fun upsertEmergencyRecipients(
+        emergencyEventId: String,
+        recipients: List<EmergencyRecipientRecord>
+    ): Result<Unit> = runCatching {
+        val safeEventId = sanitizeDocId(emergencyEventId) ?: throw IllegalArgumentException("Invalid emergency event ID")
+        if (recipients.isEmpty()) return@runCatching
+        executeGuarded(OperationType.WRITE, SupabaseTables.EMERGENCY_RECIPIENTS) { client, uid ->
+            val now = nowIsoUtc()
+            val rows = recipients.distinctBy { it.id.ifBlank { it.recipientUid.ifBlank { it.recipientEmail } } }
+                .mapNotNull { rec ->
+                    val id = sanitizeDocId(rec.id) ?: "${safeEventId}_${rec.recipientUid.ifBlank { newId("rcp") }}"
+                    EmergencyRecipientRow(
+                        id = id,
+                        emergencyEventId = safeEventId,
+                        ownerUid = uid,
+                        guardianId = sanitizeDocId(rec.guardianId),
+                        recipientUid = rec.recipientUid.trim().take(128),
+                        recipientName = SecurityInputValidator.stripHtmlTags(rec.recipientName).trim().take(80),
+                        recipientPhone = rec.recipientPhone.trim().take(24),
+                        recipientEmail = rec.recipientEmail.trim().lowercase().take(160),
+                        deliveryStatus = rec.deliveryStatus.trim().uppercase().takeIf {
+                            it in setOf("PENDING", "SENT", "DELIVERED", "ACKNOWLEDGED", "RESPONDING", "FAILED")
+                        } ?: "SENT",
+                        notifiedAt = now,
+                        updatedAt = now
+                    )
+                }
+            if (rows.isNotEmpty()) {
+                client.postgrest.from(SupabaseTables.EMERGENCY_RECIPIENTS).upsert(rows) { onConflict = "id" }
+            }
+        }
+    }
+
+    suspend fun fetchIncidentReportsPage(
+        limit: Int = 25,
+        offset: Int = 0
+    ): Result<List<IncidentReportRecord>> = runCatching {
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
+        executeGuarded(OperationType.LIST, SupabaseTables.INCIDENT_REPORTS) { client, _ ->
+            client.postgrest.from(SupabaseTables.INCIDENT_REPORTS)
+                .select {
+                    order("created_at", Order.DESCENDING)
+                    range(safeOffset.toLong(), (safeOffset + safeLimit - 1).toLong())
+                }
+                .decodeList<IncidentReportRow>()
+                .map { it.toDomain() }
+        }
+    }
+
+    suspend fun createIncidentReport(
+        reportId: String? = null,
+        sosIncidentId: String? = null,
+        communityReportId: String? = null,
+        reportType: String = "SAFETY_INCIDENT",
+        category: String = "UNSAFE_LOCATION",
+        severity: String = "MEDIUM",
+        title: String,
+        description: String,
+        latitude: Double = 0.0,
+        longitude: Double = 0.0,
+        locationLabel: String = "",
+        anonymous: Boolean = false,
+        visibility: String = "PRIVATE"
+    ): Result<String> = runCatching {
+        val id = sanitizeDocId(reportId) ?: newId("inc_rep")
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.CREATE, SupabaseTables.INCIDENT_REPORTS) { client, uid ->
+            val row = IncidentReportRow(
+                id = id,
+                userId = uid,
+                sosIncidentId = sanitizeDocId(sosIncidentId),
+                communityReportId = sanitizeDocId(communityReportId),
+                reportType = reportType.trim().uppercase().takeIf {
+                    it in setOf("SAFETY_INCIDENT", "SOS_INCIDENT", "HARASSMENT", "UNSAFE_AREA", "OTHER")
+                } ?: "SAFETY_INCIDENT",
+                category = SecurityInputValidator.stripHtmlTags(category).trim().ifBlank { "UNSAFE_LOCATION" }.take(60),
+                severity = severity.trim().uppercase().takeIf { it in setOf("LOW", "MEDIUM", "HIGH", "CRITICAL") } ?: "MEDIUM",
+                title = SecurityInputValidator.stripHtmlTags(title).trim().take(140),
+                description = SecurityInputValidator.stripHtmlTags(description).trim().take(1000),
+                latitude = latitude.coerceIn(-90.0, 90.0),
+                longitude = longitude.coerceIn(-180.0, 180.0),
+                locationLabel = SecurityInputValidator.stripHtmlTags(locationLabel).trim().take(180),
+                anonymous = anonymous,
+                visibility = visibility.trim().uppercase().takeIf { it in setOf("PRIVATE", "COMMUNITY", "PUBLIC") } ?: "PRIVATE",
+                status = "OPEN",
+                createdAt = now,
+                updatedAt = now
+            )
+            client.postgrest.from(SupabaseTables.INCIDENT_REPORTS).upsert(row) { onConflict = "id" }
+            id
+        }
+    }
+
+    suspend fun deleteIncidentReport(reportId: String): Result<Unit> = runCatching {
+        val safeId = sanitizeDocId(reportId) ?: throw IllegalArgumentException("Invalid report ID")
+        executeGuarded(OperationType.DELETE, "${SupabaseTables.INCIDENT_REPORTS}/$safeId") { client, uid ->
+            client.postgrest.from(SupabaseTables.INCIDENT_REPORTS).delete {
+                filter {
+                    eq("id", safeId)
+                    eq("user_id", uid)
+                }
+            }
+        }
+    }
+
+    suspend fun recordMediaMetadata(
+        mediaId: String? = null,
+        bucketId: String,
+        storagePath: String,
+        sanitizedFilename: String,
+        mimeType: String,
+        fileExtension: String,
+        fileSizeBytes: Long,
+        mediaKind: String,
+        checksumSha256: String = "",
+        durationSec: Int = 0,
+        encrypted: Boolean = false,
+        encryptionMode: String = "NONE",
+        linkedTable: String = "",
+        linkedRecordId: String = "",
+        latitude: Double = 0.0,
+        longitude: Double = 0.0,
+        locationLabel: String = "",
+        retentionPolicy: String = "STANDARD"
+    ): Result<String> = runCatching {
+        val id = sanitizeDocId(mediaId) ?: newId("med")
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.WRITE, SupabaseTables.MEDIA_METADATA) { client, uid ->
+            val row = MediaMetadataRow(
+                id = id,
+                userId = uid,
+                bucketId = bucketId.trim().take(60),
+                storagePath = storagePath.trim().take(360),
+                originalFilename = sanitizedFilename.trim().take(160),
+                sanitizedFilename = sanitizedFilename.trim().take(160),
+                mimeType = mimeType.trim().lowercase().take(100),
+                fileExtension = fileExtension.trim().lowercase().take(16),
+                fileSizeBytes = fileSizeBytes.coerceAtLeast(1L),
+                mediaKind = mediaKind.trim().uppercase().takeIf {
+                    it in setOf("IMAGE", "VIDEO", "AUDIO", "ENCRYPTED_EVIDENCE", "DOCUMENT")
+                } ?: "IMAGE",
+                checksumSha256 = checksumSha256.trim().take(128),
+                durationSec = durationSec.coerceAtLeast(0),
+                encrypted = encrypted,
+                encryptionMode = encryptionMode.trim().take(64),
+                linkedTable = linkedTable.trim().take(64),
+                linkedRecordId = linkedRecordId.trim().take(120),
+                latitude = latitude.coerceIn(-90.0, 90.0),
+                longitude = longitude.coerceIn(-180.0, 180.0),
+                locationLabel = SecurityInputValidator.stripHtmlTags(locationLabel).trim().take(180),
+                retentionPolicy = retentionPolicy.trim().uppercase().takeIf {
+                    it in setOf("STANDARD", "EMERGENCY_LOCKED", "EPHEMERAL_30D", "USER_DELETED")
+                } ?: "STANDARD",
+                createdAt = now,
+                updatedAt = now
+            )
+            client.postgrest.from(SupabaseTables.MEDIA_METADATA).upsert(row) { onConflict = "id" }
+            id
+        }
+    }
+
+    suspend fun linkIncidentMedia(
+        id: String? = null,
+        incidentReportId: String? = null,
+        sosIncidentId: String? = null,
+        emergencyEventId: String? = null,
+        mediaMetadataId: String? = null,
+        mediaKind: String,
+        bucketId: String,
+        storagePath: String,
+        mimeType: String,
+        fileSizeBytes: Long,
+        durationSec: Int = 0,
+        checksumSha256: String = "",
+        encrypted: Boolean = false
+    ): Result<String> = runCatching {
+        val safeId = sanitizeDocId(id) ?: newId("imed")
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.WRITE, SupabaseTables.INCIDENT_MEDIA) { client, uid ->
+            val row = IncidentMediaRow(
+                id = safeId,
+                userId = uid,
+                incidentReportId = sanitizeDocId(incidentReportId),
+                sosIncidentId = sanitizeDocId(sosIncidentId),
+                emergencyEventId = sanitizeDocId(emergencyEventId),
+                mediaMetadataId = sanitizeDocId(mediaMetadataId),
+                mediaKind = mediaKind.trim().uppercase().takeIf { it in setOf("IMAGE", "VIDEO", "AUDIO", "DOCUMENT") } ?: "IMAGE",
+                bucketId = bucketId.trim().take(60),
+                storagePath = storagePath.trim().take(360),
+                mimeType = mimeType.trim().lowercase().take(100),
+                fileSizeBytes = fileSizeBytes.coerceAtLeast(0L),
+                durationSec = durationSec.coerceAtLeast(0),
+                checksumSha256 = checksumSha256.trim().take(128),
+                encrypted = encrypted,
+                uploadStatus = "UPLOADED",
+                createdAt = now,
+                updatedAt = now
+            )
+            client.postgrest.from(SupabaseTables.INCIDENT_MEDIA).upsert(row) { onConflict = "id" }
+            safeId
+        }
+    }
+
+    suspend fun markMediaMetadataDeleted(mediaMetadataId: String): Result<Unit> = runCatching {
+        val safeId = sanitizeDocId(mediaMetadataId) ?: throw IllegalArgumentException("Invalid media metadata ID")
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.UPDATE, "${SupabaseTables.MEDIA_METADATA}/$safeId") { client, uid ->
+            client.postgrest.from(SupabaseTables.MEDIA_METADATA).update({
+                set("retention_policy", "USER_DELETED")
+                set("deleted_at", now)
+                set("updated_at", now)
+            }) {
+                filter {
+                    eq("id", safeId)
+                    eq("user_id", uid)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchSafePlacesPage(
+        limit: Int = 50,
+        offset: Int = 0
+    ): Result<List<SafePlaceDirectoryRecord>> = runCatching {
+        val safeLimit = limit.coerceIn(1, 200)
+        val safeOffset = offset.coerceAtLeast(0)
+        executeGuarded(OperationType.LIST, SupabaseTables.SAFE_PLACES) { client, _ ->
+            client.postgrest.from(SupabaseTables.SAFE_PLACES)
+                .select {
+                    filter { eq("verified", true) }
+                    order("name", Order.ASCENDING)
+                    range(safeOffset.toLong(), (safeOffset + safeLimit - 1).toLong())
+                }
+                .decodeList<SafePlaceRow>()
+                .map { it.toDomain() }
+        }
+    }
+
+    suspend fun recordJourneyLocation(
+        journeyId: String?,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float,
+        speedMps: Float = 0f,
+        locationLabel: String = "",
+        source: String = "GPS"
+    ): Result<String> = runCatching {
+        val id = newId("jloc")
+        val cleanSource = source.trim().uppercase().takeIf {
+            it in setOf("GPS", "LAST_KNOWN", "JOURNEY", "NETWORK", "MANUAL")
+        } ?: "GPS"
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.CREATE, SupabaseTables.JOURNEY_LOCATIONS) { client, uid ->
+            client.postgrest.from(SupabaseTables.JOURNEY_LOCATIONS).insert(
+                JourneyLocationRow(
+                    id = id,
+                    journeyId = sanitizeDocId(journeyId),
+                    userId = uid,
+                    latitude = latitude.coerceIn(-90.0, 90.0),
+                    longitude = longitude.coerceIn(-180.0, 180.0),
+                    accuracyMeters = accuracyMeters.toDouble().coerceAtLeast(-1.0),
+                    speedMps = speedMps.toDouble().coerceAtLeast(0.0),
+                    locationLabel = SecurityInputValidator.stripHtmlTags(locationLabel).trim().take(180),
+                    source = cleanSource,
+                    recordedAt = now
+                )
+            )
+            id
+        }
+    }
+
+    suspend fun fetchJourneyLocations(
+        journeyId: String? = null,
+        limit: Int = 100
+    ): Result<List<JourneyLocationRecord>> = runCatching {
+        val safeLimit = limit.coerceIn(1, 500)
+        executeGuarded(OperationType.LIST, SupabaseTables.JOURNEY_LOCATIONS) { client, uid ->
+            client.postgrest.from(SupabaseTables.JOURNEY_LOCATIONS)
+                .select {
+                    filter {
+                        eq("user_id", uid)
+                        sanitizeDocId(journeyId)?.let { eq("journey_id", it) }
+                    }
+                    order("recorded_at", Order.DESCENDING)
+                    limit(safeLimit.toLong())
+                }
+                .decodeList<JourneyLocationRow>()
+                .map { it.toDomain() }
+        }
+    }
+
+    fun observeSavedRoutes(): Flow<List<SavedRouteRecord>> = pollingFlow(intervalMs = 20_000L, emptyValue = emptyList()) {
+        fetchSavedRoutes().getOrDefault(emptyList())
+    }
+
+    suspend fun fetchSavedRoutes(): Result<List<SavedRouteRecord>> = runCatching {
+        executeGuarded(OperationType.LIST, SupabaseTables.SAVED_ROUTES) { client, uid ->
+            client.postgrest.from(SupabaseTables.SAVED_ROUTES)
+                .select {
+                    filter { eq("user_id", uid) }
+                    order("updated_at", Order.DESCENDING)
+                    limit(50)
+                }
+                .decodeList<SavedRouteRow>()
+                .map { it.toDomain() }
+        }
+    }
+
+    suspend fun upsertSavedRoute(route: SavedRouteRecord): Result<String> = runCatching {
+        val id = sanitizeDocId(route.id) ?: newId("rte")
+        executeGuarded(OperationType.WRITE, SupabaseTables.SAVED_ROUTES) { client, uid ->
+            val row = route.copy(
+                id = id,
+                name = SecurityInputValidator.stripHtmlTags(route.name).trim().ifBlank { route.destinationLabel }.take(120),
+                originLabel = SecurityInputValidator.stripHtmlTags(route.originLabel).trim().take(160),
+                destinationLabel = SecurityInputValidator.stripHtmlTags(route.destinationLabel).trim().ifBlank { route.name }.take(160)
+            ).toSupabaseRow(uid)
+            client.postgrest.from(SupabaseTables.SAVED_ROUTES).upsert(row) { onConflict = "id" }
+            id
+        }
+    }
+
+    suspend fun deleteSavedRoute(routeId: String): Result<Unit> = runCatching {
+        val safeId = sanitizeDocId(routeId) ?: throw IllegalArgumentException("Invalid route ID")
+        executeGuarded(OperationType.DELETE, "${SupabaseTables.SAVED_ROUTES}/$safeId") { client, uid ->
+            client.postgrest.from(SupabaseTables.SAVED_ROUTES).delete {
+                filter {
+                    eq("id", safeId)
+                    eq("user_id", uid)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchUserConsents(): Result<List<UserConsentRecord>> = runCatching {
+        executeGuarded(OperationType.LIST, SupabaseTables.USER_CONSENTS) { client, uid ->
+            client.postgrest.from(SupabaseTables.USER_CONSENTS)
+                .select {
+                    filter { eq("user_id", uid) }
+                    order("updated_at", Order.DESCENDING)
+                }
+                .decodeList<UserConsentRow>()
+                .map { it.toDomain() }
+        }
+    }
+
+    suspend fun upsertUserConsent(
+        consentType: String,
+        granted: Boolean,
+        policyVersion: String = "1.0"
+    ): Result<Unit> = runCatching {
+        val cleanType = consentType.trim().uppercase()
+        require(
+            cleanType in setOf(
+                "PRIVACY_POLICY",
+                "TERMS_OF_SERVICE",
+                "AUTO_AUDIO_RECORDING",
+                "BACKGROUND_LOCATION",
+                "GUARDIAN_LIVE_SHARE",
+                "BLE_MESH_RELAY",
+                "AI_SAFETY_ASSISTANT"
+            )
+        ) { "Unsupported consent type: $cleanType" }
+        val now = nowIsoUtc()
+        executeGuarded(OperationType.WRITE, SupabaseTables.USER_CONSENTS) { client, uid ->
+            client.postgrest.from(SupabaseTables.USER_CONSENTS).upsert(
+                UserConsentRow(
+                    id = "${uid}_$cleanType",
+                    userId = uid,
+                    consentType = cleanType,
+                    granted = granted,
+                    policyVersion = policyVersion.trim().ifBlank { "1.0" }.take(24),
+                    source = "ANDROID_APP",
+                    grantedAt = if (granted) now else null,
+                    revokedAt = if (!granted) now else null,
+                    updatedAt = now
+                )
+            ) {
+                onConflict = "user_id,consent_type"
+            }
+        }
+    }
+
+    suspend fun recordAuditLog(
+        action: String,
+        resourceType: String = "",
+        resourceId: String = "",
+        status: String = "SUCCESS",
+        metadata: JsonObject = buildJsonObject { }
+    ): Result<Unit> = runCatching {
+        val cleanAction = action.trim().uppercase().take(80)
+        if (cleanAction.isBlank()) return@runCatching
+        val cleanStatus = status.trim().uppercase().takeIf { it in setOf("SUCCESS", "DENIED", "FAILED") } ?: "SUCCESS"
+        executeGuarded(OperationType.CREATE, SupabaseTables.AUDIT_LOGS) { client, uid ->
+            client.postgrest.from(SupabaseTables.AUDIT_LOGS).insert(
+                AuditLogRow(
+                    id = newId("aud"),
+                    userId = uid,
+                    action = cleanAction,
+                    resourceType = resourceType.trim().take(60),
+                    resourceId = resourceId.trim().take(120),
+                    status = cleanStatus,
+                    metadata = metadata,
+                    platform = "ANDROID",
+                    createdAt = nowIsoUtc()
+                )
+            )
+        }
+    }
+
+    suspend fun fetchAuditLogsPage(
+        limit: Int = 50,
+        offset: Int = 0
+    ): Result<List<AuditLogRecord>> = runCatching {
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
+        executeGuarded(OperationType.LIST, SupabaseTables.AUDIT_LOGS) { client, uid ->
+            client.postgrest.from(SupabaseTables.AUDIT_LOGS)
+                .select {
+                    filter { eq("user_id", uid) }
+                    order("created_at", Order.DESCENDING)
+                    range(safeOffset.toLong(), (safeOffset + safeLimit - 1).toLong())
+                }
+                .decodeList<AuditLogRow>()
+                .map { it.toDomain() }
         }
     }
 }

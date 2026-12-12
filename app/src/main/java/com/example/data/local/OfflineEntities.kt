@@ -26,7 +26,8 @@ data class OfflineSosPacketEntity(
     val deliveryStatus: String, // QUEUED_OFFLINE, RELAYED_MESH, SYNCED_CLOUD, DELIVERED
     val relayedPeers: String,
     val syncedToCloud: Boolean,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val ownerUid: String = ""
 )
 
 @Entity(
@@ -54,7 +55,8 @@ data class LocalEvidenceEntity(
     val storageUrl: String = "",
     val fileSizeBytes: Long = 0L,
     val encryptionMode: String = "DEVICE_KEYSTORE_AES256_GCM",
-    val pointCount: Int = 0
+    val pointCount: Int = 0,
+    val ownerUid: String = ""
 )
 
 @Entity(
@@ -138,7 +140,27 @@ data class OfflineCommunityReportEntity(
     val lastAttemptAtMs: Long = 0L,
     val syncedToCloud: Boolean = false,
     val syncError: String? = null,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val ownerUid: String = ""
+)
+
+@Entity(
+    tableName = "pending_sync_operations",
+    indices = [
+        Index(value = ["ownerUid", "createdAtMs"]),
+        Index(value = ["operationType"])
+    ]
+)
+data class PendingSyncOperationEntity(
+    @PrimaryKey val id: String,
+    val ownerUid: String,
+    val operationType: String, // USER_SETTINGS, SAVED_ROUTE_UPSERT, SAVED_ROUTE_DELETE, USER_CONSENT, JOURNEY_LOCATION
+    val targetRecordId: String,
+    val payloadJson: String,
+    val retryCount: Int = 0,
+    val lastError: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -232,6 +254,6 @@ data class CachedSafePlaceEntity(
     val longitude: Double,
     val open24x7: Boolean,
     val verifiedSource: Boolean,
-    val source: String, // OVERPASS | FIRESTORE
+    val source: String, // OVERPASS | SUPABASE
     val cachedAtMs: Long = System.currentTimeMillis()
 )

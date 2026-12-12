@@ -517,6 +517,7 @@ private fun AuthenticatedSafeHerShell(
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val cloudError by viewModel.cloudError.collectAsStateWithLifecycle()
     val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+    val cloudConnectionCheck by viewModel.cloudConnectionCheck.collectAsStateWithLifecycle()
 
     // Real GIS, Crime Heatmap, Safety Zones, Live Sharing, and Community Assistance flows
     val nearbyPlaces by viewModel.mergedNearbySafePlaces.collectAsStateWithLifecycle()
@@ -1758,7 +1759,9 @@ private fun AuthenticatedSafeHerShell(
                                 onToggleSimulatedOffline = viewModel::toggleSimulatedOffline,
                                 onRunOfflineQueueSyncDiagnostic = viewModel::runOfflineQueueSyncDiagnostic,
                                 onSyncOfflineQueueNow = viewModel::syncPendingOfflineData,
-                                onResetOfflineSyncDiagnostic = viewModel::resetOfflineSyncDiagnostic
+                                onResetOfflineSyncDiagnostic = viewModel::resetOfflineSyncDiagnostic,
+                                cloudConnectionCheck = cloudConnectionCheck,
+                                onVerifyCloudConnection = { viewModel.verifyCloudConnectionNow(true) }
                             )
                         }
                     }

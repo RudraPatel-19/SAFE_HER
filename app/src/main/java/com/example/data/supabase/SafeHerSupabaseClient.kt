@@ -6,17 +6,30 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.Postgrest
+import io.github.jan.supabase.realtime.Realtime
+import io.github.jan.supabase.realtime.realtime
 import io.github.jan.supabase.serializer.KotlinXSerializer
 import io.github.jan.supabase.storage.Storage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.seconds
 
 class SupabaseConfigurationException(message: String) : IllegalStateException(message)
 class SupabaseAuthRequiredException(message: String = "Please sign in with Firebase to access SafeHer cloud records.") : SecurityException(message)
 class SupabaseSessionExpiredException(message: String = "Your session expired. Please sign in again to sync your data.", cause: Throwable? = null) : SecurityException(message, cause)
 class SupabasePermissionException(message: String = "You don't have permission to access this data.", cause: Throwable? = null) : SecurityException(message, cause)
+
+data class SupabaseConnectionCheckResult(
+    val configured: Boolean,
+    val authenticated: Boolean,
+    val databaseReachable: Boolean,
+    val realtimeEnabled: Boolean,
+    val latencyMs: Long = 0L,
+    val statusMessage: String,
+    val checkedAtMs: Long = System.currentTimeMillis()
+)
 
 /**
  * Central Firebase-authenticated Supabase client for SafeHer Android.
@@ -40,6 +53,29 @@ object SafeHerSupabaseClient {
         encodeDefaults = true
         explicitNulls = false
         isLenient = true
+    }
+
+    fun currentFirebaseUidOrNull(): String? =
+        runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /**
+     * Canonical private object storage path `{firebase_uid}/{record_id}/{unique_filename}`
+     * aligned with Supabase Storage RLS `(storage.foldername(name))[1] = public.firebase_uid()`.
+     */
+    fun buildOwnerStoragePath(
+        uid: String,
+        recordId: String,
+        uniqueFileName: String
+    ): String {
+        val cleanUid = uid.trim()
+        require(cleanUid.isNotBlank() && !cleanUid.contains('/') && !cleanUid.contains("..")) {
+            "Invalid Firebase UID for storage path."
+        }
+        val cleanRecordId = recordId.trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(80)
+        require(cleanRecordId.isNotBlank()) { "Invalid record ID for storage path." }
+        val cleanFile = uniqueFileName.trim().filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }.take(120)
+        require(cleanFile.isNotBlank() && !cleanFile.contains("..")) { "Invalid filename for storage path." }
+        return "$cleanUid/$cleanRecordId/$cleanFile"
     }
 
     /**
@@ -91,11 +127,30 @@ object SafeHerSupabaseClient {
                     token
                 }
                 install(Postgrest)
-                install(Storage)
+                install(Realtime) {
+                    reconnectDelay = 5.seconds
+                }
+                install(Storage) {
+                    transferTimeout = 120.seconds
+                    resumable {
+                        retryTimeout = 30.seconds
+                        defaultChunkSize = 2L * 1024L * 1024L
+                    }
+                }
             }
             cachedClient = created
             created
         }
+    }
+
+    /**
+     * Unsubscribes all active Realtime channels and closes the WebSocket cleanly
+     * when a user signs out or leaves authenticated state.
+     */
+    suspend fun disconnectRealtime() {
+        val client = cachedClient ?: return
+        runCatching { client.realtime.removeAllChannels() }
+        runCatching { client.realtime.disconnect() }
     }
 
     /**

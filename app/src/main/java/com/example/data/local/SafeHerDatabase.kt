@@ -15,12 +15,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SafetyAlertEntity::class,
         OfflineMapRegionEntity::class,
         OfflineCommunityReportEntity::class,
+        PendingSyncOperationEntity::class,
         CachedGuardianEntity::class,
         CachedCommunityReportEntity::class,
         CachedSafetyAreaEntity::class,
         CachedSafePlaceEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SafeHerDatabase : RoomDatabase() {
@@ -262,6 +263,41 @@ abstract class SafeHerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `offline_sos_packets` ADD COLUMN `ownerUid` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `local_evidence_items` ADD COLUMN `ownerUid` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE `offline_community_reports` ADD COLUMN `ownerUid` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pending_sync_operations` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`ownerUid` TEXT NOT NULL, " +
+                        "`operationType` TEXT NOT NULL, " +
+                        "`targetRecordId` TEXT NOT NULL, " +
+                        "`payloadJson` TEXT NOT NULL, " +
+                        "`retryCount` INTEGER NOT NULL, " +
+                        "`lastError` TEXT, " +
+                        "`createdAtMs` INTEGER NOT NULL, " +
+                        "`updatedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pending_sync_operations_ownerUid_createdAtMs` " +
+                        "ON `pending_sync_operations` (`ownerUid`, `createdAtMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pending_sync_operations_operationType` " +
+                        "ON `pending_sync_operations` (`operationType`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SafeHerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -269,7 +305,14 @@ abstract class SafeHerDatabase : RoomDatabase() {
                     SafeHerDatabase::class.java,
                     "safeher_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

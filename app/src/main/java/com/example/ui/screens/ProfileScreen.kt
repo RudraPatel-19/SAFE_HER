@@ -109,6 +109,7 @@ import com.example.core.MediaValidationResult
 import com.example.core.OfflineSyncDiagnosticState
 import com.example.data.cloud.UserProfile
 import com.example.data.local.SecurityPreferences
+import com.example.data.supabase.SupabaseConnectionCheckResult
 import com.example.ui.components.LavenderIconBadge
 import com.example.ui.components.SafeHerBrandMark
 import com.example.ui.components.SafeHerCard
@@ -176,7 +177,9 @@ fun ProfileScreen(
     onToggleSimulatedOffline: (Boolean) -> Unit = {},
     onRunOfflineQueueSyncDiagnostic: () -> Unit = {},
     onSyncOfflineQueueNow: () -> Unit = {},
-    onResetOfflineSyncDiagnostic: () -> Unit = {}
+    onResetOfflineSyncDiagnostic: () -> Unit = {},
+    cloudConnectionCheck: SupabaseConnectionCheckResult? = null,
+    onVerifyCloudConnection: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
@@ -712,6 +715,64 @@ fun ProfileScreen(
                                     else -> RoyalViolet
                                 }
                             )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Supabase Cloud Connection",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = cloudConnectionCheck?.statusMessage
+                                            ?: "Tap Verify to test Firebase Auth JWT & Supabase PostgreSQL/Realtime",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (cloudConnectionCheck != null) {
+                                    Spacer(Modifier.width(8.dp))
+                                    StatusPill(
+                                        text = when {
+                                            cloudConnectionCheck.databaseReachable -> "${cloudConnectionCheck.latencyMs}ms"
+                                            !cloudConnectionCheck.configured -> "UNCONFIGURED"
+                                            !cloudConnectionCheck.authenticated -> "SIGNED OUT"
+                                            else -> "RETRY"
+                                        },
+                                        containerColor = if (cloudConnectionCheck.databaseReachable) SafeEmeraldSoft else SosCrimsonSoft,
+                                        contentColor = if (cloudConnectionCheck.databaseReachable) SafeEmerald else SosCrimson
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onVerifyCloudConnection,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_verify_cloud_connection_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudSync,
+                                    contentDescription = "Verify Supabase Cloud Connection",
+                                    tint = RoyalViolet,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Verify Cloud Connection", color = RoyalViolet)
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))

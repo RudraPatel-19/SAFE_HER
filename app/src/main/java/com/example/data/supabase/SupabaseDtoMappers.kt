@@ -1,30 +1,63 @@
 package com.example.data.supabase
 
+import com.example.data.cloud.AuditLogRecord
 import com.example.data.cloud.CommunityAssistanceRequest
 import com.example.data.cloud.CommunityReport
+import com.example.data.cloud.DangerReportRecord
+import com.example.data.cloud.DeviceTokenRecord
 import com.example.data.cloud.EmergencyAcknowledgmentRecord
 import com.example.data.cloud.EmergencyEventRecord
 import com.example.data.cloud.EmergencyLocationPayload
+import com.example.data.cloud.EmergencyRecipientRecord
 import com.example.data.cloud.EmergencyRelayLogRecord
 import com.example.data.cloud.EvidenceMetadata
+import com.example.data.cloud.IncidentMediaRecord
+import com.example.data.cloud.IncidentReportRecord
+import com.example.data.cloud.JourneyLocationRecord
+import com.example.data.cloud.JourneyRecord
 import com.example.data.cloud.LiveLocationShare
+import com.example.data.cloud.MediaMetadataRecord
 import com.example.data.cloud.SafeJourneyRecord
+import com.example.data.cloud.SafePlaceDirectoryRecord
 import com.example.data.cloud.SafetyAreaRecord
+import com.example.data.cloud.SavedRouteRecord
 import com.example.data.cloud.SosIncident
 import com.example.data.cloud.TrustedGuardian
+import com.example.data.cloud.UserConsentRecord
 import com.example.data.cloud.UserNotificationRecord
 import com.example.data.cloud.UserProfile
+import com.example.data.cloud.UserSettingsRecord
 import com.example.data.cloud.VerifiedSafePlaceRecord
 import com.example.data.cloud.VolunteerProfile
 import com.google.firebase.Timestamp
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import java.time.Instant
 import java.util.Date
 
 internal object SupabaseTables {
+    // Core 17 SafeHer relational tables
     const val USER_PROFILES = "user_profiles"
+    const val USER_SETTINGS = "user_settings"
     const val GUARDIANS = "guardians"
+    const val EMERGENCY_EVENTS = "emergency_events"
+    const val EMERGENCY_RECIPIENTS = "emergency_recipients"
+    const val INCIDENT_REPORTS = "incident_reports"
+    const val INCIDENT_MEDIA = "incident_media"
+    const val SAFE_PLACES = "safe_places"
+    const val DANGER_REPORTS = "danger_reports"
+    const val JOURNEYS = "journeys"
+    const val JOURNEY_LOCATIONS = "journey_locations"
+    const val SAVED_ROUTES = "saved_routes"
+    const val NOTIFICATIONS = "notifications"
+    const val DEVICE_TOKENS = "device_tokens"
+    const val MEDIA_METADATA = "media_metadata"
+    const val USER_CONSENTS = "user_consents"
+    const val AUDIT_LOGS = "audit_logs"
+
+    // Legacy & supporting operational tables preserved from migration 000001
     const val SOS_INCIDENTS = "sos_incidents"
     const val SAFE_JOURNEYS = "safe_journeys"
     const val EVIDENCE_METADATA = "evidence_metadata"
@@ -34,7 +67,6 @@ internal object SupabaseTables {
     const val SAFETY_AREAS = "safety_areas"
     const val VERIFIED_SAFE_PLACES = "verified_safe_places"
     const val VOLUNTEER_PROFILES = "volunteer_profiles"
-    const val EMERGENCY_EVENTS = "emergency_events"
     const val EMERGENCY_ACKNOWLEDGMENTS = "emergency_acknowledgments"
     const val EMERGENCY_RELAY_LOGS = "emergency_relay_logs"
     const val LIVE_LOCATION_SHARES = "live_location_shares"
@@ -134,6 +166,78 @@ fun UserProfile.toSupabaseRow(): UserProfileRow = UserProfileRow(
 )
 
 @Serializable
+data class UserSettingsRow(
+    @SerialName("user_id") val userId: String = "",
+    val language: String = "en",
+    @SerialName("notifications_enabled") val notificationsEnabled: Boolean = true,
+    @SerialName("night_travel_warnings") val nightTravelWarnings: Boolean = true,
+    @SerialName("weather_warnings") val weatherWarnings: Boolean = true,
+    @SerialName("long_stop_alerts") val longStopAlerts: Boolean = true,
+    @SerialName("share_live_location_default") val shareLiveLocationDefault: Boolean = true,
+    @SerialName("shake_sos_enabled") val shakeSosEnabled: Boolean = true,
+    @SerialName("silent_sos_default") val silentSosDefault: Boolean = false,
+    @SerialName("auto_audio_record") val autoAudioRecord: Boolean = true,
+    @SerialName("low_battery_warning_enabled") val lowBatteryWarningEnabled: Boolean = true,
+    @SerialName("voice_guard_enabled") val voiceGuardEnabled: Boolean = false,
+    @SerialName("ble_relay_opt_in") val bleRelayOptIn: Boolean = false,
+    @SerialName("sos_countdown_seconds") val sosCountdownSeconds: Int = 3,
+    @SerialName("dark_mode_enabled") val darkModeEnabled: Boolean = false,
+    @SerialName("high_contrast_enabled") val highContrastEnabled: Boolean = false,
+    @SerialName("home_location") val homeLocation: String = "",
+    @SerialName("work_location") val workLocation: String = "",
+    @SerialName("favorite_routes") val favoriteRoutes: List<String> = emptyList(),
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun UserSettingsRow.toDomain(): UserSettingsRecord = UserSettingsRecord(
+    userId = userId,
+    language = language,
+    notificationsEnabled = notificationsEnabled,
+    nightTravelWarnings = nightTravelWarnings,
+    weatherWarnings = weatherWarnings,
+    longStopAlerts = longStopAlerts,
+    shareLiveLocationDefault = shareLiveLocationDefault,
+    shakeSosEnabled = shakeSosEnabled,
+    silentSosDefault = silentSosDefault,
+    autoAudioRecord = autoAudioRecord,
+    lowBatteryWarningEnabled = lowBatteryWarningEnabled,
+    voiceGuardEnabled = voiceGuardEnabled,
+    bleRelayOptIn = bleRelayOptIn,
+    sosCountdownSeconds = sosCountdownSeconds,
+    darkModeEnabled = darkModeEnabled,
+    highContrastEnabled = highContrastEnabled,
+    homeLocation = homeLocation,
+    workLocation = workLocation,
+    favoriteRoutes = favoriteRoutes,
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+fun UserSettingsRecord.toSupabaseRow(): UserSettingsRow = UserSettingsRow(
+    userId = userId,
+    language = if (language in setOf("en", "hi", "gu")) language else "en",
+    notificationsEnabled = notificationsEnabled,
+    nightTravelWarnings = nightTravelWarnings,
+    weatherWarnings = weatherWarnings,
+    longStopAlerts = longStopAlerts,
+    shareLiveLocationDefault = shareLiveLocationDefault,
+    shakeSosEnabled = shakeSosEnabled,
+    silentSosDefault = silentSosDefault,
+    autoAudioRecord = autoAudioRecord,
+    lowBatteryWarningEnabled = lowBatteryWarningEnabled,
+    voiceGuardEnabled = voiceGuardEnabled,
+    bleRelayOptIn = bleRelayOptIn,
+    sosCountdownSeconds = if (sosCountdownSeconds in setOf(3, 5, 10)) sosCountdownSeconds else 3,
+    darkModeEnabled = darkModeEnabled,
+    highContrastEnabled = highContrastEnabled,
+    homeLocation = homeLocation,
+    workLocation = workLocation,
+    favoriteRoutes = favoriteRoutes,
+    updatedAt = nowIsoUtc()
+)
+
+@Serializable
 data class GuardianRow(
     val id: String = "",
     @SerialName("user_id") val userId: String = "",
@@ -178,6 +282,525 @@ fun TrustedGuardian.toSupabaseRow(userId: String): GuardianRow = GuardianRow(
     liveShareEnabled = liveShareEnabled,
     inviteStatus = inviteStatus,
     updatedAt = nowIsoUtc()
+)
+
+@Serializable
+data class EmergencyRecipientRow(
+    val id: String = "",
+    @SerialName("emergency_event_id") val emergencyEventId: String = "",
+    @SerialName("owner_uid") val ownerUid: String = "",
+    @SerialName("guardian_id") val guardianId: String? = null,
+    @SerialName("recipient_uid") val recipientUid: String = "",
+    @SerialName("recipient_name") val recipientName: String = "",
+    @SerialName("recipient_phone") val recipientPhone: String = "",
+    @SerialName("recipient_email") val recipientEmail: String = "",
+    @SerialName("delivery_status") val deliveryStatus: String = "PENDING",
+    @SerialName("notified_at") val notifiedAt: String? = null,
+    @SerialName("acknowledged_at") val acknowledgedAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun EmergencyRecipientRow.toDomain(): EmergencyRecipientRecord = EmergencyRecipientRecord(
+    id = id,
+    emergencyEventId = emergencyEventId,
+    ownerUid = ownerUid,
+    guardianId = guardianId,
+    recipientUid = recipientUid,
+    recipientName = recipientName,
+    recipientPhone = recipientPhone,
+    recipientEmail = recipientEmail,
+    deliveryStatus = deliveryStatus,
+    notifiedAt = parseIsoTimestamp(notifiedAt),
+    acknowledgedAt = parseIsoTimestamp(acknowledgedAt),
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+fun EmergencyRecipientRecord.toSupabaseRow(): EmergencyRecipientRow = EmergencyRecipientRow(
+    id = id,
+    emergencyEventId = emergencyEventId,
+    ownerUid = ownerUid,
+    guardianId = guardianId,
+    recipientUid = recipientUid,
+    recipientName = recipientName,
+    recipientPhone = recipientPhone,
+    recipientEmail = recipientEmail,
+    deliveryStatus = deliveryStatus,
+    notifiedAt = notifiedAt?.toDate()?.toInstant()?.toString(),
+    acknowledgedAt = acknowledgedAt?.toDate()?.toInstant()?.toString(),
+    updatedAt = nowIsoUtc()
+)
+
+@Serializable
+data class IncidentReportRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("sos_incident_id") val sosIncidentId: String? = null,
+    @SerialName("community_report_id") val communityReportId: String? = null,
+    @SerialName("report_type") val reportType: String = "SAFETY_INCIDENT",
+    val category: String = "UNSAFE_LOCATION",
+    val severity: String = "MEDIUM",
+    val title: String = "",
+    val description: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    @SerialName("location_label") val locationLabel: String = "",
+    val anonymous: Boolean = false,
+    val visibility: String = "PRIVATE",
+    val status: String = "OPEN",
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun IncidentReportRow.toDomain(): IncidentReportRecord = IncidentReportRecord(
+    id = id,
+    userId = userId,
+    sosIncidentId = sosIncidentId,
+    communityReportId = communityReportId,
+    reportType = reportType,
+    category = category,
+    severity = severity,
+    title = title,
+    description = description,
+    latitude = latitude,
+    longitude = longitude,
+    locationLabel = locationLabel,
+    anonymous = anonymous,
+    visibility = visibility,
+    status = status,
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+fun IncidentReportRecord.toSupabaseRow(): IncidentReportRow = IncidentReportRow(
+    id = id,
+    userId = userId,
+    sosIncidentId = sosIncidentId,
+    communityReportId = communityReportId,
+    reportType = reportType,
+    category = category,
+    severity = severity,
+    title = title,
+    description = description,
+    latitude = latitude,
+    longitude = longitude,
+    locationLabel = locationLabel,
+    anonymous = anonymous,
+    visibility = visibility,
+    status = status,
+    updatedAt = nowIsoUtc()
+)
+
+@Serializable
+data class IncidentMediaRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("incident_report_id") val incidentReportId: String? = null,
+    @SerialName("sos_incident_id") val sosIncidentId: String? = null,
+    @SerialName("emergency_event_id") val emergencyEventId: String? = null,
+    @SerialName("media_metadata_id") val mediaMetadataId: String? = null,
+    @SerialName("media_kind") val mediaKind: String = "IMAGE",
+    @SerialName("bucket_id") val bucketId: String = "incident-images",
+    @SerialName("storage_path") val storagePath: String = "",
+    @SerialName("mime_type") val mimeType: String = "image/jpeg",
+    @SerialName("file_size_bytes") val fileSizeBytes: Long = 0L,
+    @SerialName("duration_sec") val durationSec: Int = 0,
+    @SerialName("checksum_sha256") val checksumSha256: String = "",
+    val encrypted: Boolean = false,
+    @SerialName("upload_status") val uploadStatus: String = "UPLOADED",
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun IncidentMediaRow.toDomain(): IncidentMediaRecord = IncidentMediaRecord(
+    id = id,
+    userId = userId,
+    incidentReportId = incidentReportId,
+    sosIncidentId = sosIncidentId,
+    emergencyEventId = emergencyEventId,
+    mediaMetadataId = mediaMetadataId,
+    mediaKind = mediaKind,
+    bucketId = bucketId,
+    storagePath = storagePath,
+    mimeType = mimeType,
+    fileSizeBytes = fileSizeBytes,
+    durationSec = durationSec,
+    checksumSha256 = checksumSha256,
+    encrypted = encrypted,
+    uploadStatus = uploadStatus,
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class MediaMetadataRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("bucket_id") val bucketId: String = "",
+    @SerialName("storage_path") val storagePath: String = "",
+    @SerialName("original_filename") val originalFilename: String = "",
+    @SerialName("sanitized_filename") val sanitizedFilename: String = "",
+    @SerialName("mime_type") val mimeType: String = "",
+    @SerialName("file_extension") val fileExtension: String = "",
+    @SerialName("file_size_bytes") val fileSizeBytes: Long = 1L,
+    @SerialName("media_kind") val mediaKind: String = "IMAGE",
+    @SerialName("checksum_sha256") val checksumSha256: String = "",
+    @SerialName("duration_sec") val durationSec: Int = 0,
+    val encrypted: Boolean = false,
+    @SerialName("encryption_mode") val encryptionMode: String = "NONE",
+    @SerialName("linked_table") val linkedTable: String = "",
+    @SerialName("linked_record_id") val linkedRecordId: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    @SerialName("location_label") val locationLabel: String = "",
+    @SerialName("retention_policy") val retentionPolicy: String = "STANDARD",
+    @SerialName("deleted_at") val deletedAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun MediaMetadataRow.toDomain(): MediaMetadataRecord = MediaMetadataRecord(
+    id = id,
+    userId = userId,
+    bucketId = bucketId,
+    storagePath = storagePath,
+    originalFilename = originalFilename,
+    sanitizedFilename = sanitizedFilename,
+    mimeType = mimeType,
+    fileExtension = fileExtension,
+    fileSizeBytes = fileSizeBytes,
+    mediaKind = mediaKind,
+    checksumSha256 = checksumSha256,
+    durationSec = durationSec,
+    encrypted = encrypted,
+    encryptionMode = encryptionMode,
+    linkedTable = linkedTable,
+    linkedRecordId = linkedRecordId,
+    latitude = latitude,
+    longitude = longitude,
+    locationLabel = locationLabel,
+    retentionPolicy = retentionPolicy,
+    deletedAt = parseIsoTimestamp(deletedAt),
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class SafePlaceRow(
+    val id: String = "",
+    @SerialName("external_place_id") val externalPlaceId: String = "",
+    val name: String = "",
+    val category: String = "VERIFIED_SAFE_PLACE",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val address: String = "",
+    val phone: String = "",
+    val city: String = "",
+    val state: String = "",
+    @SerialName("open_24x7") val open24x7: Boolean = true,
+    val verified: Boolean = true,
+    val source: String = "CURATED",
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun SafePlaceRow.toDomain(): SafePlaceDirectoryRecord = SafePlaceDirectoryRecord(
+    id = id,
+    externalPlaceId = externalPlaceId,
+    name = name,
+    category = category,
+    latitude = latitude,
+    longitude = longitude,
+    address = address,
+    phone = phone,
+    city = city,
+    state = state,
+    open24x7 = open24x7,
+    verified = verified,
+    source = source,
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+fun SafePlaceRow.toVerifiedSafePlaceRecord(): VerifiedSafePlaceRecord = VerifiedSafePlaceRecord(
+    id = id,
+    placeId = externalPlaceId.ifBlank { id },
+    visibility = "PUBLIC",
+    verified = verified,
+    name = name,
+    category = category,
+    latitude = latitude,
+    longitude = longitude,
+    address = address,
+    phone = phone,
+    open24x7 = open24x7,
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class DangerReportRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("community_report_id") val communityReportId: String? = null,
+    val category: String = "UNSAFE_LOCATION",
+    val severity: String = "MEDIUM",
+    val title: String = "",
+    val description: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    @SerialName("location_label") val locationLabel: String = "",
+    val anonymous: Boolean = false,
+    val visibility: String = "COMMUNITY",
+    val status: String = "OPEN",
+    @SerialName("confirmations_count") val confirmationsCount: Int = 0,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun DangerReportRow.toDomain(): DangerReportRecord = DangerReportRecord(
+    id = id,
+    userId = userId,
+    communityReportId = communityReportId,
+    category = category,
+    severity = severity,
+    title = title,
+    description = description,
+    latitude = latitude,
+    longitude = longitude,
+    locationLabel = locationLabel,
+    anonymous = anonymous,
+    visibility = visibility,
+    status = status,
+    confirmationsCount = confirmationsCount,
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class JourneyRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("origin_label") val originLabel: String = "",
+    @SerialName("destination_label") val destinationLabel: String = "",
+    @SerialName("origin_lat") val originLat: Double = 0.0,
+    @SerialName("origin_lng") val originLng: Double = 0.0,
+    @SerialName("destination_lat") val destinationLat: Double = 0.0,
+    @SerialName("destination_lng") val destinationLng: Double = 0.0,
+    @SerialName("route_type") val routeType: String = "SAFEST_LIT",
+    @SerialName("eta_minutes") val etaMinutes: Int = 20,
+    @SerialName("check_in_minutes") val checkInMinutes: Int = 5,
+    val status: String = "ACTIVE",
+    @SerialName("shared_with_guardians") val sharedWithGuardians: Boolean = true,
+    @SerialName("auto_sos_enabled") val autoSosEnabled: Boolean = true,
+    @SerialName("missed_check_ins") val missedCheckIns: Int = 0,
+    @SerialName("started_at") val startedAt: String? = null,
+    @SerialName("ended_at") val endedAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun JourneyRow.toDomain(): JourneyRecord = JourneyRecord(
+    id = id,
+    userId = userId,
+    originLabel = originLabel,
+    destinationLabel = destinationLabel,
+    originLat = originLat,
+    originLng = originLng,
+    destinationLat = destinationLat,
+    destinationLng = destinationLng,
+    routeType = routeType,
+    etaMinutes = etaMinutes,
+    checkInMinutes = checkInMinutes,
+    status = status,
+    sharedWithGuardians = sharedWithGuardians,
+    autoSosEnabled = autoSosEnabled,
+    missedCheckIns = missedCheckIns,
+    startedAt = parseIsoTimestamp(startedAt),
+    endedAt = parseIsoTimestamp(endedAt),
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class JourneyLocationRow(
+    val id: String = "",
+    @SerialName("journey_id") val journeyId: String? = null,
+    @SerialName("user_id") val userId: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    @SerialName("accuracy_meters") val accuracyMeters: Double = -1.0,
+    @SerialName("speed_mps") val speedMps: Double = 0.0,
+    @SerialName("location_label") val locationLabel: String = "",
+    val source: String = "GPS",
+    @SerialName("recorded_at") val recordedAt: String? = null
+)
+
+fun JourneyLocationRow.toDomain(): JourneyLocationRecord = JourneyLocationRecord(
+    id = id,
+    journeyId = journeyId,
+    userId = userId,
+    latitude = latitude,
+    longitude = longitude,
+    accuracyMeters = accuracyMeters,
+    speedMps = speedMps,
+    locationLabel = locationLabel,
+    source = source,
+    recordedAt = parseIsoTimestamp(recordedAt)
+)
+
+@Serializable
+data class SavedRouteRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val name: String = "",
+    @SerialName("origin_label") val originLabel: String = "",
+    @SerialName("destination_label") val destinationLabel: String = "",
+    @SerialName("origin_lat") val originLat: Double = 0.0,
+    @SerialName("origin_lng") val originLng: Double = 0.0,
+    @SerialName("destination_lat") val destinationLat: Double = 0.0,
+    @SerialName("destination_lng") val destinationLng: Double = 0.0,
+    @SerialName("preferred_route_type") val preferredRouteType: String = "SAFEST_LIT",
+    @SerialName("safety_score") val safetyScore: Int = 85,
+    @SerialName("is_favorite") val isFavorite: Boolean = true,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun SavedRouteRow.toDomain(): SavedRouteRecord = SavedRouteRecord(
+    id = id,
+    userId = userId,
+    name = name,
+    originLabel = originLabel,
+    destinationLabel = destinationLabel,
+    originLat = originLat,
+    originLng = originLng,
+    destinationLat = destinationLat,
+    destinationLng = destinationLng,
+    preferredRouteType = preferredRouteType,
+    safetyScore = safetyScore,
+    isFavorite = isFavorite,
+    createdAt = parseIsoTimestamp(createdAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+fun SavedRouteRecord.toSupabaseRow(uid: String): SavedRouteRow = SavedRouteRow(
+    id = id,
+    userId = uid,
+    name = name,
+    originLabel = originLabel,
+    destinationLabel = destinationLabel,
+    originLat = originLat,
+    originLng = originLng,
+    destinationLat = destinationLat,
+    destinationLng = destinationLng,
+    preferredRouteType = preferredRouteType,
+    safetyScore = safetyScore.coerceIn(0, 100),
+    isFavorite = isFavorite,
+    updatedAt = nowIsoUtc()
+)
+
+@Serializable
+data class NotificationRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val title: String = "",
+    val body: String = "",
+    val category: String = "SAFETY",
+    val severity: String = "INFO",
+    val status: String = "CREATED",
+    @SerialName("incident_id") val incidentId: String = "",
+    @SerialName("request_id") val requestId: String = "",
+    val read: Boolean = false,
+    @SerialName("acknowledged_at") val acknowledgedAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun NotificationRow.toDomain(): UserNotificationRecord = UserNotificationRecord(
+    id = id,
+    title = title,
+    body = body,
+    category = category,
+    status = status,
+    incidentId = incidentId,
+    requestId = requestId,
+    failureReason = "",
+    read = read,
+    acknowledgedAt = parseIsoTimestamp(acknowledgedAt),
+    createdAt = parseIsoTimestamp(createdAt)
+)
+
+@Serializable
+data class DeviceTokenRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("fcm_token") val fcmToken: String = "",
+    val platform: String = "ANDROID",
+    @SerialName("app_version") val appVersion: String = "1.0.0",
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("last_seen_at") val lastSeenAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun DeviceTokenRow.toDomain(): DeviceTokenRecord = DeviceTokenRecord(
+    id = id,
+    userId = userId,
+    deviceId = deviceId,
+    fcmToken = fcmToken,
+    platform = platform,
+    appVersion = appVersion,
+    isActive = isActive,
+    lastSeenAt = parseIsoTimestamp(lastSeenAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class UserConsentRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("consent_type") val consentType: String = "",
+    val granted: Boolean = false,
+    @SerialName("policy_version") val policyVersion: String = "1.0",
+    val source: String = "ANDROID_APP",
+    @SerialName("granted_at") val grantedAt: String? = null,
+    @SerialName("revoked_at") val revokedAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+fun UserConsentRow.toDomain(): UserConsentRecord = UserConsentRecord(
+    id = id,
+    userId = userId,
+    consentType = consentType,
+    granted = granted,
+    policyVersion = policyVersion,
+    source = source,
+    grantedAt = parseIsoTimestamp(grantedAt),
+    revokedAt = parseIsoTimestamp(revokedAt),
+    updatedAt = parseIsoTimestamp(updatedAt)
+)
+
+@Serializable
+data class AuditLogRow(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val action: String = "",
+    @SerialName("resource_type") val resourceType: String = "",
+    @SerialName("resource_id") val resourceId: String = "",
+    val status: String = "SUCCESS",
+    val metadata: JsonObject = buildJsonObject { },
+    val platform: String = "ANDROID",
+    @SerialName("created_at") val createdAt: String? = null
+)
+
+fun AuditLogRow.toDomain(): AuditLogRecord = AuditLogRecord(
+    id = id,
+    userId = userId,
+    action = action,
+    resourceType = resourceType,
+    resourceId = resourceId,
+    status = status,
+    platform = platform,
+    createdAt = parseIsoTimestamp(createdAt)
 )
 
 @Serializable

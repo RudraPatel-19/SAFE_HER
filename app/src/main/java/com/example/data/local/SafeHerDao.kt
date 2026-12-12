@@ -271,6 +271,29 @@ interface SafeHerDao {
         }
     }
 
+    // Offline Pending Cloud Mutations Queue (settings, routes, consents, journey locations)
+    @Query("SELECT COUNT(*) FROM pending_sync_operations WHERE ownerUid = '' OR ownerUid = :activeUid")
+    fun observePendingSyncOperationsCount(activeUid: String): Flow<Int>
+
+    @Query("SELECT * FROM pending_sync_operations WHERE ownerUid = '' OR ownerUid = :activeUid ORDER BY createdAtMs ASC LIMIT 200")
+    suspend fun getPendingSyncOperationsForUser(activeUid: String): List<PendingSyncOperationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingSyncOperation(op: PendingSyncOperationEntity)
+
+    @Query("DELETE FROM pending_sync_operations WHERE id = :id")
+    suspend fun deletePendingSyncOperation(id: String)
+
+    @Query("UPDATE pending_sync_operations SET lastError = :error, retryCount = retryCount + 1, updatedAtMs = :updatedAtMs WHERE id = :id")
+    suspend fun markPendingSyncOperationError(
+        id: String,
+        error: String,
+        updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM pending_sync_operations")
+    suspend fun clearPendingSyncOperations()
+
     /**
      * Atomically clears user operational tables and sensitive offline caches inside one Room
      * transaction on sign-out or account deletion (preserves downloaded map tiles).
@@ -282,6 +305,7 @@ interface SafeHerDao {
         clearBreadcrumbs()
         clearAlerts()
         clearOfflineCommunityReports()
+        clearPendingSyncOperations()
         clearCachedGuardians()
         clearCachedCommunityReports()
         clearCachedSafetyAreas()

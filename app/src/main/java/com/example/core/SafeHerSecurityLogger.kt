@@ -26,12 +26,12 @@ object SafeHerSecurityLogger {
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]+") to "$1[REDACTED]",
         Regex("(?i)(password|passwd|pin|secret|token|apikey|api_key|authorization)\\s*[:=]\\s*\\S+") to "$1=[REDACTED]",
         Regex("\\bAIza[0-9A-Za-z\\-_]{20,}\\b") to "[REDACTED_KEY]",
-        Regex("\\bsb_secret_[0-9A-Za-z\\-_]{10,}\\b") to "[REDACTED_KEY]",
-        Regex("\\bsb_publishable_[0-9A-Za-z\\-_]{10,}\\b") to "[REDACTED_KEY]",
+        Regex("\\bsb_secret_[0-9A-Za-z\\-_]{10,}\\b") to "[REDACTED_SUPABASE_SECRET]",
+        Regex("\\bsb_publishable_[0-9A-Za-z\\-_]{10,}\\b") to "[REDACTED_SUPABASE_KEY]",
         Regex("\\bsk-[A-Za-z0-9]{16,}\\b") to "[REDACTED_KEY]",
         Regex("\\bghp_[A-Za-z0-9]{20,}\\b") to "[REDACTED_KEY]",
-        Regex("\\bsb_secret_[A-Za-z0-9_\\-]+\\b") to "[REDACTED_KEY]",
-        Regex("\\bsb_publishable_[A-Za-z0-9_\\-]+\\b") to "[REDACTED_KEY]",
+        Regex("\\bsb_secret_[A-Za-z0-9_\\-]+\\b") to "[REDACTED_SUPABASE_SECRET]",
+        Regex("\\bsb_publishable_[A-Za-z0-9_\\-]+\\b") to "[REDACTED_SUPABASE_KEY]",
         Regex("\\beyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\b") to "[REDACTED_JWT]",
         Regex("([A-Za-z0-9+_.-])[A-Za-z0-9+_.-]*@([A-Za-z0-9.-]+\\.[A-Za-z]{2,24})") to "$1***@$2"
     )

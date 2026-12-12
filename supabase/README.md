@@ -1,19 +1,54 @@
-# SafeHer Supabase + Firebase Auth Setup
+# SafeHer Supabase + Firebase Authentication Backend
 
-SafeHer uses **Firebase Authentication** (`gen-lang-client-0178664543`) for user identity and **Supabase PostgreSQL + Storage** for all application data. Cloud Firestore is not used.
+SafeHer uses **Firebase Authentication** as the sole identity provider and **Supabase PostgreSQL + Storage + Realtime** for all application data and media files. Cloud Firestore is not used.
 
-## Required Manual Dashboard Steps
+## Architecture Overview
 
-1. **Enable Email/Password in Firebase Console**
-   - Open Firebase Console -> Project `gen-lang-client-0178664543` -> **Authentication -> Sign-in method -> Email/Password -> Enable -> Save**.
-2. **Deploy Firebase `role: "authenticated"` Custom Claim Blocking Function**
-   - Deploy `firebase/functions/supabase_role_claim.js` (`beforeUserCreated` & `beforeUserSignedIn`) so every Firebase ID token carries `{ "role": "authenticated" }`.
-3. **Link Firebase Auth in Supabase Third-Party Auth**
+- **Identity**: Firebase Authentication (`Email/Password`, `Google Sign-In`) issues Firebase ID tokens (JWTs) whose `sub` claim is the user's Firebase UID (`text`).
+- **Database**: 17 relational PostgreSQL tables protected by Row Level Security (`public.firebase_uid()` = `auth.jwt() ->> 'sub'`), never assuming PostgreSQL UUIDs for Firebase UIDs and never using `USING (true)`.
+- **Realtime**: `supabase_realtime` publication enabled with `REPLICA IDENTITY FULL` on SOS alerts, emergency recipients, notifications, journeys, live locations, and danger/community reports, backed by `realtime-kt` (`postgresChangeFlow`) and polling fallback.
+- **Storage**: 5 private (`public = false`) Storage buckets enforcing `{firebase_uid}/{record_id}/{unique_filename}` path ownership via `(storage.foldername(name))[1] = public.firebase_uid()`:
+  - `profile-photos` (JPEG, PNG, WebP · max 10 MB)
+  - `incident-images` (JPEG, PNG, WebP · max 10 MB)
+  - `incident-videos` (MP4, WebM, 3GP · max 100 MB, resumable TUS uploads)
+  - `voice-recordings` (M4A, AAC, WAV, MP3, OGG · max 25 MB)
+  - `sos-evidence` (Encrypted evidence blobs & attachments · max 100 MB, resumable TUS uploads)
+
+## Folder Layout
+
+```text
+supabase/
+  migrations/
+    20261211000001_safeher_firebase_auth_schema_and_rls.sql
+    20261211000002_complete_safeher_tables_and_storage.sql
+    20261211000003_realtime_publication_and_health.sql
+  policies/
+    rls_policies.sql
+  seed/
+    safe_places_seed.sql
+  README.md
+```
+
+## Required Manual Supabase & Firebase Configuration
+
+1. **Firebase Auth Custom Claim Blocking Function**
+   - Deploy `firebase/functions/supabase_role_claim.js` (`beforeUserCreated` & `beforeUserSignedIn`) so every Firebase ID token contains `{ "role": "authenticated" }` for Supabase `TO authenticated` RLS policies.
+2. **Link Firebase Auth in Supabase Dashboard**
    - Open Supabase Dashboard -> **Authentication -> Third-Party Auth -> Add Integration -> Firebase Auth**.
-   - Enter Firebase Project ID: `gen-lang-client-0178664543`.
-4. **Apply Database Schema & RLS Policies**
-   - Run `supabase/migrations/20261211000001_safeher_firebase_auth_schema_and_rls.sql` in the Supabase SQL Editor (or via `supabase db push`).
-5. **Configure Client Environment Secrets (Publishable Key Only)**
-   - **Android (AI Studio Secrets panel):** set `SUPABASE_URL` (`https://<project-ref>.supabase.co`) and `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_...`).
-   - **iOS (`Info.plist`):** set `SafeHerSupabaseURL` and `SafeHerSupabasePublishableKey`.
-   - **NEVER** put `sb_secret_...` or `service_role` keys in mobile apps. Rotate any secret key immediately if it was ever shared in chat or source control.
+   - Enter your Firebase Project ID (matching your `google-services.json`).
+3. **Run SQL Migrations & Seed (CLI or SQL Editor)**
+   - With Supabase CLI: `supabase link --project-ref <project-ref> && supabase db push`
+   - Or manually in **Supabase Dashboard -> SQL Editor** in order:
+     1. `supabase/migrations/20261211000001_safeher_firebase_auth_schema_and_rls.sql`
+     2. `supabase/migrations/20261211000002_complete_safeher_tables_and_storage.sql`
+     3. `supabase/migrations/20261211000003_realtime_publication_and_health.sql`
+     4. Optional curated safe places: `supabase/seed/safe_places_seed.sql`
+     5. Verify RLS policies: `supabase/policies/rls_policies.sql`
+4. **Configure Android Secrets (AI Studio Secrets Panel)**
+   - Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in the **Secrets panel in AI Studio** (or `.env` for local builds).
+   - **NEVER** put `SUPABASE_SECRET_KEY` or `service_role` keys in Android or iOS client apps.
+   - If a secret key was ever shared in chat or version control, rotate it immediately in **Supabase Dashboard -> Project Settings -> API Keys**.
+5. **Verification Checklist**
+   - Confirm all 17 tables and 5 private buckets appear in Supabase Table Editor & Storage.
+   - Sign in as two distinct Firebase users in SafeHer and confirm each user can read/write only their own rows and `{firebase_uid}/...` storage objects.
+   - Tap **Verify Cloud Connection** under **Profile -> Offline Sync Diagnostics** to confirm live Firebase JWT + PostgREST + Realtime connectivity.
